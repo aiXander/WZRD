@@ -1,0 +1,161 @@
+{
+  "audio": "shade (a kick floods the shadows with ink)",
+  "brief": "Four-colour comic print: cyan, magenta, yellow dots and a black key",
+  "description": "The clip printed the way old comics were: the picture is separated into cyan, magenta and yellow, each ink printed as its own screen of dots at its own angle on paper, in a few flat tints, under a black key plate with solid shadows and a bold line. Every colour in the picture is made of dots of those three inks. simplify = how much the picture is simplified before it is printed (0 = the source as it is), detail = how much pale and dark areas are still separated into shapes, line = the weight of the key line (0 = none), dots = the pitch of the screens, tints = how many flat steps each ink has (2 = poster, 8 = near photographic), shade = how much of the dark goes solid black, saturation = the strength of the inks, misprint = how far the plates sit off register, fps = how many drawings a second, paper and ink the colours of the sheet and the key plate (black ink = no light). decay ghosts the drawing before. Comic, Ben-Day dots, halftone, CMYK, four-colour process, pop art, Lichtenstein, newsprint, print.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 0.25,
+      "max": 1,
+      "min": 0,
+      "name": "simplify",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Drawing"
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "detail",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "line",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 7,
+      "max": 40,
+      "min": 3,
+      "name": "dots",
+      "step": 0.5,
+      "type": "float",
+      "ui": {
+        "curve": 2,
+        "section": "Print"
+      },
+      "unit": "px"
+    },
+    {
+      "default": 4,
+      "max": 8,
+      "min": 2,
+      "name": "tints",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "shade",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.4,
+      "max": 3,
+      "min": 0,
+      "name": "saturation",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 12,
+      "min": 0,
+      "name": "misprint",
+      "step": 0.5,
+      "type": "float",
+      "unit": "px"
+    },
+    {
+      "default": 8,
+      "max": 30,
+      "min": 2,
+      "name": "fps",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "section": "Life"
+      },
+      "unit": "/s"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#f6efdc",
+      "name": "paper",
+      "type": "color"
+    },
+    {
+      "default": "#000000",
+      "name": "ink",
+      "type": "color"
+    }
+  ],
+  "memory": {
+    "scale": 0.5,
+    "steps": 4
+  },
+  "name": "comic"
+}

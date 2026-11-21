@@ -1,0 +1,167 @@
+{
+  "audio": "wobble (a kick shakes the drawing)",
+  "brief": "Rotoscope: footage redrawn as flat boiling cels and wobbling ink lines",
+  "description": "Rotoscoped animation in the manner of Waking Life or A Scanner Darkly: the clip is redrawn several times a second as flat gouache shapes (tone bands and hue patches, no photographic gradient left) with a hand-inked outline that leans, lifts and never quite registers with the paint. detail sets how big the simplified shapes are, tones how many flat bands, line the ink weight, wobble how much each drawing swims against the last, fps how many drawings a second (8 = on threes, 24 = smooth), recolor swaps the clip's colours for a two-ink ramp (shadow → light) so every clip lands in the same palette, ink colours the line (black = a gap of no light). decay ghosts earlier drawings into the paint. Cartoon, cel, animation, hand-drawn, paint, comic, illustration.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 14,
+      "max": 40,
+      "min": 4,
+      "name": "detail",
+      "step": 0.5,
+      "type": "float",
+      "ui": {
+        "section": "Drawing"
+      },
+      "unit": "px"
+    },
+    {
+      "default": 5,
+      "max": 8,
+      "min": 2,
+      "name": "tones",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "line",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "wobble",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Life"
+      }
+    },
+    {
+      "default": 8,
+      "max": 30,
+      "min": 2,
+      "name": "fps",
+      "step": 1,
+      "type": "float",
+      "unit": "/s"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "recolor",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Colour"
+      }
+    },
+    {
+      "default": 1.4,
+      "max": 2.5,
+      "min": 0,
+      "name": "saturation",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#2a1a6e",
+      "name": "shadow",
+      "type": "color",
+      "ui": {
+        "blend": {
+          "dial": "recolor",
+          "off": 0
+        }
+      }
+    },
+    {
+      "default": "#ffd7a0",
+      "name": "light",
+      "type": "color",
+      "ui": {
+        "blend": {
+          "dial": "recolor",
+          "off": 0
+        }
+      }
+    },
+    {
+      "default": "#000000",
+      "name": "ink",
+      "type": "color",
+      "ui": {
+        "blend": {
+          "dial": "line",
+          "off": 0
+        }
+      }
+    }
+  ],
+  "memory": {
+    "scale": 0.5,
+    "steps": 1
+  },
+  "name": "rotoscope"
+}

@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "pack": "../../../../test_results/layerpack/pack",
+  "transport": {
+    "bpm": 120
+  },
+  "layers": [
+    {
+      "id": "haze",
+      "select": {
+        "canvas": true
+      },
+      "effect": "softHaze",
+      "params": {}
+    },
+    {
+      "id": "bloom",
+      "select": {
+        "all": true
+      },
+      "effect": "softBloom",
+      "params": {
+        "image": {
+          "clip": "../../.media/clip_0.mov",
+          "placement": "region"
+        }
+      }
+    }
+  ],
+  "post": [
+    {
+      "id": "master_glow",
+      "effect": "softMaster"
+    }
+  ]
+}

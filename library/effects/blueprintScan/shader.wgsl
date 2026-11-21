@@ -17,6 +17,8 @@
 // Audio (`react`): kicks send a ring that lights the lines it crosses; high band sparkles
 // random lines.
 
+#import light
+
 const MAX_LEVELS: i32 = 12;
 
 fn pcg(x: u32) -> u32 {
@@ -26,14 +28,6 @@ fn pcg(x: u32) -> u32 {
 }
 fn u01(h: u32) -> f32 { return f32(h >> 8u) * (1.0 / 16777216.0); }
 fn wrapf(x: f32, m: f32) -> f32 { return x - m * floor(x / m); }
-
-fn dither(col: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let frame = floor(state.time * 60.0) % 1024.0;
-    let px = floor(uv * state.resolution.xy) + 5.588238 * frame;
-    let n = 2.0 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715)))) - 1.0;
-    let tri = sign(n) * (1.0 - sqrt(1.0 - abs(n)));
-    return max(col + tri * 2.2 * sqrt(col) / 255.0, vec3<f32>(0.0));
-}
 
 // Per-pixel constants every line's light needs.
 struct Ctx {

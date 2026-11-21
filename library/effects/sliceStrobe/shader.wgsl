@@ -13,20 +13,11 @@
 // is thin (scanlines, lines or dither), so a step changes a small share of the wall; the
 // whole-region kick follows the kick (≤ ~2.5/s at dance tempi) and decays.
 
+#import color
+#import hash
+
 const MAX_STEPS_PER_S: f32 = 12.0;
 
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
-fn h3(a: u32, b: u32, c: u32) -> vec3<f32> {
-    return vec3<f32>(pcg3d(vec3<u32>(a, b, c))) * 2.3283064e-10;
-}
-fn cell_u(v: f32) -> u32 { return u32(i32(floor(v)) + 1048576); }
-fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
 fn b2(x: u32, y: u32) -> u32 { return ((x ^ y) & 1u) * 2u + (y & 1u); }
 fn bayer4(c: vec2<u32>) -> f32 {
     return (f32(4u * b2(c.x, c.y) + b2(c.x >> 1u, c.y >> 1u)) + 0.5) / 16.0;

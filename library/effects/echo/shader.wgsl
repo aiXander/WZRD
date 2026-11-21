@@ -13,16 +13,10 @@
 // lines catch the tunnel); Decay lets the map set how long echoes last (linger on its
 // white, die fast on its black).
 
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
+#import time
 
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
-
-fn decay_factor(decay: f32) -> f32 {
-    let d = clamp(decay, 0.0, 1.0);
-    return select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0);
-}
 
 // Rotate a colour's hue by `turns` (YIQ chroma rotation: keeps luma).
 fn hue_turn(c: vec3<f32>, turns: f32) -> vec3<f32> {

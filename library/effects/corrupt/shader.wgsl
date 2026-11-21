@@ -12,24 +12,10 @@
 // tempo and dial (the strobeGate rule). The crawl between steps is continuous motion, which
 // `check_flash` does not count as flashing.
 
+#import hash
+
 const MAX_STEPS_PER_S: f32 = 5.0;
 
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
-fn h3(a: u32, b: u32, c: u32) -> vec3<f32> {
-    return vec3<f32>(pcg3d(vec3<u32>(a, b, c))) * 2.3283064e-10;
-}
-fn h1(a: u32, b: u32, c: u32) -> f32 {
-    return f32(pcg3d(vec3<u32>(a, b, c)).x) * 2.3283064e-10;
-}
-fn cell_u(v: f32) -> u32 {
-    return u32(i32(floor(v)) + 1048576);
-}
 // Ordered dither threshold, 8×8 Bayer, 0..1.
 fn b2(x: u32, y: u32) -> u32 {
     return ((x ^ y) & 1u) * 2u + (y & 1u);

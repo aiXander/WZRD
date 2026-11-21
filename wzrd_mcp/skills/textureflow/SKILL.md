@@ -49,8 +49,8 @@ The operator browses, scores and labels renders in the app's Studio room.
 - **Hand a batch over as you start it:** `add_to_deck(items=[<job ids>],
   topic="…")` (or `deck=` the one the operator named) files each render into
   that deck as a NEW tile when its job finishes; tell the operator the deck
-  name, then `check_frames` each and name any that fails. Mid-set never
-  `upsert_layer` (skill `run-sheet`, "During the show").
+  name, then `check_frames` each and name any that fails. Mid-set this is the
+  only route to the wall: the design leg is the operator's cue space.
 
 ## Style recipes (the look library)
 
@@ -88,71 +88,47 @@ loose images whenever a recipe fits.
 | **A style blooms across the wall** | `growth_mask(output="mask", seconds=N)` → `diffusion_mask=<video>`, `n_seconds=N`, **no** `control_input`. Details below |
 | **Styles conquer the wall** | `growth_mask(output="territories", seeds=k)` → `control_input=<video>`, `diffusion_mask=<reply's mask>`, `map_shape_input_to_ip_masks=true`, k + 1 `images` |
 
-**Growth (`growth_mask`, free).** It renders organic growth over the show's wall (seeds
-spreading along the architecture, holding, clearing) as a looping mask at TextureFlow's
-own 8 fps. As `diffusion_mask` the style materialises along the growing front and clears
-with it; black stays black, also through the HD pass. The model draws the mask's black
-shapes as dark silhouettes (trunks, hills), so the growth edge becomes part of the
-picture. Rules:
-- `seconds` = `n_seconds`, `fps` 8: TextureFlow resamples every input to 8 fps and loops
-  the mask to the clip, so any other length jumps mid-growth.
-- **A multiple of 4 s** (4, 8, 12, 16) with no `control_input`: the endpoint then loops a
-  built-in 4 s black clip and rounds the length up to whole loops (10 s renders 12 s, 9 s
-  11.25 s), and the mask restarts mid-clip. `growth_mask` and `texture_flow` warn when it
-  happens. Both cycles (`wipe`,
-  `pingpong`) start and end empty, so the clip loops without a seam.
-- Keep `grain` coarse (2-6): detail finer than about 1/100 of the frame width vanishes in
-  TextureFlow's latent grid.
-- **Territories:** one grey per seed, rising in seed order, unclaimed wall black.
-  TextureFlow maps style images to colour clusters **dark → light**, so `images[0]` is the
-  unclaimed wall (any image; the mask keeps it black) and `images[k]` is seed k's territory.
-  Always pass the reply's `mask` as `diffusion_mask`, or the unclaimed wall is diffused
-  with style 1. At most 5 seeds.
-- `start`: `pale` (the palest stone: where light reads), `deepest`, `bottom` (a climb),
-  `spread`, `random`, or exact `[u, v]` seeds. `domain="map:surface_pale"` blooms only on
-  stone. Same look again: pass the reply's `seed` back.
-- **Per region:** `region=<id>` (or `group:<id>`) cuts the mask to that target's box; render
-  with `region=` and `output_width`/`output_height` = the reply's `size`.
-- `output="front"` (only the growing edge, as a `control_input`) is experimental.
-- **The show's own growth orders:** some shows carry curated fill orders the operator
-  picked by eye (`map:growth_show_<n>`; `show_info` lists them by name, e.g. "Lines race
-  first"). `growth_mask(order="map:growth_show_<n>", seconds=N)` renders one as the mask
-  instead of solving seeds (seeds/start/texture/follow are then ignored; mask or front
-  only). Prefer them over a seeded growth when the operator asks for "the growth masks" or
-  a named order, or the bloom should follow this building the way they already approved.
+**Growth (`growth_mask`, free).** A looping mask of organic growth over the show's wall
+(seeds spreading along the architecture, holding, clearing). As `diffusion_mask` the
+style materialises along the growing front and clears with it; black stays black, also
+through the HD pass, and the model draws the mask's black shapes as dark silhouettes
+(trunks, hills), so the growth edge becomes part of the picture. The dials (`start`,
+`grain`, `cycle`, `domain`…) are in the tool's arg docs. What matters across the two
+tools:
+
+- **`seconds` = `n_seconds`, a multiple of 4** (4, 8, 12, 16) when there is no
+  `control_input`: the endpoint then loops a built-in 4 s black clip and rounds any other
+  length up to whole loops (10 s renders 12 s), so the mask restarts mid-clip. Both
+  tools warn when it happens.
+- **Territories:** TextureFlow maps style images to the mask's greys **dark → light**,
+  so `images[0]` is the unclaimed wall (any image; the mask keeps it black) and
+  `images[k]` is seed k's territory. Always pass the reply's `mask` as `diffusion_mask`,
+  or the unclaimed wall is diffused with style 1.
+- **Per region:** `region=` on both calls, and `output_width`/`output_height` = the
+  reply's `size`.
+- **The show's own growth orders** (`map:growth_show_<n>`; `show_info` names them, e.g.
+  "Lines race first") are fill orders the operator picked by eye:
+  `growth_mask(order="map:growth_show_<n>", seconds=N)`. Prefer one over a seeded growth
+  when the operator asks for "the growth masks" or a named order.
 - **Deliberate, not default.** A growth mask is one specific look (black → full wall →
-  wipe clear). Most TextureFlow renders need none: add one only when the piece is a bloom
-  or reveal. Growth masks are for TextureFlow renders and shaders only, **never** for
-  keyframe + AI-video animation (`nano_banana` → `kling_*` / `pika_*`): that footage
-  carries its own motion, and a mask chops it into unrelated shapes.
+  wipe clear): add one only when the piece is a bloom or reveal. It is for TextureFlow
+  renders and shaders, never for keyframe + AI-video animation: that footage carries its
+  own motion, and a mask chops it into unrelated shapes.
 
 Light landing on non-reflective areas (sky, voids) is invisible anyway, so a
 full-frame TextureFlow render can usually be projected as-is, without
 background subtraction.
 
-**Surface maps.** Show setup leaves canvas-sized pictures of the wall's shape in
-the show's `conditioning/` folder (`show_info` lists them with a line each; pass
-one as `"map:<id>"`). White = the feature. Which one suits a piece is your call
-(skill `shader-craft` has how a live effect reads each):
+**Surface maps.** `show_info` lists the show's conditioning maps with a line each
+(canvas-sized, white = the feature); pass one as `"map:<id>"`. The ones with a
+TextureFlow job (how a live effect reads them: skill `shader-craft`):
 
-| Map | For a generator (`"map:<id>"`) |
+| Map | Pass it as |
 |---|---|
-| `edges_canny` | TextureFlow `control_input` (canny) |
-| `edges_direction` | a look at where lines run |
-| `lineart_xdog` | `control_input` (line art); a Nano Banana reference |
-| `surface_soft` | shape without texture |
-| `surface_mask` | `diffusion_mask` |
-| `surface_reflectance` | placing content where it reads (`image-prompting`) |
-| `surface_pale` | `diffusion_mask` for bright content |
-| `regions_color` | `map_shape_input_to_ip_masks` |
-| `regions_outline` | `control_input` for region-aware lines |
-| `regions_distance` | a centre-weighted mask |
-| `depth_normals` | shape-aware lighting reference |
-| `depth_contours` | `control_input` with relief, no texture |
-| `growth_regions` | `growth_mask` builds the matching mask videos |
-| `growth_wall` | a bright-first picture; `growth_mask` for videos |
-| `growth_rise` | a bright-at-the-bottom picture; `growth_mask` for videos |
-| `growth_show_<n>` | its name says the order; `growth_mask` for videos |
+| `edges_canny`, `lineart_xdog`, `regions_outline`, `depth_contours` | `control_input`: edges, line art, region-aware lines, relief without texture |
+| `surface_mask`, `surface_pale` | `diffusion_mask`: the wall that returns light, or only its pale stone (for bright content) |
+| `regions_color` | `control_input` with `map_shape_input_to_ip_masks` |
+| `growth_*` | `growth_mask(order=…)`, which renders it as a mask video |
 
 ## For the live engine
 
@@ -164,69 +140,25 @@ one as `"map:<id>"`). White = the feature. Which one suits a piece is your call
   so a matching aspect fills the box.
 - Each render also writes the engine-playable clip (DXV) beside the mp4
   (`clip` in the reply, same render id).
-- `check_frames(<mp4>)` on every render before it can reach the wall; a
-  `flash` fail is dropped only when the piece is meant to be smooth or
-  ambient (glitchy, strobing content can ignore the flash check).
+- `check_frames(<mp4>)` on every render before it can reach the wall.
 
 ## Settings
 
-Ranges, defaults and what each choice looks like are in the tool's own arg
-docs — they come from the endpoint, so trust them over anything here or
-remembered.
+Ranges, defaults and what each choice looks like are in the tool's own arg docs:
+they come from the endpoint, so trust them over anything here or remembered. What
+they don't say:
 
-- **Size = the surface.** `output_width`/`output_height` is the only size:
-  pass the surface's (or region box's) own pixel size. Any aspect looks as
-  good as 16:9 and the video comes out at exactly that size.
-- **`density` = content scale, not quality.** With `use_upscale` (finals) it
-  sets the pixel count of the generating pass, and forms are drawn at a fixed
-  pixel size: more density = more, smaller forms (leaves, faces, repeats);
-  less = a few big bold ones. Low for flat colour-region layouts and bold
-  graphics, higher for intricate detail or a busy scribble input (values per
-  look: the tool's docs). Render time grows with it.
-- **Without `use_upscale` the output size itself is generated** (half per side
-  with `upscale_esrgan`): a big output then means many tiny forms, a slow
-  render, or a refusal. Only pair it with a small output size.
-- **Length**: ~3 s per style image (`n_seconds`). Without a `control_input` only multiples of 4 s come out exact (see Growth); a `control_input` clip sets its own loop length.
-- **Guidance**: `nag_scale` (NAG). Lower = softer, waxier; raising it past the default barely changes anything.
-- **`prompt`: leave it empty.** Prompts are hit or miss and pull hard on top of
-  the style images; Xander usually prefers an empty prompt. Only with a
-  specific reason: a few material/mood words ("molten glass",
-  "bioluminescent", "dark background"), never scenes or people — and render
-  the same seed with an empty prompt; keep the prompt only if it clearly wins.
-- **Style regions**: `mapping_mode` is the pattern that moves the styles
-  (`horizontal_stripes_up` reads well in demos; `crossfade` = whole frame,
-  see Setups). `style_softness` = width of the blended band between regions
-  (fraction of the short side; 0 = hard cut-out borders). Soft borders are
-  Xander's pick — keep the default unless the look wants hard edges.
-  `style_blend`: `tokens` = borders read as a faded transition from one
-  material into the next; `attention` = the classic double-exposure overlap.
-- **Beyond one style per region:**
-  - `mapping_mode="flow_noise"` spreads every style's texture all over the
-    frame as drifting blobs. Xander: cool, but hit or miss — a variation to
-    offer, never the first try or a recipe default. The seed shapes the blobs,
-    so try several.
-  - `style_paths` gives each region a sequence of styles instead of one (see
-    Setups). Very creative, but busy: a second-round option once the plain
-    look is approved, never a default. It needs at least as many `images` as
-    the highest style number; `crossfade` ignores it.
-  - `style_hold` only matters with `crossfade` or `style_paths`: how long each
-    style stays pure before fading into the next. Keep the default (Xander
-    rated it over always-fading 0 and an abrupt 0.8); lower = more
-    in-between blends, higher = longer pure stretches and quicker fades.
-- **`ip_adapter_weight_type`**: how the style images' pull splits between
-  layout and colour/texture (`style transfer` = their colours and textures,
-  less layout; `composition` = only their layout). `linear` is the classic
-  look; anything else is a different look — compare at the same seed.
-- **Motion**: `motion_scale` sets how much moves.
-- **`loop_noise`**: an aesthetic dial, not a quality one. 0 = the classic
-  lively morph; higher = a more static texture where the `control_input`'s
-  shape stays put and shows through more (you can lower `controlnet_strength1`),
-  denser and harder in contrast. Xander rated 0.5 as good as 0; 0.75 he
-  disliked (cluttered, jittery). Changes the composition like a new seed.
-- **`auto_levels`**: leave it at full stretch for the wall (deep blacks, no
-  grey veil); lower only for a deliberately hazy, washed look.
-- **`rife_multiplier`**: output fps = 8 × it. Higher = smoother when the
-  engine slows the clip down, a bit slower and bigger.
+- **Size = the surface.** `output_width`/`output_height` is the only size: pass the
+  surface's (or region box's) own pixel size. `density` then sets content scale (more,
+  smaller forms), not quality.
+- **Length**: without a `control_input` only multiples of 4 s come out exact (see
+  Growth); a `control_input` clip sets its own loop length.
+- **Xander's taste, from renders he rated:** an empty `prompt`; soft borders
+  (`style_softness` at its default); `style_hold` at its default (over always-fading 0
+  and an abrupt 0.8); `loop_noise` 0 or 0.5 alike, never 0.75 (cluttered, jittery);
+  `mapping_mode="horizontal_stripes_up"` reads well in demos. `flow_noise` and
+  `style_paths` are variations to offer once the plain look is approved, never the
+  first try or a recipe default.
 - **Production renders (Xander's default): 32 fps out, played slower.** Raw
   TextureFlow motion reads too fast on the wall. Render at 32 fps or more
   (`rife_multiplier=4`; raise it to go higher), then slow the playback: either
@@ -235,13 +167,7 @@ remembered.
   `ffmpeg -itsscale 1.3333333 -i in.mp4 -map 0:v -map_metadata 0 -movflags use_metadata_tags -r 24 … out_24fps.mp4`
   (the `wzrd` tag keeps the render record), then `make_playable(out_24fps.mp4)`
   and deliver that clip. Quick tests can skip this.
-- **Model**: `base_model` — juggernaut for realistic surfaces, darkSushiMix for
-  soft creative looks, protogen for flat-color graphics.
-- `denoise < 1` without a `control_input` renders near-black — always pair them.
 - Keep the returned `seed` (and `request_id`) to reproduce or finish a render.
-- **Backend**: `backend="local"` renders on Xander's desktop GPU ($0, slower,
-  same args/outputs) only when he asks for it and the desktop is on; default
-  is Modal. A local call that fails (desktop off) is never retried on Modal.
 
 ## Iterating: tests, then finals
 

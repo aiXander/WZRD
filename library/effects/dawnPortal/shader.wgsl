@@ -17,16 +17,9 @@
 // Audio (scaled by `react`): a low kick sends a diamond pulse out through the tunnel and
 // swells the flare; the high band makes the embers flicker.
 
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
-fn hash22(cell: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(pcg2d(vec2<u32>(vec2<i32>(cell)))) * 2.3283064e-10;
-}
+#import hash
+#import light
+
 fn vnoise(p: vec2<f32>) -> f32 {
     let i = floor(p); let f = p - i;
     let u = f * f * (3.0 - 2.0 * f);
@@ -42,13 +35,6 @@ fn fbm(p0: vec2<f32>, octaves: i32) -> f32 {
         a *= 0.5;
     }
     return s;
-}
-fn dither(col: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let frame = floor(state.time * 60.0) % 1024.0;
-    let px = floor(uv * state.resolution.xy) + 5.588238 * frame;
-    let n = 2.0 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715)))) - 1.0;
-    let tri = sign(n) * (1.0 - sqrt(1.0 - abs(n)));
-    return max(col + tri * 2.2 * sqrt(col) / 255.0, vec3<f32>(0.0));
 }
 fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
 

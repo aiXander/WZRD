@@ -103,35 +103,64 @@ fn builtin_effect_shader_parses_and_validates() {
     }
 }
 
-/// skill `shader-craft`'s cookbook and state reference promise every block compiles
-/// on this engine: the cookbook's helpers plus each `fn effect` block (the state
-/// reference's carry their own `update` / `tick` / `prepare`), through the real prelude.
+/// skill `shader-craft`'s reference files (`surface.md`, `state.md`) promise every
+/// `fn effect` block compiles on this engine as it stands: each carries whatever
+/// `update` / `tick` / `prepare` and helpers it needs, through the real prelude.
 #[test]
-fn cookbook_blocks_compile() {
+fn skill_reference_blocks_compile() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../wzrd_mcp/skills/shader-craft/references");
-    let Ok(md) = std::fs::read_to_string(dir.join("cookbook.md")) else { return };
-    let state = std::fs::read_to_string(dir.join("state.md")).unwrap_or_default();
-    let blocks: Vec<&str> = md.split("```wgsl\n").skip(1).map(|b| b.split("```").next().unwrap_or("")).collect();
-    let helpers = blocks.first().copied().unwrap_or("");
-    let state_blocks = state.split("```wgsl\n").skip(1).map(|b| b.split("```").next().unwrap_or(""));
     let mut n = 0;
-    for body in blocks.iter().skip(1).copied().chain(state_blocks).filter(|b| b.contains("fn effect(")) {
-        let composed = compose_shader(&format!("{helpers}\n{body}"));
-        let module = naga::front::wgsl::parse_str(&composed)
-            .unwrap_or_else(|e| panic!("{}\n{body}", e.emit_to_string(&composed)));
+    for file in ["surface.md", "state.md"] {
+        let md = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let blocks = md.split("```wgsl\n").skip(1).map(|b| b.split("```").next().unwrap_or(""));
+        for body in blocks.filter(|b| b.contains("fn effect(")) {
+            let composed = compose_shader(body);
+            let module = naga::front::wgsl::parse_str(&composed)
+                .unwrap_or_else(|e| panic!("{file}: {}\n{body}", e.emit_to_string(&composed)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{file}: {e:?}\n{body}"));
+            n += 1;
+        }
+    }
+    assert!(n >= 8, "only {n} reference effects found");
+}
+
+/// Every `#import` module compiles through the real prelude, alone and all together
+/// (so no two modules, and no module and the prelude, define one name), and stays
+/// plain helpers: the text checks on an effect body (`effects::check_memory`,
+/// `Bounds`, `SoftReads`) never look inside a module, so one that defined a writer or
+/// read the mask, the memory, the slots, the bake or a blurred image would slip past
+/// them.
+#[test]
+fn shader_modules_compile_and_stay_plain_helpers() {
+    let effect = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(mask); }";
+    let names: Vec<&str> = lib_module_names().collect();
+    let all: String = names.iter().map(|n| format!("#import {n}\n")).collect();
+    let alone = names.iter().map(|n| format!("#import {n}\n{effect}"));
+    for body in alone.chain([format!("{all}{effect}"), format!("{all}{all}{effect}")]) {
+        let composed = compose_shader(&body);
+        let module = naga::front::wgsl::parse_str(&composed).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&composed)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module)
-            .unwrap_or_else(|e| panic!("{e:?}\n{body}"));
-        n += 1;
+            .unwrap_or_else(|e| panic!("{body}: {e:?}"));
     }
-    assert!(n >= 10, "only {n} cookbook effects found");
+    for (name, source) in lib_module_names().zip(lib_sources()) {
+        let code: String = source.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+        for taken in [
+            "fn update(", "fn tick(", "fn prepare(", "fn blur_source(", "fn effect(", "sample_mask", "mask_atlas", "region_sdf", "region_inset", "sample_feedback",
+            "load_feedback", "feedback_age", "feedback_texel", "sample_prepared", "sample_image_blur", "slot(", "slots_age", "i_param(",
+        ] {
+            assert!(!code.contains(taken), "module `{name}` uses `{taken}`: the checks on an effect body would miss it");
+        }
+    }
 }
 
 /// The prelude's names are reserved: a shader redefining one fails to parse, and
 /// the error names it.
 #[test]
 fn prelude_names_are_reserved() {
-    for name in ["surface_lit", "conditioning_field", "region_sdf", "wall_albedo", "wall_weight", "i_param", "sample_prepared", "MAP_EDGES_CANNY", "load_feedback", "feedback_texel", "slot", "slots_age"] {
+    for name in ["surface_lit", "conditioning_field", "region_sdf", "wall_albedo", "wall_weight", "i_param", "sample_prepared", "MAP_EDGES_CANNY", "load_feedback", "feedback_texel", "slot", "slots_age", "sample_image_blur", "sample_feedback_blur", "blue_noise"] {
         let body = if name.starts_with("MAP_") {
             format!("const {name}: u32 = 7u;\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(mask); }}")
         } else {

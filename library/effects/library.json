@@ -1,30 +1,26 @@
 {
+  "genNewCollapsed": true,
   "groups": [
     {
-      "effects": [
-        "stoneCells"
-      ],
+      "collapsed": true,
+      "effects": [],
       "id": "gwbj7ga",
       "name": "dont-use"
     },
     {
-      "collapsed": false,
+      "collapsed": true,
       "effects": [
         "glyphs",
-        "asciiContour",
-        "isoLines",
         "stainedGlass",
-        "streak",
-        "engrave"
+        "streak"
       ],
       "id": "main",
       "name": "Main"
     },
     {
-      "collapsed": false,
+      "collapsed": true,
       "effects": [
         "dither",
-        "edgeGlow",
         "canny",
         "heat",
         "hueShift",
@@ -32,12 +28,10 @@
         "lumaKey",
         "mirror",
         "noiseDisplace",
-        "pixelate",
         "posterize",
         "rgbSplit",
         "strobeGate",
         "transform",
-        "vignette",
         "waveWarp"
       ],
       "id": "clip-fx",
@@ -61,8 +55,6 @@
         "filmGrade",
         "riso",
         "gradientMap",
-        "inkLines",
-        "toonCel",
         "solarize",
         "hueIsolate",
         "halftone"
@@ -75,12 +67,8 @@
       "effects": [
         "fireflies",
         "rays",
-        "aura",
         "ember",
-        "neon",
-        "chalk",
         "stipple",
-        "crossStitch",
         "flowStrokes"
       ],
       "id": "style",
@@ -99,12 +87,10 @@
       "name": "Surface"
     },
     {
-      "collapsed": false,
+      "collapsed": true,
       "effects": [
-        "phoenixFire",
         "caustics",
         "noisePath",
-        "asciiWorld",
         "jewelVortex",
         "lavaFlow",
         "dawnPortal",
@@ -114,7 +100,7 @@
       "name": "Generators"
     },
     {
-      "collapsed": false,
+      "collapsed": true,
       "effects": [
         "matrixRain",
         "ledGrid",
@@ -129,7 +115,7 @@
       "name": "Patterns"
     },
     {
-      "collapsed": false,
+      "collapsed": true,
       "effects": [
         "corrupt",
         "dataStream",
@@ -143,5 +129,6 @@
   "labels": {
     "canny": "Edge"
   },
+  "newCollapsed": true,
   "version": 1
 }

@@ -115,7 +115,7 @@ A stored `wzrd.route` of `design` / `live` (the two rooms Show replaced) or `ali
 
 **Wall dial tweaks are saved** (decision 10, `actions.ts::pin` → `saveWallDial`): a scalar on the wall plays as a pin (zero rebuild) and its value is written into the draft's scene (throttled `commitDraftMutation`), so it reaches `scene.json`; releasing it puts the draft back to the wall's scene value. A modulated dial stays a pin (writing a number would drop its driver); mixer `@` keys keep the design-pin mirror. **TAKE arming folds pins into values** (`legKey`: each leg's scene with its dial pins applied, plus its non-neutral `@` overrides, numbers rounded to 5 decimals because the engine echoes pins as f32): a wall pin and the same value saved in the draft are equal, so riding a wall fader never arms TAKE. At TAKE the live scene takes the value and the pin clears (design has no pin).
 
-**Agent cues are tagged.** An agent's edit to the draft (the `changes` reverse-sync in `telemetry.ts`) adds the layers it touched to `store.agentCues`; their row chips read **AGENT** on a cue and TAKE's hover names them; TAKE and CLEAR clear the list.
+**Agent cues are tagged.** An agent's edit to the draft (the `changes` reverse-sync in `telemetry.ts`) adds the layers it touched to `store.agentCues`; their row chips read **AGENT** on a cue and TAKE's hover names them; TAKE and CLEAR clear the list. The chip shows only while the row still differs from the wall: an agent's edit can reach the wall without a TAKE (the draft following live), which leaves its id in the list.
 
 **Clip transport.** A clip layer's FX stack shows `components/ClipTransport.tsx` on top of its effect rows, whichever step's dials are open (`FxStack.tsx::playingClip` finds the step playing the file: the layer, or the clip stage under effects; a generator, feed or still gets none). It used to sit in the source's dials, and a layer with any effect opens on its last effect, so the timeline went missing: ▶/❚❚, a scrub bar over the whole clip (outside the trim dimmed) and the time; ←/→ on the focused bar steps one frame (it stops the event, so the deck arrows don't fire). It acts on the aimed leg like a pin through the engine's runtime `clip.transport` (render-engine.md §3), polled at ~12 Hz while shown; the scene never holds a pause. Writes go through `actions.ts::clipPause`/`clipSeek`: one in flight per layer + leg, queued seeks collapsed into the newest. Dragging pauses, then resumes on release if it was playing. Stills get no bar.
 
@@ -182,7 +182,7 @@ The effect picker (`components/EffectPicker.tsx`, inside the one popover `Picker
 - **Right-click a card:** Copy for agent · Rename · Update thumbnail · Make current settings default · Move to ▸ (groups / New group…) · ✕ Delete (red, no confirm, Undo toast that re-upserts the saved source — the thumbnail isn't restored). Built-ins get Move only (their defaults item is greyed: no file to save into).
 - **Make current settings default** (`makeSettingsDefault`): writes the dials of the layer showing the effect (selected layer first; design pins count) into the `default`s of its `descriptor.json` through `effect.upsert`, with an Undo toast. So agents and the Fader's double-click see them too, in every show; the repo's `library/effects/` keeps its own. A modulated dial keeps its old default (the toast names it): a descriptor default is one value. **An effect switch carries only dials moved off the old effect's default** (`movedDials`, plus the clip), otherwise `gain`, on all 29 library effects, would never reach a saved default; turning the effect off still keeps everything, as above. Right-click / double-click a group header: rename, delete (its effects fall back to New). New groups go on top.
 - **Id and display name:** a shader's id is its folder name and never changes after it's made: scenes and every show's decks link to it. Rename only writes `labels` in `library.json` (`renameEffect`; show names through `displayName` / `effectLabel`, never a raw id), so it works mid-show and can't break a link in any show. Names are unique across the catalog, because an agent resolves "change the burning flame" against them; `engine_tools.py::_effect_labels` reads the same file (pinned by `test.py effect_labels`). Rejected: renaming the folder and rewriting what links to it, because decks live per show, so other shows broke and the set of writers kept growing. New ids stay readable rather than random, so `upsert_effect` guards them: creating refuses an id or display name already taken (ignoring case and punctuation: `_name_clash`, `test.py effect_labels`), and changing one takes `update=True`. Without that an agent's generic `fire` silently overwrites the shared shader in every show. Not guarded: reusing a deleted id wakes other shows' "shader gone" slots. The engine's folder-renaming `effect.rename` RPC and `scene.reload` had no caller and were removed (2026-11-10).
-- **Delete acts on the folder** (`effect.remove`, render-engine.md §2.3 RPC table). It refuses while either leg runs it anywhere: a layer's own `effect`, a chain stage or a master effect (`scene.ts::effectUsers`, pinned in `check_rules.ts`; the toast names the design layers or the master FX). Its slots in other shows read "shader gone".
+- **Delete acts on the folder** (`effect.remove`, render-engine.md §2.3 RPC table): the menu item reads **Delete from WZRD…** and asks first in the shared `askConfirm` dialog (confirm pre-selected, Enter takes it), because it removes the effect from every show, not from a layer. It refuses only while a wall layer runs it (`scene.ts::effectUsers` on the live scene; the toast names the layers). Everywhere else it takes the effect off first, so the operator can cycle the picker on a cue and delete the one just tried, with the picker staying open: `actions.ts::stripEffectFromCue` (every draft layer's chain in one ⌘Z step through `fxChain.ts`; a layer whose source is that generator leaves the draft; master FX through `removeMasterEffect`, both legs) and `decks.ts::dropGeneratorSlots` (every deck of this show). The toast's Undo restores the shader and the deck slots; ⌘Z restores the layers. The picker then forgets that pick, so the next one adds instead of swapping out a kept effect (`PickerPopover.tsx`). Its slots in other shows read "shader gone".
 - **Thumbnails:** `effects/<name>/preview.jpg` (same file the global effects library ships), read as data URLs by `effect_thumbs`. "Update thumbnail" = `effect.thumbnail` on the selected layer if it runs that effect, else the first design layer that does; as its own effect or as a chain stage (a deck generator is its layer's source stage), and the picture is that layer's light. `useAutoThumbs()` (mounted while the stage shows PREVIEW) captures one automatically 1.5 s after a design layer first shows a thumbnail-less project effect — i.e. at the defaults `switchEffect` sets, or the agent's params — once per effect per session.
 
 ## Map picker: a dial that picks a conditioning map (2026-11-04)
@@ -410,7 +410,9 @@ another show's folder plays without a copy. One deck is shown at a time;
 - **Tiles**: (no leading ■ tile: the row header's ■ stops a row.) CUED = cyan ring + CUED tag, LIVE = red top bar + LIVE tag (`clipsByLayer` over both legs, absolute paths). **Whatever a row's layer plays shows on that row**; what it plays with no tile in this deck gets a dashed `OffDeckTile` after the slots (click stops it; right-click puts it back on the deck, `restoreToDeck`). Deck housekeeping never touches LIVE: ✕ on a live tile says so.
 - **Deck tabs:** create (+), rename (double-click), reorder (drag a tab: it lands before or
   after the tab under the cursor, by which half; a bar in the aim's colour marks the spot, the
-  ghost carries the deck's name; `ClipGrid.tsx::DeckTab`),
+  ghost carries the deck's name; `ClipGrid.tsx::DeckTab`; the strip is `data-drag-scroll-x`, so
+  any drag near its left / right end scrolls it to the off-screen tabs; every child is `shrink-0`,
+  so many decks scroll the strip instead of squeezing a tab or the rename field),
   delete (✕ then "delete?" within 2.5 s; a show keeps ≥ 1).
 - **Filling:** Studio's deck dialog (`components/studio/DeckSend.tsx`; key `D`, a tile's
   right-click, the grid header's "→ Deck N", the record's "+ Deck…"): the selection goes to
@@ -518,8 +520,13 @@ another show's folder plays without a copy. One deck is shown at a time;
   sits in a deck once, so re-dropping a clip moves it and keeps its settings.
 - **Clip settings** (right-click a slot, `ClipSettingsPanel.tsx`): the slot's
   `settings` are the clip's own `image` param (fill, frame, rotate, speed, loop,
-  trim, trigger, transform; §2.1 of [render-engine.md](render-engine.md)), in two
-  columns: Picture (+ the tile's auto-play) and Playback.
+  trim, trigger, transform; §2.1 of [render-engine.md](render-engine.md)), in one
+  column: Picture, Playback, the tile's auto-play. In the Show room it lies over the
+  side column under the deck (`Popover`'s `cover`: the `show.side` panes except
+  `deck`, so the stage stays visible and TAKE reachable); any press outside it,
+  the tile included, closes it. Without that column it hangs off the tile.
+  **Blend** (`mirror_blend`) appears beside Zoom, sharing its row, only while the
+  clip mirrors (its own Mirror, or Auto on a Mirror show).
   **Speed has detents** (`state/cadence.ts`): the engine never blends clip
   frames, so each one holds a whole number of output refreshes, and only clip
   rates that divide the output's refresh (60 Hz: 60, 30, 20, 15, 12…), multiply
@@ -917,6 +924,13 @@ another seat or the wizard shows up live; after an app-side pin call
 - **Z-order:** Modal `z-[52]` < Lightbox `z-[58]` < Popover `z-[60]` (a
   NamePrompt opened from a lightbox's ★ sits on top) < toasts `z-[90]` (an
   Undo stays clickable over a dialog). Studio's `KeyPrompt` is `z-50`; `ContextMenu` is `z-[70]`, the drag ghost (`pathDrag.ts`) `z-index:100`.
+  `ConfirmDialog` is a Modal with `overPopovers` (`z-[75]`): it is asked from menus inside popovers (the effect picker's Delete), so it must cover them.
+- **A press in a stacked menu isn't "outside":** a Popover ignores pointerdowns inside any
+  `[data-popover]` element (a `ContextMenu` opened from it is portalled to `<body>`).
+  Without that, the press closed the picker, the menu unmounted with it and the item's
+  click never fired: the picker's Delete / Rename / Move to did nothing (fixed 2026-11-20).
+  A dialog over popovers (`overPopovers` marks it `data-over-popovers`) counts as inside too, and
+  while it is open Esc is its own (`Popover.tsx`, `modalState.ts`): else confirming a delete closed the picker.
 - **Toasts can carry one action** (`store.toast(text, tone, {action:
   {label, run}, ms})`, 10 s by default with an action) — rendered by
   `TopBar.tsx::Toasts`.

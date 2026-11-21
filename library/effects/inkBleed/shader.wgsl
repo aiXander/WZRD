@@ -21,16 +21,10 @@
 // the original line for line, so amount 0 is the same arithmetic. The wall's static
 // terms (grain, albedo, fibre) are baked once by `prepare`.
 
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
+#import time
 
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
-
-fn decay_factor(decay: f32) -> f32 {
-    let d = clamp(decay, 0.0, 1.0);
-    return select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0);
-}
 
 // How freely ink moves here: 0 on dark slate, glass, sky; 1 on pale stone. `a` = the
 // albedo's luma (the bake's z).

@@ -59,6 +59,10 @@ pub struct ScalarMeta {
     /// shader-memory D1: the engine also keeps ∫ value · d(clock) for this dial,
     /// read in WGSL as `i_param(i)` (`f_param(i)` still reads the dial).
     pub integrate: Option<Integrate>,
+    /// `"gates_blur": true`: the shader's `sample_image_blur` only counts while this
+    /// dial is not 0, so the layer's soft image is skipped while every such dial
+    /// rests at 0 (`PassPlan::tick`).
+    pub gates_blur: bool,
 }
 
 /// A dial's `"integrate"` (shader-memory D1): the clock the integral runs on and
@@ -128,6 +132,7 @@ impl ScalarMeta {
             widget: Some("slider".into()),
             ui: None,
             integrate: None,
+            gates_blur: false,
         }
     }
 }
@@ -194,6 +199,7 @@ impl InputSlot {
                 "widget": meta.widget,
                 "ui": meta.ui,
                 "integrate": meta.integrate.as_ref().map(Integrate::describe),
+                "gates_blur": meta.gates_blur,
             }),
             InputSlot::Color {
                 name,
@@ -274,7 +280,15 @@ pub struct ImagePlace {
     pub pan: [f32; 2],
     pub flip_h: bool,
     pub flip_v: bool,
+    /// Under `Mirror`: how far neighbouring copies overlap, as a fraction of the
+    /// image's width (0 = a hard mirror edge, at most [`MAX_MIRROR_BLEND`]). They
+    /// cross-fade linearly over the overlap, reading the same strip of the image
+    /// from both sides, so the seam is continuous and its brightness unchanged.
+    pub mirror_blend: f32,
 }
+
+/// The widest `mirror_blend`: past it the pair is barely wider than one copy.
+pub const MAX_MIRROR_BLEND: f32 = 0.4;
 
 impl ImagePlace {
     /// The whole canvas, exactly: where a chain stage's output sits.
@@ -288,6 +302,7 @@ impl ImagePlace {
             pan: [0.0, 0.0],
             flip_h: false,
             flip_v: false,
+            mirror_blend: 0.0,
         }
     }
 }
@@ -295,7 +310,7 @@ impl ImagePlace {
 /// The parsed `image` param of a layer (gig plan C5):
 /// `{ "clip": "<path rel. to scene dir>", "placement"?, "fit"?, "rate"?,
 /// "rotate"?, "rotate_auto"?, "loop"?, "in"?, "out"?, "restart"?, "zoom"?, "pan"?,
-/// "flip_h"?, "flip_v"? }`,
+/// "flip_h"?, "flip_v"?, "mirror_blend"? }`,
 /// or `{ "feed": "<name>" }`: a named picture the engine renders itself
 /// (`feeds.rs`). Its own key, never a `clip` value: tools rewrite every `clip`
 /// as a file path.
@@ -348,11 +363,11 @@ impl ImageParam {
             if !matches!(
                 k.as_str(),
                 "clip" | "placement" | "fit" | "rotate" | "rotate_auto" | "rate" | "loop" | "in" | "out" | "restart" | "zoom" | "pan"
-                    | "flip_h" | "flip_v"
+                    | "flip_h" | "flip_v" | "mirror_blend"
             ) {
                 bail!(
                     "image param has no key {k:?}; expected clip / feed / placement / fit / rotate / rotate_auto / rate / \
-                     loop / in / out / restart / zoom / pan / flip_h / flip_v"
+                     loop / in / out / restart / zoom / pan / flip_h / flip_v / mirror_blend"
                 );
             }
         }
@@ -417,6 +432,10 @@ impl ImageParam {
         if zoom <= 0.0 {
             bail!("image zoom must be above 0, got {zoom}");
         }
+        let mirror_blend = number("mirror_blend", 0.0)? as f32;
+        if !(0.0..=MAX_MIRROR_BLEND).contains(&mirror_blend) {
+            bail!("image mirror_blend must be a fraction of the clip's width from 0 to {MAX_MIRROR_BLEND}, got {mirror_blend}");
+        }
         let pan = match m.get("pan") {
             None | Some(Value::Null) => [0.0, 0.0],
             Some(Value::Array(a)) if a.len() == 2 && a.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)) => {
@@ -436,6 +455,7 @@ impl ImageParam {
                 pan,
                 flip_h: flag("flip_h")?,
                 flip_v: flag("flip_v")?,
+                mirror_blend,
             },
             rate,
             window: ClipWindow { start, end, bounce },
@@ -475,6 +495,52 @@ pub struct EffectDef {
     /// shader-memory P1: the body defines `fn prepare(uv)`, a pure function of the
     /// wall baked once per (shader, box, surface) and read with `sample_prepared`.
     pub prepare: bool,
+    /// The blurred reads the body calls: each is a mip chain the engine keeps and
+    /// remakes every frame, only for a layer that asks.
+    pub soft: SoftReads,
+}
+
+/// Which blurred reads an effect body calls (text, comments aside, like
+/// [`check_memory`]'s readers).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SoftReads {
+    /// `sample_image_blur`: the layer keeps a soft image ([`crate::mips::SoftImage`]).
+    pub image: bool,
+    /// `sample_feedback_blur`: the layer's memory keeps its mips.
+    pub memory: bool,
+    /// The body defines `fn blur_source`: the soft image holds what it returns, not
+    /// the layer's `image` (so a layer without an image has one too).
+    pub source: bool,
+}
+
+impl SoftReads {
+    pub fn of(wgsl: &str) -> Self {
+        let code = strip_wgsl_comments(wgsl);
+        Self {
+            image: calls(&code, "sample_image_blur"),
+            memory: calls(&code, "sample_feedback_blur"),
+            source: fn_signature(&code, "blur_source").is_some(),
+        }
+    }
+}
+
+/// A dial that gates a blur the shader never reads is a slip (a renamed dial, a
+/// removed glow): say so at load instead of gating nothing.
+fn check_blur_gates(inputs: &[InputSlot], soft: SoftReads) -> Result<()> {
+    for input in inputs {
+        if let InputSlot::Scalar { name, meta, .. } = input {
+            if meta.gates_blur && !soft.image {
+                bail!("input {name:?} declares \"gates_blur\", but the shader never calls sample_image_blur");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Text only: does the body define the soft image's writer, `fn blur_source`?
+/// (`gpu::parse_effect` appends its `fs_soften` on this, before its one parse.)
+pub(crate) fn defines_blur_source(wgsl: &str) -> bool {
+    fn_signature(&strip_wgsl_comments(wgsl), "blur_source").is_some()
 }
 
 /// shader-memory K13 (M3): how a memory runs, declared in the descriptor (or inline
@@ -810,6 +876,9 @@ struct DescriptorInput {
     /// shader-memory D1 (`Integrate::parse`).
     #[serde(default)]
     integrate: Option<Value>,
+    /// [`ScalarMeta::gates_blur`].
+    #[serde(default)]
+    gates_blur: bool,
 }
 
 impl DescriptorInput {
@@ -836,6 +905,7 @@ impl DescriptorInput {
                         widget: self.widget,
                         ui: self.ui,
                         integrate,
+                        gates_blur: self.gates_blur,
                     },
                 })
             }
@@ -1064,6 +1134,8 @@ impl EffectRegistry {
         let memory = check_memory(&spec.wgsl)?;
         let memory_shape = MemoryShape::parse(spec.memory.as_ref(), memory)?;
         let slots = check_slots(&spec.wgsl)?;
+        let soft = SoftReads::of(&spec.wgsl);
+        check_blur_gates(&inputs, soft)?;
         let wgsl = EffectSource::new(spec.wgsl.clone());
         let prepare = check_prepare(&wgsl)?;
         let bounds = Bounds::resolve(spec.bounds.as_deref(), &wgsl)?;
@@ -1083,6 +1155,7 @@ impl EffectRegistry {
             memory_shape,
             slots,
             prepare,
+            soft,
         })
     }
 }
@@ -1173,13 +1246,13 @@ fn check_i_params(wgsl: &str, inputs: &[InputSlot]) -> Result<()> {
 }
 
 /// shader-memory K3: does the body define the memory's writer, `fn update(uv)`? A
-/// reader without it (`sample_feedback`, `feedback_age`, K13's `load_feedback`,
-/// `feedback_texel`) is a load error, and so is
+/// reader without it (`sample_feedback`, `sample_feedback_blur`, `feedback_age`, K13's
+/// `load_feedback`, `feedback_texel`) is a load error, and so is
 /// an `update` of the wrong shape, each with the fix in the message.
 pub(crate) fn check_memory(wgsl: &str) -> Result<bool> {
     let code = strip_wgsl_comments(wgsl);
     let Some(signature) = fn_signature(&code, "update") else {
-        for reader in ["sample_feedback", "feedback_age", "load_feedback", "feedback_texel"] {
+        for reader in ["sample_feedback", "sample_feedback_blur", "feedback_age", "load_feedback", "feedback_texel"] {
             if calls(&code, reader) {
                 bail!(
                     "{reader}() reads the memory `fn update` writes, and this effect defines no update. \
@@ -1355,6 +1428,8 @@ fn load_user_effect(
     let memory_shape = MemoryShape::parse(declared_memory.as_ref(), memory)
         .with_context(|| format!("{}", descriptor_path.display()))?;
     let slots = check_slots(&wgsl).with_context(|| format!("{}", shader_path.display()))?;
+    let soft = SoftReads::of(&wgsl);
+    check_blur_gates(&inputs, soft).with_context(|| format!("{}", descriptor_path.display()))?;
     let prepare = check_prepare(&wgsl).with_context(|| format!("{}", shader_path.display()))?;
     let bounds = Bounds::resolve(declared_bounds.as_deref(), &wgsl)
         .with_context(|| format!("{}", descriptor_path.display()))?;
@@ -1376,6 +1451,7 @@ fn load_user_effect(
         memory_shape,
         slots,
         prepare,
+        soft,
     })
 }
 
@@ -1476,6 +1552,7 @@ fn built_in(name: &str, effect_id: u32, bounds: Bounds, inputs: Vec<InputSlot>) 
         memory_shape: MemoryShape::ONE,
         slots: false,
         prepare: false,
+        soft: SoftReads::default(),
     }
 }
 

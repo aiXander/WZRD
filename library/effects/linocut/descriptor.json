@@ -1,0 +1,170 @@
+{
+  "audio": "cut (audio.low: the bass carves the block open)",
+  "brief": "Linocut print: carved gouges and key lines in flat ink",
+  "description": "A linocut or woodcut print of the clip. Against a cut level the block is cleared to paper where the picture is lighter and left as ink where it is darker; the band in between is carved in rows of pointed gouges that run along the picture's forms, and the drawing's edges are kept as ink key lines (in the dark, as fine white cut lines). simplify = how much the shapes are simplified (0 = the source as it is, 1 = a few big shapes), detail = how much each area is carved by its own light and dark instead of one level for the whole picture (0 = a stark silhouette, 1 = every wall and doorway shows its structure), cut = where the level sits (more = more paper), hatch = how wide the gouged band is (0 = pure black and white shapes, 1 = gouges everywhere), spacing = the pitch of the gouges, line = the weight of the key lines, grain = the unevenness of the ink, block = a flat second colour printed under the darker half (block_color), paper and ink the two colours (black ink = no light), fps = how many prints a second. decay lets the print before linger. Linocut, woodcut, relief print, block print, engraving, expressionist, black and white, ink.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 0.25,
+      "max": 1,
+      "min": 0,
+      "name": "simplify",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Carving"
+      }
+    },
+    {
+      "default": 7,
+      "max": 40,
+      "min": 4,
+      "name": "spacing",
+      "step": 0.5,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      },
+      "unit": "px"
+    },
+    {
+      "default": 0.55,
+      "max": 1,
+      "min": 0,
+      "name": "cut",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "line",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 8,
+      "max": 30,
+      "min": 2,
+      "name": "fps",
+      "step": 1,
+      "type": "float",
+      "unit": "/s"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "block",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Print"
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.75,
+      "max": 1,
+      "min": 0,
+      "name": "detail",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.4,
+      "max": 1,
+      "min": 0,
+      "name": "hatch",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#f4ead2",
+      "name": "paper",
+      "type": "color"
+    },
+    {
+      "default": "#000000",
+      "name": "ink",
+      "type": "color"
+    },
+    {
+      "default": "#d8452b",
+      "name": "block_color",
+      "type": "color",
+      "ui": {
+        "blend": {
+          "dial": "block",
+          "off": 0
+        }
+      }
+    }
+  ],
+  "memory": {
+    "scale": 0.5,
+    "steps": 4
+  },
+  "name": "linocut"
+}

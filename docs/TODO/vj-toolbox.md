@@ -43,7 +43,7 @@ that is done when its gate passes headlessly, then a UI one built on it.
 
 | Phase | Packages (lane) | Needs | Parallel with |
 |---|---|---|---|
-| 0 `#import` | T0 (ENG + FX) | — | 4, 6 |
+| 0 `#import` | T0 (ENG + FX), shipped | — | 4, 6 |
 | 1 Library | T1a (PY + FX), T1b (APP) | T0 | 4, 6 |
 | 2 Chains / feedback / post | T2a (ENG), T2b (ENG), T2c (APP) | T0; T2c needs T1b | 4, 6 |
 | 3 TAKE transitions | T3a (ENG), T3b (APP) | T0 (`kind` field) | 4, 6 |
@@ -58,13 +58,10 @@ all add commands there; serialize them.
 
 ## Phase 0 — shared WGSL helpers (`#import`)
 
-**T0** — roadmap **§5.5 `#import` preprocessor** (`#import noise` resolved
-from `<effects_dir>/_lib/` then engine built-ins; real source map for
-errors; `_lib/<module>` in the MCP's `effects` facet). Then move the
-helpers the gig's ten clip effects duplicate into `library/effects/_lib/`
-and re-import them. (The probation window that used to sit here was pulled
-into the gig, package E2.) **Gate:** the §5.5 spec's own checks, plus the
-ten clip effects compile from shared helpers with unchanged output.
+**T0** — shipped with built-in modules only: `#import <name>` and ten engine modules, and
+the library's effects import them with unchanged output. Done — see
+[reference/render-engine.md](../reference/render-engine.md) §2.4 "Shared modules". Left
+open in roadmap §5.5: project-local `_lib/` modules and writing a module through the MCP.
 
 ## Phase 1 — global effects library
 

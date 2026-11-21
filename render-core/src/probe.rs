@@ -645,7 +645,7 @@ impl ProbeSession {
         let memory = has_update.then(|| {
             // K13: the pair at the effect's scale, `steps` updates per draw.
             let div = spec.memory.divisor();
-            let pair = crate::memory::Memory::new(gpu, (probe_w.div_ceil(div), probe_h.div_ceil(div)), &spec.label);
+            let pair = crate::memory::Memory::new(gpu, (probe_w.div_ceil(div), probe_h.div_ceil(div)), &spec.label, false);
             let read = |k: usize| {
                 crate::gpu::layer_bind_group(
                     gpu,
@@ -1637,6 +1637,7 @@ mod tests {
             widget: None,
             ui,
             integrate: None,
+            gates_blur: false,
         };
         let mode = meta(Some(serde_json::json!({ "options": ["A", "B", "Trip"], "section": "Warp" })));
         assert_eq!(pinned_dial(&mode, 5.0), Some(5.0));

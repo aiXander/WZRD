@@ -14,17 +14,8 @@
 // map; Amount scales the static by the map (none on its black), so only the wall's
 // lines or pale stone crackle.
 
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
-
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
+#import clip
+#import hash
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) {

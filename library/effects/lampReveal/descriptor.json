@@ -1,0 +1,168 @@
+{
+  "audio": "react (bass swells the lamp and kicks flare it; highs and mid hits do the same for the twin; 0 = none)",
+  "brief": "A travelling lamp lights the picture: it shows in the lamp's pool, cut by the room's shadows",
+  "description": "Effect: shadowLamp's travelling lamp, lighting the picture instead of a bare wall. The clip or generator playing through it shows only where the lamp's light falls: a pool that moves with the lamp, cut by hard shadows of the things that stand off the wall (speakers, curtains, ledges) and shaped by the folds. A twin lamp on the far side of the path lights it in a second tint. speed = orbits per minute (0 = parked, place it with position); path = Orbit / Sweep / Sun; reach = how wide the path; height = how far the lamp hangs off the wall (low = raking light, long shadows); relief = how far things stand off the wall; soft = shadow edge; pool = how far the light carries; twin = the second lamp (0 = one lamp, half the cost); bulb = the lamp itself as a small hot point; ambient = how much of the picture stays visible outside the light (0 = black, 1 = all of it, the lamp then only adds). Needs a depth map. Lamp, torch, spotlight, shadows, reveal, relight.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 3,
+      "integrate": true,
+      "max": 20,
+      "min": 0,
+      "name": "speed",
+      "step": 0.005,
+      "type": "float",
+      "unit": "orbits/min"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "position",
+      "step": 0.001,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "path",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Orbit",
+          "Sweep",
+          "Sun"
+        ]
+      }
+    },
+    {
+      "default": 0.6000000238418579,
+      "max": 1.5,
+      "min": 0,
+      "name": "reach",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.119999997317791,
+      "max": 1.5,
+      "min": 0.02,
+      "name": "height",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.21099810302257535,
+      "max": 1,
+      "min": 0.02,
+      "name": "relief",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 0.95,
+      "min": 0.02,
+      "name": "soft",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.2999999523162842,
+      "max": 3,
+      "min": 0.1,
+      "name": "pool",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6000000238418579,
+      "max": 1.5,
+      "min": 0,
+      "name": "twin",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.2798066980698529,
+      "max": 1.5,
+      "min": 0,
+      "name": "bulb",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.119999997317791,
+      "max": 1,
+      "min": 0,
+      "name": "ambient",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#fff1dc",
+      "name": "tint",
+      "type": "color"
+    },
+    {
+      "default": "#9fc4ff",
+      "name": "twin_tint",
+      "type": "color"
+    }
+  ]
+}

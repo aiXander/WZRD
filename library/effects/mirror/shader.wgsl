@@ -12,11 +12,7 @@
 // region bulges around its own centre on `regions_distance`); Delay offsets the
 // sway by the map, so the fold seam ripples across the wall's contours.
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
 
 const TAU: f32 = 6.2831853;
 

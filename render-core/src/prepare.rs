@@ -81,7 +81,7 @@ const FORBIDDEN_FNS: &[&str] = &[
 ];
 
 /// Textures a bake may not touch directly.
-const FORBIDDEN_TEXTURES: &[&str] = &["image_tex", "image_from_tex", "feedback_tex", "prepared_tex", "slots_tex"];
+const FORBIDDEN_TEXTURES: &[&str] = &["image_tex", "image_from_tex", "image_soft_tex", "feedback_tex", "prepared_tex", "slots_tex"];
 
 /// `state` fields a bake may read: the canvas size and the surface's own state
 /// (`surface_albedo` reads the wall dials, `conditioning_bound` the present bits),
@@ -463,13 +463,9 @@ impl Bake {
         )
     }
 
-    fn level_view(&self, level: u32) -> wgpu::TextureView {
-        self.texture.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("bake level"),
-            base_mip_level: level,
-            mip_level_count: Some(1),
-            ..Default::default()
-        })
+    /// Levels 1.. from the finished level 0 (once per bake: the chain is made here).
+    fn encode_mips(&self, gpu: &GpuContext, encoder: &mut wgpu::CommandEncoder) {
+        crate::mips::MipChain::new(&gpu.device, &gpu.mips, &self.texture).encode(&gpu.mips, encoder, |_| None);
     }
 
     /// Render tile `[x0, y0, x1, y1]` of level 0: into a scratch texture (grown to the
@@ -535,89 +531,6 @@ impl Bake {
 }
 
 // ── the cache ────────────────────────────────────────────────────────────────────
-
-/// The mip pass: the surface bundle's binomial halving, level by level.
-struct Mips {
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
-}
-
-impl Mips {
-    fn new(device: &wgpu::Device) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bake mips layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("bake mips shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::gpu::compose_output_shader(crate::gpu::PREPARE_MIPS_WGSL).into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("bake mips pipeline layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("bake mips pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState { format: PREPARED_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        Self { pipeline, layout }
-    }
-
-    fn encode(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, bake: &Bake) {
-        for level in 1..bake.texture.mip_level_count() {
-            let src = bake.level_view(level - 1);
-            let dst = bake.level_view(level);
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("bake mips bg"),
-                layout: &self.layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src) }],
-            });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("bake mip"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &dst,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SlotState {
@@ -733,7 +646,6 @@ struct Inner {
 /// The engine's bakes (P3), once per process on the `GpuContext`.
 pub struct Bakes {
     inner: Mutex<Inner>,
-    mips: Mips,
     stride: u64,
 }
 
@@ -747,7 +659,6 @@ impl Bakes {
                 costs: HashMap::new(),
                 timer: timestamps.then(|| TileTimer::new(device, queue)),
             }),
-            mips: Mips::new(device),
             stride,
         }
     }
@@ -899,7 +810,7 @@ impl Bakes {
                 }
             }
             Stage::Mips => {
-                self.mips.encode(&gpu.device, encoder, &bake);
+                bake.encode_mips(gpu, encoder);
                 let mut p = bake.progress();
                 if p.stage == Stage::Mips {
                     p.stage = Stage::Done;
@@ -972,7 +883,7 @@ impl Bakes {
                     }
                 }
                 Stage::Mips => {
-                    self.mips.encode(&gpu.device, &mut encoder, &bake);
+                    bake.encode_mips(gpu, &mut encoder);
                     gpu.queue.submit([encoder.finish()]);
                     bake.progress().stage = Stage::Done;
                 }

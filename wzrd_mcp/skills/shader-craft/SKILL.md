@@ -1,306 +1,254 @@
 ---
 name: shader-craft
-description: "Writing or reworking a WGSL effect that holds frame rate and looks rich and unusual on a real surface: the engine's light model, a menu of visual structures, shaping light by the wall (surface reads, conditioning maps), state between frames (memory, simulations, slots, bakes), what costs what, compile traps. Load before writing an effect; skill live-engine has the API."
+description: "Designing a WGSL shader for the WZRD engine (a generator, or an effect on a clip): an open, iterative way of working toward looks nobody has seen yet, plus the facts of the medium: additive light on a real wall, the frame budget, dials an operator plays, the wall's maps, state between frames, WGSL traps on this compiler. Load before writing or reworking a shader; skill live-engine has the API."
 metadata:
   kind: guide
 ---
 
 # Shader craft
 
-What is particular to WZRD, tested on this engine and its compiler. Judgment,
-not rules: a look that earns its cost is worth it. The API (`effect(uv, mask)`,
-`f_param`, `sample_image`, descriptors) is in skill `live-engine`. Compile-tested
-helpers and complete looks to copy: `load_skill("shader-craft", "references/cookbook.md")`.
-Memory, simulations, slots and bakes, with recipes: `references/state.md`.
+A shader here is a piece of light, played by a performer on a real building, in time
+with music. This skill is two things: a way of working that tends to produce shaders
+worth playing, and the facts of this medium that decide whether a shader works at all.
 
-## The loop
+**What is fixed, and what is yours.** Three things are fixed: the frame budget ("The
+frame budget"), the few contracts that let the operator play your shader beside the
+others ("What the engine asks of every shader"), and the compiler ("WGSL on this
+compiler"). Everything else is yours: what the piece is, how it moves, how much of the
+wall it lights, how you get there. Where this skill says what tends to work, read it as
+one artist's notes to another, and overrule it with what you see on the wall.
 
-0. **Effect or generator?** Does it change a clip, or make its own picture? That
-   decides its descriptor and which tab it lands on (skill `live-engine`, "Generators").
-1. **Choose a structure before a colour.** Pick from the menu below and say in
-   one line why it suits this surface. An effect is finished as a concept when it
-   could not be mistaken for tinted noise.
-2. **Decide what the wall decides.** Look at the show's maps (`show_info` → `maps`,
-   then `view_media` one) and pick at least one way the wall shapes the piece
-   ("Reading the surface"). A piece that would look the same on any wall has
-   thrown away what only projection mapping has.
-3. **Pick the mechanism** ("Choosing the mechanism"): per-frame maths alone, or a
-   bake, memory or slots beside it.
-4. **Write it from the cookbook's helpers**, with a mask early-out and dials with
-   honest `max` values.
-5. **Read the verdict:** `upsert_effect` for the probe band, on a design layer
-   only when the operator isn't playing: mid-set the draft is their cue space,
-   so stay off it and judge with step 6 alone. Its thumbnail is one frame, and
-   always black for a clip effect.
-6. **Watch it move:** `view_media(["layer:<id>"], at=[…], on_wall="both")` (a
-   effect alone, off the draft: `effect:<id>`, a clip effect with `clip=` a .mov) renders it at the moments you pick, as
-   projector light and on this wall. Choose them for what you're judging: close ones
-   (0.1, 0.2, 0.4) for flicker and speed, spread ones (1, 3, 10, 30) for a memory that
-   builds. Done when all hold:
-   - most of its box is true black and `lit` reads about 10–40 %;
-   - the structure survives without audio (the render pins audio at its peak, so
-     check in the code that no audio driver alone carries it);
-   - nothing shimmers or hard-clips; hot areas roll toward white;
-   - the band is green, or yellow for a stated reason (one hero layer);
-   - with memory, the reply's film reads `steady`; with a bake, `prepare_ms` is
-     under ~50 ms, or you said why the operator should wait for it to land.
-7. **Hand it over:** a generator goes into a deck as a NEW tile,
-   `add_to_deck(items=["effect:<id>"], topic="…")` (or `deck=` the one the
-   operator named); a clip effect into your picker group (`file_effects`). Tell
-   the operator where it is.
+The API (`effect(uv, mask)`, `f_param`, `sample_image`, descriptors, layers) is in skill
+`live-engine`. Two reference files load on demand:
+`load_skill("shader-craft", "references/surface.md")` when the piece reads the wall, and
+`references/state.md` when it keeps anything between frames.
 
-## How light works here
+## Two tempos
 
-Most shader knowledge comes from Shadertoy, whose output chain differs. Here,
-`effect()` writes into a linear float buffer, layers add, and the final pass
-clamps and sRGB-encodes.
+- **Free time** (the default: nobody is waiting on the wall). Iteration is the work.
+  Expect dozens of renders and several abandoned sketches for each piece you hand over.
+  A piece handed over after one or two renders was a warm-up.
+- **Live** (the operator asks mid-set, or you are a crowd Maker with a turn waiting).
+  Speed matters more than discovery. Build from what you already know works, look at it
+  once with `view_media`, keep it in the green band and hand it over. Read from "The
+  medium" down.
+
+## How shaders worth playing get made
+
+In human hands the memorable shaders are almost never designed and then typed in. They
+are found. Someone starts from a small seed, renders it, sees something they did not
+plan, and follows that. Live coders, demosceners and the artists who post a sketch a day
+all work this way: a tight loop between changing and looking, and many sketches for each
+keeper.
+
+Your loop is `upsert_effect(…, update=True)`, then `view_media(["effect:<id>"], at=[…])`.
+It is free, it takes seconds, and nothing limits how often you run it. `view_media`
+shows the shader on every region of the show at once (regions that overlap add up, so it
+can read busier than one target would), at moments up to 60 s, at its default dials or
+at any `params={…}` you pass, hearing the fake audio you choose (`audio={…}`). The habits below are what that loop is for. They are not
+steps, and the order is yours.
+
+**Start from a seed that is about something.** The seed can come from anywhere except
+"a shader":
+
+- a phenomenon: frost creeping over glass, a CRT losing sync, a murmuration turning,
+  caustics on a pool floor, two wave sources interfering, sand piling on a ledge;
+- a piece of mathematics with a strange property: a conformal map, an attractor, an
+  aperiodic tiling, a cellular automaton rule, a sorting network, modular arithmetic;
+- another art form: Fischinger and McLaren's drawn sound, Bridget Riley's op art,
+  Anthony McCall's solid light, Ikeda's data fields, weaving drafts, neon signage, a
+  stage lighting rig, a laser show;
+- the music: what does this kick look like, and this hi-hat?
+- the building: what does this facade want to do?
+- a question: what if the windows breathed? What if light fell like rain and ran along
+  the mortar?
+
+The first idea that arrives is usually the average of everything you have seen: a noise
+field, a cosine palette, a slow drift. Render it if you like, as a warm-up, then ask
+what the second and the fifth idea would be.
+
+**Get a picture early, and expect it to be wrong.** Render within the first minutes,
+before the idea is fully worked out. Nobody can predict what a nonlinear system looks
+like from its code, and the render usually has a better idea than the plan did.
+
+**Look, and say what you see.** Before each next change, describe the render in a
+sentence or two as if someone else had made it: what dominates, where the eye goes, what
+moves, what is dead. Then compare that with what you meant. The gap is the information.
+Pick the moments for what you are judging: close ones (0.1, 0.2, 0.4 s) show rhythm and
+flicker, spread ones (1, 5, 20, 60 s) show whether it goes anywhere. Look at it on the
+building too (`on_wall="both"`): the wall changes everything.
+
+**Follow the accident.** A wrong sign, a missing normalisation, a function fed its own
+output, a constant ten times too large: these are where new looks come from. When a
+render surprises you, stay with the surprise before you go back to the plan. Push every
+constant until the picture breaks (×10, ÷10, negative). The most interesting setting is
+often just before the break.
+
+**Go wide before you go deep.** Early on, make three to five sketches that differ in
+kind (another seed, another structure, another way of moving), not in colour.
+`view_media` takes up to six shaders in one call, so siblings can sit on one sheet. Pick
+the one with the most life in it, which is often not the one closest to your plan, and
+spend the next rounds there. Cross-breed: the motion of one sketch on the form of
+another.
+
+**Change one thing per render** once you are going deep, so you learn what did what.
+Form, motion, colour, response to the music, relation to the wall and the dials are each
+worth their own rounds.
+
+**Treat motion as half the piece.** A still frame says little about a shader. Think in
+several time scales at once: a hit on the beat, a drift over a few bars, an evolution
+over minutes. Contrast carries it: stillness is what makes a hit land, and a piece that
+moves everywhere all the time reads as static. Fast attack with slow decay hits; a sine
+breathes; things that travel read differently from things that blink. A set runs for
+hours, so ask what the piece looks like after five minutes and whether it has anywhere
+left to go (past `view_media`'s 60 s, read the code for what repeats and what drifts).
+
+**Build an instrument.** The operator plays the shader with a hand on a knob. A good
+dial is a journey: it passes through distinct territories over its whole travel, has no
+dead zone, and its extremes are usable. The strongest dials are macros that move several
+internals together (one "tension" dial that tightens the form, speeds the motion and
+heats the colour). You find them by playing: the constants you kept reaching for while
+iterating are the dials. Three to six, named for what they do to the picture. Walk each
+one's travel before you hand over: `view_media(["effect:<id>"], params={"tension": 0.9})`,
+one call per setting.
+
+**Polish last.** Once the idea is worth it, the finish is what makes it read as made on
+purpose: lines that hold their width (`d / fwidth(field)`), hot light that rolls toward
+white instead of clipping (`1 - exp(-col)`), hue sweeps at even brightness (Oklch rather
+than HSV), dark gradients that don't band, detail sized for projector pixels ("The
+medium").
+
+**You decide when it is done.** Some questions that help: Would you watch it for a
+minute? Could you name what it is? Does it still surprise you somewhere? Is it already
+in the library under another name (`get_scene_context(find="<its words>")` returns the
+matching effects with their briefs)? When several candidates survive, hand over several. Choosing among them is the
+operator's pleasure, and their taste is not yours to predict.
+
+**A wider vocabulary.** Not a menu, only a reminder of how large the space is: distance
+fields and smooth unions; folded, repeated and conformally mapped space; feedback and
+trails; reaction–diffusion and cellular automata; flow fields and advection; moiré and
+interference; wave equations; fractals and orbit traps; Voronoi, Truchet and aperiodic
+tilings; halftone, dither, ASCII and glyph systems; scanlines, sync loss and signal
+errors; step sequencers, ratchets and Euclidean rhythms drawn as light; particles as
+hashed cells; caustics, thin film, diffraction and volumetric rays; scopes,
+spectrograms and other instruments. Two of these combined, or one strange choice pushed
+much further than is reasonable, usually goes further than more layers.
+
+When a finished piece taught you something (a seed that worked, a trick this engine
+rewards, a dead end), send it with `report_feedback(kind="learning")`: it is folded into
+this skill for the agents after you.
+
+## The medium
+
+### Light on a wall
+
+- **A projector only adds.** Black is no light: the building as it stands in the dark.
+  What you send is multiplied by the material it lands on: pale stone returns most of
+  it, dark slate and foliage little, sky and glass nothing. `view_media(…, on_wall=True)`
+  shows the audience's view.
+- **How much to light is a composition choice.** A few thin lines leave the architecture
+  standing as itself; a flood of colour replaces it; both are pieces. `view_media`
+  replies with `lit`, the share of the box carrying light at each moment, so you can see
+  which one you made.
+- **Layers add.** The operator stacks pieces, and their light sums. A piece that fills
+  its regions leaves less room for another on the same stone, which is fine for a hero
+  and worth knowing for a piece meant to sit under others.
+- **Pixels are big.** On a facade one projector pixel is millimetres to centimetres
+  wide. Detail finer than about three pixels shimmers, and 8-bit output bands in slow
+  dark gradients. A dither that adds to black lights a wall that should be dark; scale
+  it by brightness (`± k * sqrt(col) / 255`) and black stays exactly 0.
+
+### The output chain is not Shadertoy's
+
+`effect()` writes into a linear float buffer, layers add, and the final pass clamps and
+sRGB-encodes. Habits from Shadertoy change meaning:
 
 | Shadertoy habit | Here |
 |---|---|
-| `pow(col, 1/2.2)` at the end | Leave it out: the output stage encodes. Adding it washes everything out |
-| A 0–1 ramp as brightness | A linear ramp reads mostly bright. Square it (`x*x`) for an even fade and a darker floor |
-| Cosine palette as published | Those coefficients assume display space. Square the result or it comes out pale (`iq_palette` does) |
-| `c_param` as the picked colour | Hex arrives as raw byte/255 with no sRGB decode, so `#808080` shows as `#bcbcbc`. `c.rgb * c.rgb` restores the picked colour |
-| Glow `pow(0.01/d, 1.2)` or `0.01/d` | The tail never reaches 0 and lights the whole wall as a rectangle (measured 100 % lit; 24 % after the fix). Subtract a floor: `max(glow - 0.12, 0.0)` |
-| Negative colour values get clamped | They stay in the float buffer and **subtract** from the layers beneath, cutting holes. End with `max(col, vec3<f32>(0.0))`; signed noise and wide-gamut Oklab both go negative |
-| NaN is harmless | It poisons that pixel across every layer. Guard `pow`/`sqrt`/`log` of a negative, `normalize(0)` and `x/0` |
+| `pow(col, 1/2.2)` at the end | The output stage encodes; adding it washes everything out |
+| A 0–1 ramp as brightness | A linear ramp reads mostly bright. `x*x` gives an even fade and a darker floor |
+| Cosine palette as published | Its coefficients assume display space: square the result or it comes out pale |
+| `c_param` as the picked colour | Hex arrives as raw byte/255 with no sRGB decode (`#808080` shows as `#bcbcbc`). `c.rgb * c.rgb` restores the pick |
+| Glow `0.01/d` | The tail never reaches 0, so the whole box carries a faint rectangle of light (measured 100 % lit). Subtract a floor, `max(glow - 0.12, 0.0)`, unless you want the haze |
+| Negative values get clamped | They stay in the float buffer and **subtract** from the layers beneath, cutting holes. Signed noise and wide-gamut Oklab both go negative |
+| NaN is harmless | It poisons that pixel across every layer: guard `pow`/`sqrt`/`log` of a negative, `normalize(0)`, `x/0` |
 
-## Looking rich
+### Played to music
 
-- **Thin light on black.** A filled region is a wash; a line is an event. Tint
-  over warped noise measured 100 % lit and read as fog, the same field with
-  energy shaped and coloured from its warp read 31 % and looked like liquid.
-- **Lines that hold their width.** Divide the distance by the field's own
-  derivative: `d / fwidth(n)` gives a constant-width contour on any slope. `pow(band, 10)`
-  fattens wherever the field flattens. Take `fwidth` before any branch.
-- **Colour from the structure.** Drive hue from the warp's intermediate values
-  (`q`, `length(q)`, a band index), not from a dial alone. Two or three related
-  hues, moving together with energy: hot core toward white, cool edge.
-- **Even colour: Oklch.** A hue sweep in HSV swings wildly in brightness (yellow
-  blazes, blue vanishes); Oklch holds it level at about the same cost as a cosine
-  palette, and its output is already linear.
-- **Roll off, never clip.** `1 - exp(-col)` on the final colour desaturates hot
-  areas the way real light does and leaves room for other layers.
-- **Build in scales, then detune them.** Large slow form, medium drift, fine
-  detail. Rotate and scale octaves by a non-integer (`2.01`, not `2.0`) so their
-  peaks don't line up on a grid.
-- **Compose per region.** `region_bbox()` gives a local 0–1 frame so a form fits
-  its shape; `region_centroid()` anchors blooms; `region_index()/region_count()`
-  make ordered cascades across a group; `region_seed()` desyncs copies. This is
-  what tinted full-frame shaders can't do.
-- **Dither dark gradients, scaled to brightness.** Slow darks band at 8 bits. The
-  usual fixed ±1 step lit half of the true-black pixels in a test ramp and added
-  ~10× the noise in the darks. `dither()` in the cookbook scales with `sqrt(col)`:
-  black stays exactly 0, error fell about 4× against no dither.
-- **Pixels are big.** Fade octaves before they drop under about 3 projector
-  pixels; size lines in pixels with `fwidth`, not in uv.
-- **Many small lights are stateless.** Embers, stars, fireflies: hash a grid of
-  cells, give each cell a particle, and search the 3×3 cells around the pixel; motion
-  is a function of time and the cell's hash. Library `fireflies` does
-  this. `fn tick` slots (64) are for the few things that need momentum.
+- `state.beat_phase` and `state.bar_phase` give the grid; `state.onset_low|mid|high` are
+  hits; `state.audio_low|mid|high` are levels. Hits suit brightness, size and launches;
+  levels suit density, warp and colour. A kick can also travel (a ring leaving
+  `region_centroid()`) instead of flashing a whole region.
+- **`view_media` plays the shader a fake audio signal you control.** With no `audio=`
+  every band sits at its peak: the loudest moment. `audio={}` is silence, `{"low": 1}` is
+  bass and kicks alone, `{"mid": 0.4, "high": 1}` any mix. Look at the piece in silence
+  (the operator also plays it between tracks) and with each band on its own, so you see
+  what each one moves. A band above 0 also gets hits, about eight a second and not tied
+  to the frames you ask for: one frame can land just after a hit or between two.
+- **A bar count** is `state.time * state.bpm / 240`, or an integrated dial on the bars
+  clock (next point); `bar_phase` and `beat_phase` are only the 0..1 position inside one.
+- **`time × a live value` jumps.** A phase written `state.time * rate` leaps when `rate`
+  changes, by the change × all elapsed time (an hour in, +0.01 moves 36 radians). For a
+  rate the operator rides, declare `"integrate": true` on the dial and build the phase on
+  `i_param(i)` (∫ dial · dt, kept by the engine). A phase in bars takes `"integrate":
+  {"clock": "bars"}`, plus `"wrap": 1.0` (or 6.2832) when the shader is periodic in it.
+  Keep the plain product only where motion must land on the bar grid: an integrated
+  phase drifts off it after a ride. `time * audio` jumps the same way, so let audio
+  offset a phase.
+- **Long sets lose float precision.** `state.time` runs for hours: wrap it before a hash
+  or a high-frequency `sin`.
+- **Flashing.** A calm, ambient piece keeps hard full-region flashes at or below 2.5 a
+  second and in phase across regions. Glitch, strobe and breakcore pieces flash on
+  purpose and skip that check.
 
-## Structure menu
+## The wall
 
-Each is a cookbook look. Costs are GPU ms for one full 1080p layer on the M2
-(uncapped, so about ×2 at 60 fps); regions cost their share of that.
+Every show carries pictures of its own building: edges, line art, regions, reflectance,
+growth orders, and depth and normals when a depth map exists. A shader can read them for
+about the price of a clip tap. This is what projection mapping has that a screen never
+will, and it is there for any piece that wants it: the wall can decide where light
+lands, which way it flows, when it arrives, what its relief catches. A piece does not
+have to be about the wall. The reads, the maps and what each is good for are in
+`references/surface.md`: load it when the idea touches the building, and look at a map
+(`show_info` → `maps`, then `view_media`) before you build on it.
 
-| Structure | Cookbook | Reads as | Lit | ms |
-|---|---|---|---|---|
-| Sine-warp turbulence | `liquid-glow`, `filaments` | Liquid, smoke, threads | 36–40 % | 0.7–1.0 |
-| Iso-lines of a warp | `topographic`, `etched-warp` | Maps, wood grain, etched metal | 10–30 % | 0.6–1.1 |
-| Domain warp coloured by its warp | `warp-colour` | Marble, oil, nebula | 30–40 % | 1.2 |
-| Gyroid slice | `gyroid-lines` | Morphing wire, no scroll | 22–33 % | 0.6 |
-| Space folding | `fold-mandala` | Sacred-geometry lace | 13–43 % | 0.7 |
-| Truchet tiles | `truchet-weave` | Woven circuits | 38–51 % | 0.5 |
-| Voronoi edges | `cells` | Cracked glass, cells | 40 % | 1.8 |
-| Log-polar grid | `log-polar-web` | Endless spiral tunnel | 11 % | 0.3 |
-| Derivative-damped noise | `eroded-cloud` | Clouds, eroded rock | 42 % | 0.8 |
+**One handle is always there: the surface-map trio.** Every library effect ends its
+float dials with `map`, `map_mode` and `map_amount`, so the operator can lay any of the
+show's maps over any piece live with one fader. Give yours the same three:
 
-Combine them: a menu item's output can be another's domain (gyroid lines through
-turbulence, contours of a warp). Sharper identity usually comes from one strange
-choice pushed hard rather than more layers. For more distance from generic: fold
-the domain before the structure (`abs`, `fract`, polar, log-polar), read a field
-as contours rather than brightness, or use a band index or orbit value as colour.
-
-## Moving with the music
-
-- **Move through the field, don't slide over it.** Scrolling reads as wallpaper.
-  Animate a warp phase, a z-slice (`vec3(xy, t)` through a gyroid), or
-  counter-rotating layers. The surface itself never moves: no global shake.
-- **Time × anything live jumps.** Phase is `time * rate`, so changing `rate` jumps
-  by its change × all elapsed time: an hour in, +0.01 moves 36 radians. For a
-  `speed` dial, declare `"integrate": true` on it and build the phase on
-  `i_param(i)` (∫ speed dt, kept by the engine) instead of `state.time * f_param(i)`:
-  a ride then bends the motion. A phase written in bars (`bars * speed`) takes
-  `"integrate": {"clock": "bars"}`; add `"wrap": 1.0` (or 6.2832) when the shader
-  is periodic in that. `f_param(i)` still reads the dial. Keep the plain product
-  only where the motion must land on the bar grid (a hit per bar): an integrated
-  phase drifts off it after a ride. `time * audio` still jumps: have audio offset a
-  phase instead.
-- **Kicks travel.** Rather than flashing the whole region, launch a ring from
-  `region_centroid()` with `state.beat_phase` as its radius and `state.onset_low`
-  as its strength. It reads as far more musical and keeps the room's flash count down.
-- **Shape envelopes.** Fast attack, slow decay: `exp(-k * beat_phase)`. Sines feel
-  like breathing, not hitting. Onsets into brightness or size; `state.audio_*` into
-  density, warp, colour.
-- Sync with `state.bar_phase` / `beat_phase`. It must still look alive in silence:
-  audio adds to a moving base.
-- **Flash limit only for calm pieces.** A smooth, soothing or ambient piece keeps hard
-  flashes at or below 2.5 per second and in phase across regions (`check_flash`).
-  Glitch, strobe and breakcore pieces flash on purpose: skip the flash check for them,
-  and never tone a glitch look down to pass it.
-
-## Reading the surface
-
-An effect can read the wall it lights, for about the price of a `sample_image` tap,
-whatever its `image` is (a clip effect too). **Look before you condition:**
-`show_info` → `maps` lists the show's maps with a line each; `view_media` one of them.
-A shader conditioned on a map nobody looked at is a guess.
-
-**What the wall can decide.** The same structure reads as made for this building once
-the wall decides one of these; pick the one or two the surface is strongest in (deep
-relief → normals and depth; carved detail → line art; masonry → edges and cells):
-
-| The wall decides | How | Read | Example |
-|---|---|---|---|
-| **where** light lands | multiply or threshold the light by a field | `conditioning_field`, `region_inset`, `surface_coverage` | trio `Mask` / `Reveal` |
-| **which way** it moves | step along the wall's lines instead of scrolling | `surface_flow` | cookbook `grain-flow`; library `inkBleed` |
-| **when** it arrives | add a field to the phase, so a hit sweeps across the architecture in order | `region_inset`, `surface_depth`, `region_index()`, a distance map | cookbook `inset-sweep`, `depth-reveal`; trio `Delay` |
-| **how much** | a field sets density, size or threshold locally | any field | trio `Drive` |
-| **its pieces** | cut the wall into cells along its mortar and edges, once | `fn prepare` over the edge and region maps | library `stoneCells` |
-| **its relief** | a moving light dotted with the normals | `surface_normal` | cookbook `raking-light` |
-| **its drawing** | light the wall's own lines, trace them, radiate from them | `MAP_LINEART_XDOG`, `MAP_EDGES_CANNY` | cookbook `lineart-beat`; `references/state.md` bake |
-| **where things grow** | a simulation's rates follow the stone; seed it on edges | `surface_albedo` in `update` | library `reactionDiffusion` |
-| **its picture** | restyle the wall's own photo | `"default": "surface"` image, `surface_lit` | library `surfaceWarp` |
-
-Every show has the photos, the region distances and the image maps (edges, line art,
-regions, reflectance); depth, normals and depth contours exist only with a depth map,
-so a piece built on them keeps a fallback (`depth_bound()`, as `depth-reveal` does).
-
-`blur` is a feature size in canvas heights: 0 = one sharp tap; anything > 0 is a
-smooth B-spline at the nearest octave of that scale (`1.0 / state.resolution.y` =
-smooth at full resolution; sizes snap to octaves, so to sweep a blur on a dial, mix
-two reads). **Read broad with `blur`, never with a ring of taps**: it costs four taps
-whatever the size. A sharp read is about half a `sample_image` tap. Every blurred read
-pays per pixel, every frame, so read each one once and reuse it (`surface_albedo`
-reads `surface_lit` itself).
-
-| Read | Gives |
-|---|---|
-| `surface_lit(uv, blur)` / `surface_dark(uv, blur)` | the wall under the projector's white / at show time, linear; a blurred read never takes in the sky beside a roofline |
-| `surface_albedo(uv, blur)` | where light reads: ~1 lit stone, more on pale stone, ~0 sky, glass, voids, dark slate |
-| `surface_depth(uv, blur)` | 1 nearest … 0 no surface; 0 everywhere without a depth map (`depth_bound()`) |
-| `surface_flow(uv, blur)` | `(dir.xy, coherence, edge)`: the way the wall's lines run; `uv + f.xy * d` moves d canvas heights along them. Sign is arbitrary. Read with a blur (one pixel always has a direction) |
-| `surface_normal(uv, blur)` | x right, **y up**, z to the viewer; (0,0,1) off the surface or without one |
-| `surface_coverage(uv, blur)` | 1 surface, 0 sky and voids; 1 when unknown |
-| `wall_weight(uv)` | 0..1, where the wall returns light: pale stone, brick, mud 1; sky, glass, dark slate, foliage 0. About 8 taps; 1 until the wall bundle loads |
-| `conditioning(MAP_X, uv, blur)` | a map's stored values, 0 when the show lacks it (`conditioning_bound(MAP_X)`) |
-| `conditioning_field(map, uv, blur)` | any map as one 0..1 field (white = the feature; colour-coded maps folded: edge strength, relief, region grey), for a map picked by a dial |
-| `region_sdf(uv)` / `region_inset(uv)` | signed distance to this shape's edge in canvas heights (+ inside) / 0 at the edge → 1 deepest. A merged layer's shape is its whole target |
-
-What to use them for:
-
-- **Don't build your own "only on the wall" gate.** The wall already returns light
-  only where it can. Call `wall_weight(uv)` yourself only to *move* light onto the
-  stone (pull a glow toward it, start growth there), and never multiply by
-  `surface_albedo`: the wall already does that.
-- **Follow `surface_flow` instead of scrolling**: streaks, ink and sweeps that run along mortar and carvings instead of across them.
-- **Draw on the wall's own lines** with `MAP_LINEART_XDOG` / `MAP_EDGES_CANNY`, never a Sobel of the photo.
-- **Insets, rims and outlines from `region_sdf`**, not a ring of `sample_mask` taps.
-- **Never bind a map on `image`**: that takes the clip's slot.
-
-**Let the operator pick the map: the surface-map trio.** Every library effect ends its
-float dials with `map` (a catalog index, `"ui": {"picks": "map", "section": "Surface"}`:
-the inspector shows the show's maps with thumbnails), `map_mode` (`ui.options`, from the
-shared vocabulary Mask / Reveal / Warp / Drive / Delay / Tint) and `map_amount` (0..1,
-default 0). Give a new effect the trio too: bit-identical and free at 0, continuous
-from 0, at most 3 map reads. The shape:
+```json
+{"name": "map", "type": "float", "default": 4, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+{"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Mask", "Reveal"]}},
+{"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+```
 
 ```wgsl
 let amount = f_param(9u);                       // map_amount
-var out = /* the effect as it always was */;
-if (amount > 0.0) {                             // uniform: costs nothing at 0
-    let field = conditioning_field(u32(f_param(7u)), uv, 0.004);
+var out = /* the piece as it is without a map */;
+if (amount > 0.0) {                             // uniform branch: no tap at 0
+    let field = conditioning_field(u32(f_param(7u)), uv, 0.004);   // the picked map, 0..1
     let mode = u32(f_param(8u));
-    if (mode == 0u) { out *= mix(1.0, field, amount); }                   // Mask
+    if (mode == 0u) { out *= mix(1.0, field, amount); }                      // Mask
     else if (mode == 1u) { out *= smoothstep(amount - 0.1, amount, field); } // Reveal
 }
 ```
 
-To set it on a layer, `show_info` → `maps` gives each map's `index` (the dial's value).
+The contract: at `map_amount` 0 the piece is unchanged and pays nothing, it changes
+continuously as the fader rises, and it makes at most three map reads. `Mask` and
+`Reveal` are the floor. The shared vocabulary also has `Warp`, `Drive`, `Delay` and
+`Tint` (`references/surface.md`), and a mode of your own is welcome where the map can do
+something only this piece can: steer its flow, set its phase, seed its growth.
 
-Which map for which job (skill `textureflow` has the generator side):
+A clip can play the same role as a map. An effect's `image` input is a moving field as
+much as a picture, and a generator can feed an effect as a stage (skill `live-engine`).
 
-| Map (`MAP_` + id in capitals) | In a shader (`conditioning(MAP_…, uv, blur)`) |
-|---|---|
-| `edges_canny` | light on every visible edge; thin, read at blur 0 |
-| `edges_direction` | don't: a hue code. Use `surface_flow` |
-| `lineart_xdog` | the wall's own drawing: light it on the beat, trace it |
-| `surface_soft` | sRGB-encoded broad shapes; prefer `surface_lit(uv, blur)` |
-| `surface_mask` | read as `surface_coverage` (1 when absent) |
-| `surface_reflectance` | how much light each spot returns, smoothed; `surface_albedo` is the live float |
-| `surface_pale` | where light reads best, as a picture; `surface_albedo` is the float |
-| `regions_color` | one flat colour per region (prefer `region_index()`) |
-| `regions_outline` | borders between regions (prefer `region_sdf`) |
-| `regions_distance` | `sqrt(region_inset)`; prefer `region_inset` / `region_sdf` |
-| `depth_normals` | read as `surface_normal` |
-| `depth_contours` | equal-depth lines: reveals in depth order |
-| `growth_regions` | arrival time per region (white = first, 0 = never lit): decode at blur 0, threshold against a phase so each region grows from its deepest point (cookbook `growth-timing`) |
-| `growth_wall` | arrival time over the whole lit wall from a few pale seeds: same decode; the default order for `growthBloom` / `growthReveal` |
-| `growth_rise` | arrival time climbing from the ground up: same decode |
-| `growth_show_<n>` | a growth order the show supplies itself (curated masks, slots 1–8; `show_info` names each): same decode; only in shows that filled them (a show without that slot reads `growth_wall` instead) |
+## The frame budget
 
-**The show's own growth orders** (`growth_show_<n>`). A show can carry curated fill
-orders the operator picked by eye (e.g. "Lines race first", "Regions near→far, centres
-out"); `show_info` and the app's map picker list them by name. They read exactly like the
-computed growth maps: set `growthBloom` / `growthReveal`'s `field` to the slot's index
-(`show_info` gives it, 15–22), or read `conditioning(MAP_GROWTH_SHOW_<n>, uv, 0.0)` in your
-own shader. A show that has them may have dropped the computed `growth_*` maps, and then
-`field`'s default 13 (`growth_wall`) reads nothing: **always set `field`** there.
-**Use one deliberately, not by default:** a growth order is one specific look (the wall
-fills black → white, holds, wipes clear), for a piece built around a growth or reveal.
-Never over keyframe + AI-video clips (skill `projection-story`): their own motion is the
-story, and a growth mask cuts it into unrelated shapes.
+The one hard limit. Every layer is drawn every frame, at 60 Hz, next to everything else
+the operator has up. Cost = pixels shaded × work per pixel, summed over every layer.
 
-**Footguns.** Gate "is there a wall here" with `surface_coverage`, never `surface_depth >
-0` (a show without a depth map reads 0 everywhere and the piece goes dark). Calling
-`region_sdf` makes the effect shade the whole canvas (it reads away from the pixel,
-like `sample_mask`); `region_inset` doesn't. If you read `region_sdf` only at the
-pixel's own `uv` and scale by `mask` (an inner rim, an inset), declare `"bounds":
-"region"` in the descriptor: five canvas-bound regions shade the frame five times. Moving along a normal in uv is
-`uv + vec2(n.x, -n.y) * k` (uv.y runs down). The prelude reserves every name above,
-`MAP_*`, the wall model's `wall_*` (`wall_weight` included) and `i_param`: an effect
-defining one fails to compile.
-Recipes: `references/cookbook.md`, "Reading the wall".
-
-## Choosing the mechanism
-
-`effect()` runs for every pixel, every frame, on both legs while the design leg is
-awake. Anything that doesn't change every frame, or must remember the frame before,
-has a cheaper home:
-
-| The piece needs | Mechanism | Per frame | GPU memory | It can't |
-|---|---|---|---|---|
-| a picture from time, audio, dials and the wall | `effect()` alone | its maths × pixels shaded | none | remember |
-| heavy analysis of the wall (cells along the mortar, a distance field, a traced flow) | `fn prepare` → `sample_prepared` | one tap | ≈ 11 MB per canvas-sized box, shared by every layer with the same shader and box | read dials, time, audio or the clip: a size you'd ride is a constant |
-| a picture that persists (trails, ink, echoes, growth) | `fn update` → `sample_feedback` | the update's work over the box | two `Rgba16Float` over the box, per leg (≈ 17 MB canvas-sized) | draw outside its box |
-| a simulation (reaction–diffusion, automata, erosion) | `update` + `"memory": {"steps", "scale"}` | at most one full-scale update (`steps × scale² ≤ 1`) | ¼ or 1/16 of the above | run more than 4 steps a frame |
-| a few things with momentum (comets, a ball, envelopes, a counter, a sequencer step) | `fn tick` → `slot(i)` | ~0.1 ms per layer, + `effect()`'s loop over the slots | none to speak of | hold more than 64 `vec4`, or write another slot |
-| many small lights (embers, stars, fireflies) | stateless cells ("Looking rich") | a 3×3 cell search | none | interact with each other |
-| a look too heavy for real time | `texture_flow` or a keyframe clip, + a light effect on it | a clip tap | one clip stream | react beyond what the effect adds |
-
-They combine: `stoneCells` bakes its cells and decides in `effect()`; an `update` can
-read `sample_prepared` and `slot(i)`. There is no compute pass, storage buffer or atomic:
-anything that scatters (particles pushing each other, Physarum agents) doesn't fit yet.
-**Before writing `update`, `tick` or `prepare`, load `references/state.md`**: their
-contracts (purity of a bake, decay convention, texel addressing, seeding, clears) and
-tested recipes are there.
-
-## Staying fast
-
-Cost = pixels shaded × work per pixel, summed over every layer. **The probe judges your
-effect alone**, at full canvas with worst-case dials and audio, and gives it the cue the
-operator sees beside it in the app. They decide live what fits, against the fps.
+**The probe prices your shader alone**, at full canvas with dials at their `max` and
+audio at its worst, and gives it the band the operator sees beside it in the app:
 
 | Band | Predicted | Means |
 |---|---|---|
@@ -309,107 +257,171 @@ operator sees beside it in the app. They decide live what fits, against the fps.
 | Orange | 8–33 ms | A hero layer, or a small region |
 | Red | over 33 ms | Refused: can't hold 30 fps even alone |
 
-Heavy is allowed when the look earns it, so spend it knowingly and say the band when you
-report. Readings run high on a busy machine, sometimes a band or two, so re-read a surprising one. Aim for green when an effect will run on many regions. For scale, shader-only cost
-adds up in a line: cookbook looks at full-canvas 1080p ran 8 layers in 4.2 ms and 33 in
-26 ms. While the design leg is awake or during a TAKE both legs shade, so count on double.
+Heavy is allowed when the look earns it: spend it knowingly and say the band when you
+hand over. The probe runs when a design layer uses the effect (`upsert_effect`'s reply
+carries it); mid-set the design is the operator's cue space, so stay off it, look with
+`view_media(["effect:<id>"])` and estimate from the table below. Readings run high on a
+busy machine, sometimes by a band or two, so re-read a surprising one. While the design
+leg is awake or during a TAKE both legs shade: count on double.
 
-**What things cost**, in units of one value-noise call (about 0.1 ms per 2 Mpx,
-measured on the M2; ratios matter, and an NVIDIA GPU will differ):
+**What things cost**, in units of one value-noise call (about 0.1 ms per 2 Mpx on the
+M2; the ratios are what matter):
 
 | Work | Noise calls | | Work | Noise calls |
 |---|---|---|---|---|
 | Value noise (any hash, ±15 %) | 1 | | `sample_image` tap | 0.6 |
 | Gradient or simplex noise | 1.6 | | Cosine or Oklch colour | 0.6 |
-| Dot noise | 1.1 | | `pow`, `atan2` | 0.4 |
-| Gyroid | 0.7 | | `sin`, `length`, `tanh`, `smoothstep` | 0.2 |
-| One turbulence layer | 0.5 | | `exp`, `sqrt`, `fract` | 0.15 |
-| Voronoi 3×3 / offset 2×2 | 5.5 / 3 | | `f_param` | about 0 |
-| Surface read, sharp / blurred | 0.3 / 1.5 | | `region_sdf` | 0.3 |
+| Gyroid | 0.7 | | `pow`, `atan2` | 0.4 |
+| One sine-warp (turbulence) layer | 0.5 | | `sin`, `length`, `tanh`, `smoothstep` | 0.2 |
+| Voronoi 3×3 / offset 2×2 | 5.5 / 3 | | `exp`, `sqrt`, `fract` | 0.15 |
+| Surface read, sharp / blurred | 0.3 / 1.5 | | `f_param` | about 0 |
 
-So **swap the noise before you drop the look**: six turbulence layers plus 2 noise
-calls gave a liquid warp for a quarter of `silk`'s classic 20-call fbm warp. Count
-noise calls per pixel; micro-tuning `sin` and `pow` buys nothing.
+Count noise calls and texture taps per pixel; tuning `sin` and `pow` buys nothing.
 
-| Trap | Why | Instead |
+**Where the time goes when a shader is slow:**
+
+| Cause | Why | Way out |
 |---|---|---|
-| Multiplied noise | Warps × octaves multiply: a double fbm warp is 5 × 4 = 20 calls | 2 octaves in warp fields, more only on the final read; or turbulence |
-| Lookup tables in a function | A `var a = array(...)` inside a function is rebuilt on every call (Metal): a font + sprite table ran 27 ms | Module-scope `const` tables, indexed by a variable, ran 2.3 ms |
-| Loops on a dial | **The probe tests dials at their `max`**, so `octaves` max 12 is priced at 12 | Honest `max`; fix raymarch steps low and exit early |
-| Shading empty pixels | Irregular regions are mostly empty, and a canvas-bound effect shades the frame per region | `if (mask <= 0.0) { return vec4<f32>(0.0); }` first. On a sparse region a 20-call warp fell from 2.16 ms to 0.31 ms on canvas bounds, and from 0.35 to 0.16 ms with region bounds |
-| Going full-canvas | `sample_mask`, an unused `mask`, or `"bounds": "canvas"` drop the region's box | Scale by `mask`; declare `canvas` only when glow must leave the region |
-| Many clip reads | There is no previous-pass buffer, so a wide blur means dozens of taps | A few taps; bake big blurs and glows into the clip |
-| A ring of taps on the wall | Eight sharp surface reads to find "the wall nearby" cost more than one blurred read and alias | One read with `blur` (4 taps at any size); read each once and reuse it |
-| Per-frame work that only depends on the wall | Cells, distance fields, traced flows recomputed 60 times a second | `fn prepare`: one tap a frame ("Choosing the mechanism") |
-| A generator as a stage | A stage renders over the layer's whole box, unmasked, so no early-out saves it | Price it at its full box, on top of the effect reading it |
+| Multiplied noise | Warps × octaves multiply: a double fbm warp is 5 × 4 = 20 calls | Fewer octaves inside the warp, more only on the final read; or a cheaper field (six sine-warp layers + 2 noise calls gave a liquid warp at a quarter of a 20-call fbm warp) |
+| Lookup tables in a function | A `var a = array(...)` inside a function is rebuilt on every call (Metal): a font + sprite table ran 27 ms | Module-scope `const` tables, indexed by a variable: 2.3 ms |
+| Loops on a dial | The probe prices dials at their `max`, so `octaves` max 12 costs 12 | Honest `max` values; a raymarch with few fixed steps and an early exit |
+| Shading empty pixels | Irregular regions are mostly empty | `if (mask <= 0.0) { return vec4<f32>(0.0); }` first: a 20-call warp on a sparse region fell from 2.16 to 0.31 ms |
+| Going full-canvas | `sample_mask`, `region_sdf`, an unused `mask`, or `"bounds": "canvas"` make the engine shade the whole frame, once per region | Scale by `mask`; declare `canvas` when light must leave the region |
+| Many clip or wall reads | Each sharp tap far from the pixel costs about 0.06 ms a frame at 1080p: a 15-tap disc ran 0.95 ms | A surface read takes a `blur` (four taps at any size). `sample_image_blur(uv, blur)` blurs the clip, the stage before or the composite at any size for ≈ 0.4 ms a frame per layer plus ≈ 0.1 ms per read, so it wins from about eight taps ("More than a frame") |
+| Per-frame work that only depends on the wall | Recomputed 60 times a second | `fn prepare` bakes it once ("More than a frame") |
+| A generator as a stage | A stage renders over the layer's whole box, unmasked | Price it at its full box, on top of the effect reading it |
 
-**Bake what needn't be live.** A look too heavy for real time can be rendered ahead
-(`texture_flow`, then `make_playable`); clip + a light effect often beats any heavy shader.
+A look too heavy for real time can be rendered ahead (`texture_flow` or a keyframe clip,
+then `make_playable`) and given a light effect on top.
 
-## Restyling a clip
+## More than a frame
 
-For an effect that processes footage rather than generating light; the library's
-clip effects are complete examples (`get_scene_context(scope=["effects"], ids=[…],
-depth="full")` shows their WGSL).
+`effect()` alone is a function of the pixel, time, audio, dials and the wall: it
+remembers nothing and sees one pixel. The engine has five more mechanisms, and a piece
+can combine them:
 
-- **Generated clips boil.** Read a blur before any threshold, edge or band: a few
-  taps in a ring. A Sobel on raw footage changes about 5× as much as the noise it
-  was given; two rings and a difference of Gaussians about half that.
-- **Compare against a pattern that stays put** (a screen, line set or grid), so noise
-  only breathes the marks. Sample per cell only if the cell is meant to be seen.
-- **Footage sits low.** An S-curve pivoting at 0.5 crushes it; pivot near 0.38.
-- **Neighbour reads clamp into the box, with `min`/`max` of its corners:** a flipped
-  clip's box runs backwards.
-- **Look without the screen:** `view_media(["effect:<id>"], clip=<a .mov or still>)`,
-  or `["layer:<id>"]` for a design layer. In the WZRD repo,
-  `uv run scripts/fx_still.py sheet <effect> --frames a.png b.png` (and `check`) also
-  measures the black floor and noise sensitivity.
+| The piece needs | Mechanism | Cost per frame |
+|---|---|---|
+| a picture that persists: trails, ink, echoes, growth | `fn update` → `sample_feedback` | the update's work over the box |
+| a simulation: reaction–diffusion, automata, erosion | `update` + `"memory": {"steps", "scale"}` | at most one full-scale update |
+| a few things with momentum or a count: comets, a ball, envelopes, a sequencer step | `fn tick` → `slot(i)`, 64 `vec4` | ~0.1 ms + your loop over the slots |
+| heavy analysis of the wall, done once: cells along the mortar, a distance field | `fn prepare` → `sample_prepared` | one tap |
+| a blur of the picture at any size: glow, bloom, halation, frosted glass, soft shadow, cast light | `sample_image_blur(uv, blur)`; `fn blur_source` to choose what gets blurred; `sample_feedback_blur` for the memory | ≈ 0.4 ms per layer + ≈ 0.1 ms per read; nothing while a dial marked `"gates_blur"` is 0 |
+| many small lights: embers, stars, fireflies | no state: hash a grid of cells, one particle per cell, search the 3×3 around the pixel | a 3×3 cell search |
 
-## A keyframe that breathes
+There is no compute pass, storage buffer or atomic, so anything that scatters (particles
+pushing each other, Physarum agents) does not fit yet. Their contracts and a worked
+example of each are in `references/state.md`: load it before writing `update`, `tick`,
+`prepare` or a blurred read.
 
-One striking image rather than a clip. Ask `nano_banana` for the subject and its light
-with everything else pure black (`#000000`), positions kept from `image_1`; `check_frames`
-shows `haze` if it isn't. Declare `{"name": "image", "type": "image"}` (it takes no
-`f_param` slot), pass `"image": {"clip": "<keyframe>", "placement": "canvas"}`, read it
-with `sample_image(uv)`, and displace or sweep light across it.
+## What the engine asks of every shader
 
-## Compile traps
+These let the operator play your piece beside every other one. For a shader saved to the
+library with `upsert_effect`:
 
-The compiler is older than the WGSL spec, so test what the spec allows. These were
-each checked against it:
+- **Premultiplied, additive, finite.** Every path of `effect()` returns a `vec4<f32>`
+  of colour × the `mask` argument (as given, at the output uv). End with
+  `max(col, vec3<f32>(0.0))`. Alpha does not change the wall, since light adds; the
+  convention is the brightest channel, `max(c.r, max(c.g, c.b))`.
+- **A `gain` dial** (0–2, default 1) multiplying the output.
+- **The surface-map trio**, last among the float dials ("The wall"). Dials are read by
+  position, so a dial added later renumbers the trio: name every dial once at the top
+  (`let tension = f_param(0u);`) and the renumbering stays in one place.
+- **A `decay` dial** (0..1) on any shader with memory, mapped the shared way
+  (`references/state.md`).
+- **An integrated phase** for any rate dial the operator will ride ("Played to music").
+- **Honest `max` values** on dials: the probe prices them.
+- **A `brief`** in the descriptor: one line under ~70 characters saying what it looks
+  like on the wall, for the operator's picker and other agents' catalogs.
+- **A specific id** (`ember_rain`, not `fire`). The library is shared by every show: a
+  taken id is refused, and your next iteration of your own shader passes `update=True`.
+  Nothing in the tools deletes a shader, so reuse sketch ids where you can and list the
+  abandoned ones when you hand over.
+
+An inline shader inside a layer (a crowd Maker's) needs only the first.
+
+## Working on footage
+
+For an effect that processes a clip rather than making its own light:
+
+- Generated clips boil from frame to frame. A threshold, edge or band taken from raw
+  footage amplifies that (a Sobel changes about 5× as much as the noise it was given);
+  a small blur before it, or a comparison against a pattern that stays put (a screen, a
+  line set, a grid), keeps the marks steady.
+- Footage sits low: an S-curve pivoting at 0.5 crushes it, one near 0.38 doesn't.
+- A displaced read clamps into `layer.image_box`, or the box edge pulls in dark seams.
+  Compare against `min`/`max` of the box corners, since a flipped clip's box runs
+  backwards. `mask` stays at the output uv.
+- Look without the screen: `view_media(["effect:<id>"], clip=<a .mov or still>)`.
+- One striking still can be the whole piece. Ask `nano_banana` for the subject and its
+  light with everything else pure black, bind it as the `image`
+  (`{"clip": "<keyframe>", "placement": "canvas"}`), and displace it or sweep light
+  across it.
+
+## Shared modules
+
+A line `#import <name>` on its own in the shader pulls in an engine module. The line
+numbers of your shader don't move, and an error inside a module is reported on your
+`#import` line. Every name a module defines is then taken, like a prelude name: your own
+function of the same name is a "redefinition" error that names the module, so a variant
+of your own needs another name. A module that imports another brings it along
+(`noise` brings `hash`). Nothing is imported unless you ask.
+
+| Module | Gives |
+|---|---|
+| `hash` | `pcg`, `pcg2d`, `pcg3d` (integer hashes); `hash22(cell)`, `h3(a, b, c)`, `h1(a, b, c)` in 0..1; `cell_u(v)` (a float cell index as a `u32`) |
+| `noise` | `vnoise(p)`, `vnoise3(p)` (value, 0..1); `snoise(p)` (simplex, about −1..1); `fbm(p, octaves)`; `curl_noise(p)` (a divergence-free flow, four simplex calls); `worley(p)` → (F1, F2) |
+| `color` | `oklch(l, c, h)` → linear RGB, `to_oklch(rgb)`; `hsv(h, s, v)`; `cos_palette(t, a, b, c, d)`; `lum(c)`; `hue_of(rgb)` (the colour at full value); `scurve(x, contrast)` |
+| `light` | `soft_clip(c)`, `knee(c)` (roll highlights off, hue kept); `out(col, mask)`, `finish(c, mask, gain)`, `finish_clip(c, mask, gain)` (premultiplied returns); `dither(col, uv)` (scaled by brightness: black stays 0); `bayer8(cell)` |
+| `clip` | `fx_in(uv)` (the clip, the one sampling site); `box_lo()`, `box_hi()`, `in_box(uv)`, `clamp_box(uv)` (the clip's box); `tap(uv)` (the clip with its edges held, for displaced and neighbour reads) |
+| `space` | `aspect_uv(uv)` (square units, height = 1); `pixel()` (one pixel in those units); `region_uv(uv)` (0..1 over the region's box); `rot2(q, a)`; `polar(p, centre)` → (radius, angle 0..1) |
+| `sdf` | `sd_circle`, `sd_box`, `sd_round_box`, `sd_segment`, `sd_hexagon`, `sd_triangle`; `op_smooth_union`, `op_smooth_intersect`, `op_ring(d, w)`, `op_repeat(p, period)`; `aa_fill(d, px)`, `aa_stroke(d, w, px)` (one-pixel edges given the pixel size), `aa_fill_auto(d)`, `aa_stroke_auto(d, w)` (the same from `fwidth`, so call them before any early return); `sd_glow(d, radius)` (1 inside the shape, 1/e at `radius` outside; its tail never reaches 0) |
+| `time` | `seq_clock(rate, roll)` → (step index, seconds into the step, steps per second) for `rate` steps a beat; `beat_step(rate, seed)` (a whole number that changes `rate` times a beat, a hash key); `decay_factor(decay)` (a 0..1 dial as retention per frame, frame-rate independent) |
+| `maps` | `map_gate(mode, field, amount)` and `surface_trio(col, uv, slot)`: the library's map-picker trio (Mask / Reveal by a wall map) |
+| `glyphs` | a 5×5 pixel font, ASCII 32–95 (capitals, digits, punctuation): `glyph_ink(code, cell)` (1 on ink; `cell` 0..1 across the character's box), `number_ink(n, digits, p)` (`p.x` 0..digits across the number); `glyph_bits(code)` (the 25 bits) |
+
+`blue_noise(px)` needs no import: four independent 0..1 values for output pixel `px`
+(`uv * state.resolution.xy`) from a 64×64 tile whose error has no clumps. It is the
+jitter that hides best (a tap offset, a stipple, a dither); white-noise hashes clump.
+Offset `px` per frame to animate it.
+
+## WGSL on this compiler
+
+The compiler is older than the WGSL spec, so the spec is not a guide to what compiles.
+`upsert_effect` returns line-mapped errors and writes nothing when the shader fails to
+parse; a type error can pass it and surface only at the first render, so render right
+after every upsert. These were each checked:
 
 | Fails to compile | Write |
 |---|---|
-| A dial by its name (`speed * t`: "no definition in scope for identifier") | Dials have no names in WGSL: the N-th **float** input is `f_param(N)` (from 0), the N-th **colour** `c_param(N)`, counted separately; an `image` input takes no slot. Name them once at the top: `let speed = f_param(0);` |
-| Mixing vector sizes (`uv * c` with a `vec2` and a `vec4`: "Operation Multiply can't work with…") | Swizzle to one size: `uv * c.xy`, `c.rgb * glow`; build the return as `vec4<f32>(rgb, a)` |
-| `effect` returning a `vec3`, or a path with no `return` | Every path returns a `vec4<f32>` (a parse-only check misses a missing return; a render catches it) |
+| A dial by its name (`speed * t`) | Dials have no names in WGSL: the N-th **float** input is `f_param(N)` (from 0), the N-th **colour** `c_param(N)`, counted separately; an `image` input takes no slot. `let speed = f_param(0u);` |
+| Mixing vector sizes (`uv * c` with a `vec2` and a `vec4`) | Swizzle to one size: `uv * c.xy`; build the return as `vec4<f32>(rgb, a)`. `state.resolution` is a `vec4` (width, height, _, _): `uv * state.resolution.xy` |
+| `effect` returning a `vec3`, or a path with no `return` | Every path returns a `vec4<f32>` |
 | `const` inside a function | `let`, or `const` at file scope |
 | `max(v, 0.0)`, `clamp(v, 0.0, 1.0)`, `pow(v, 2.0)`, `step(0.5, v)`, `smoothstep(0.0, 1.0, v)` on a vector | Vector arguments: `max(v, vec3<f32>(0.0))`. `mix(a, b, 0.5)` is fine |
 | `v.xy = …` | Assign `v.x` and `v.y` one by one, or rebuild `v` |
 | `s += i` with an integer `i` | `f32(i)` |
-| `atan(y, x)`, `mod()`, `c ? a : b` | `atan2(y, x)`, see `%` below, `select(b, a, c)` (false value first) |
+| `atan(y, x)`, `mod()`, `c ? a : b` | `atan2(y, x)`, `x - floor(x / m) * m`, `select(b, a, c)` (false value first) |
 | Indexing a `let` array by a variable | Declare it `var` |
 | Recursion | A loop |
+| A name the prelude owns (the surface reads, `MAP_*`, `wall_*`, `i_param`, `sample_prepared`, `sample_image_blur`, `sample_feedback_blur`, `blue_noise`, `slot`), a name an imported module defines, or a WGSL reserved word (`target` is one) | Another name |
 
 Compiling but wrong:
 
 - **`%` keeps the sign** (`-0.1 % 0.3` is `-0.1`). For repeats use `fract(x)` or
   `x - floor(x / m) * m`.
-- **Derivatives after a branch** compile today and return garbage along the branch
-  edge; newer compilers reject them. Compute `fwidth`/`dpdx` before any early
-  return, including the mask early-out: take the derivative of the field first,
-  then return (cookbook `inset-sweep`). When the field itself is the expensive part,
-  size lines analytically instead (the field's scale × `1.0 / state.resolution.y`) so
-  the early-out still skips it. Every prelude read (`sample_image`, `sample_mask`,
-  the surface reads, `sample_feedback`, `sample_prepared`) is legal anywhere.
-- **Reversed `smoothstep(0.8, 0.2, x)`** works on Metal but is undefined on some
+- **Derivatives after a branch** return garbage along the branch edge, and newer
+  compilers reject them. Take `fwidth`/`dpdx` of the field before any early return,
+  including the mask early-out. Texture reads (`sample_image`, the surface reads,
+  `sample_feedback`, `sample_prepared`, the blurred reads) are legal anywhere.
+- **Reversed `smoothstep(0.8, 0.2, x)`** works on Metal and is undefined on other
   backends: write `1.0 - smoothstep(0.2, 0.8, x)`. Equal edges divide by zero.
-- **Long sets lose float precision.** `state.time` runs for hours, so wrap it
-  before a hash or high-frequency `sin` (`wrap_t` in the cookbook).
-- **Displaced clip reads clamp into `layer.image_box`**, or the box edge pulls in
-  dark seams. Keep `mask` sampled at the output uv, never the displaced one.
-- **Don't probe whether a map is bound** with false-colour test layers: `show_info`
-  lists the show's maps, and `depth_bound()` / `conditioning_bound(id)` exist only so
-  the code keeps a fallback when one is missing.
-- **`sin(dot(p, …)) * 43758.5` hashes** cost no less than `pcg2d` and show patterns
-  and differ between GPUs. Use the cookbook's.
+- **`sin(dot(p, …)) * 43758.5` hashes** differ between GPUs and show patterns; an
+  integer hash (PCG) costs the same and doesn't.
+
+## Handing over
+
+A generator goes into a deck as a NEW tile: `add_to_deck(items=["effect:<id>"],
+topic="…")`, or `deck=` the one the operator named. A clip effect goes into your picker
+group (`file_effects`). Tell the operator where each piece is, what it is in a line, its
+cost band, what each dial does across its travel, and which sketch ids are leftovers.

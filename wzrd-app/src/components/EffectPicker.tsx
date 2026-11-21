@@ -169,7 +169,7 @@ export function EffectPicker({
     for (const g of sections.filter((s) => !s.fixed)) items.push({ label: g.name, checked: at === g.id, onClick: () => moveEffect(name, g.id) });
     if (at) items.push({ label: user ? 'New (unsorted)' : 'Built-in', onClick: () => moveEffect(name, null) });
     items.push({ label: 'New group…', onClick: () => newGroupWith(name) });
-    if (user) items.push('separator', { label: 'Delete', danger: true, onClick: () => void deleteEffect(name) });
+    if (user) items.push('separator', { label: 'Delete from WZRD…', danger: true, onClick: () => void deleteEffect(name) });
     setMenu({ x: e.clientX, y: e.clientY, items });
   }
 

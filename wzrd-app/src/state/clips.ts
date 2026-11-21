@@ -69,6 +69,8 @@ export type ClipSettings = {
   pan?: [number, number];
   flip_h?: boolean;
   flip_v?: boolean;
+  /** Under a mirror fill: how much the two copies overlap and cross-fade, as a fraction of the clip's width (0–0.4). */
+  mirror_blend?: number;
   /** Retired (the clip menu's Level): still in old decks, no longer applied. */
   gain?: number;
 };

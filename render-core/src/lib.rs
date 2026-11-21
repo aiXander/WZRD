@@ -31,6 +31,7 @@ pub mod gpu_guard;
 pub mod gpu_timing;
 pub mod led_out;
 pub mod memory;
+pub mod mips;
 pub mod prepare;
 pub mod osc;
 pub mod overlay;

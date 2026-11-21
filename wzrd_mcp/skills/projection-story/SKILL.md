@@ -14,10 +14,10 @@ plays out in light on that exact surface. Be a sharp creative partner, concise
 and action-oriented. Let the user judge results first; when you spot a problem
 in an output, say so and iterate.
 
-**No growth masks here.** The show's growth orders (`growth_*` / `growth_show_<n>`
-maps, `growth_mask` videos, the `growthBloom` / `growthReveal` effects) are for shaders and
-TextureFlow renders. Never mask, reveal or wipe keyframe + AI-video segments with them:
-the clip's own motion is the story, and a growth front cuts it into unrelated shapes.
+**No growth masks here.** The show's growth orders (`growth_*` maps, `growth_mask`
+videos, the `growthBloom` / `growthReveal` effects) are for shaders and TextureFlow
+renders: on a keyframe + AI-video clip a growth front cuts the story into unrelated
+shapes.
 
 ## 1. Shape the story with the user
 
@@ -63,9 +63,8 @@ Load skill `image-prompting` before writing the first prompt. Then per keyframe:
   prompts (≤6 calls in flight at once).
 - `check_keyframes(keyframes=[…])` on the results: each one on this wall, for free,
   before paying for video (`view_media` a keyframe when pose or likeness matters).
-  **Gate:** every keyframe that becomes a start or end frame has `do` "Fine as it
-  is"; the video model keeps any building shift, and no later step removes it. Then
-  check: `issues` empty, subject
+  **Gate** (skill `image-prompting`, "Check keyframes"): every keyframe that becomes
+  a start or end frame has `do` "Fine as it is". Then check: `issues` empty, subject
   bright and sized for the surface, whole body in front of pale material (reject a
   body over a dark roof or foliage, however good it looks), pose varied, nothing
   off-canvas that should be there. With cast light: the same light colour and

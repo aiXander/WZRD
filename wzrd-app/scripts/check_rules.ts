@@ -119,7 +119,7 @@ pin('sceneJsonFor', ([liveSceneJson, sceneJson, leg]: [string, string, 'live' | 
   [['w', '', 'design'], ''],
 ]);
 
-// effectUsers: what the effect delete guard refuses on (effectLibrary.ts::deleteEffect),
+// effectUsers: who runs an effect (the effect delete's wall guard, effectLibrary.ts::deleteEffect):
 // a layer's own effect, a chain stage or a master effect, read through parseScene so an
 // old file's `bindings` count too.
 const usersOf = (json: object) => scene.effectUsers(scene.parseScene(JSON.stringify(json)), 'glow');

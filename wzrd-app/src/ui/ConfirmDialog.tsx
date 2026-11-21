@@ -44,6 +44,7 @@ export function ConfirmDialog() {
       title={ask.title}
       onClose={() => answer(false)}
       closeOnBackdrop
+      overPopovers
       width={420}
       height="auto"
       footer={
@@ -52,8 +53,9 @@ export function ConfirmDialog() {
           <Btn onClick={() => answer(false)} title="Esc">
             Cancel
           </Btn>
-          <Btn tone="danger" onClick={() => answer(true)} title="Enter">
-            {ask.confirmLabel}
+          {/* Shown pre-selected (filled): Enter answers it. */}
+          <Btn tone="danger" active onClick={() => answer(true)} title="Enter">
+            {ask.confirmLabel} <span className="opacity-60">↵</span>
           </Btn>
         </>
       }

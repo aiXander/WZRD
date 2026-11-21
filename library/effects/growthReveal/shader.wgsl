@@ -5,10 +5,7 @@
 // `floor` is how much of the ungrown picture still shows (0 = black). The front's band
 // mixes `front_color` with the picture's own colour.
 
-// The one place this effect reads its input (the clip, or the upstream stage).
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
 
 // ───── growth timing: SHARED with growthBloom / growthReveal, keep the two copies identical ─────
 // Growth maps (`growth_*` conditioning maps) hold each pixel's arrival time, white = first,

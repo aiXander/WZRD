@@ -877,6 +877,7 @@ impl Core {
                 clip_fade,
                 take,
                 plan: live,
+                design_overrides,
                 ..
             } = self;
             let gpu = gpu.as_mut().expect("apply_design_scene checked gpu");
@@ -905,7 +906,7 @@ impl Core {
             let extras = BuildExtras { opened, phase: live.as_ref() };
             let built = PassPlan::build_with(gpu, pack, &scene, registry, dir, carry, extras).map(|mut plan| {
                 if let Some(prev) = design.as_mut().and_then(|d| d.plan.as_mut()) {
-                    plan.begin_clip_fades(gpu, pack, registry, dir, prev, clip_fade.spec(), live.as_ref());
+                    plan.begin_clip_fades(gpu, pack, registry, dir, prev, clip_fade.spec(), live.as_ref(), design_overrides);
                 }
                 plan
             });

@@ -106,6 +106,7 @@ def _image_look(path: str) -> _Look:
 
 # -- shaders -------------------------------------------------------------------
 _SHADER_REFS = ("layer:", "effect:")
+_AUDIO_BANDS = ("low", "mid", "high")
 _CLIP_EXTS = {".mov", ".png", ".jpg", ".jpeg"}
 
 
@@ -118,9 +119,12 @@ def _clip_input(inputs: list[dict]) -> Optional[str]:
     return next((i.get("name") for i in inputs if i.get("type") == "image" and i.get("default") is None), None)
 
 
-async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = None) -> _Look:
+async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = None,
+                       params: Optional[dict] = None, audio: Optional[dict] = None) -> _Look:
     """`layer:<id>`, `effect:<id>` or `design`, rendered by `render-core --still` at
-    `moments` as the projector signal (surface 0). *clip* feeds a clip effect's image."""
+    `moments` as the projector signal (surface 0). *clip* feeds a clip effect's image;
+    *params* sets an `effect:` ref's dials (a layer's `params` shape), the rest default;
+    *audio* = the band levels it hears ({low, mid, high}, a missing band 0), None = all at 1."""
     import json
 
     from . import stills
@@ -153,9 +157,10 @@ async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = Non
         except ToolError as exc:
             raise ToolError(f"{ref}: {exc}") from exc
         inputs = described.get("inputs") or []
+        dials = f"dials {json.dumps(params)}, the rest default" if params else "default dials"
         if _is_generator(inputs):  # it makes its own picture: a clip= is for the clip effects in the call
-            chosen = [{"id": f"view_{name}", "select": {"all": True}, "effect": name, "params": {}}]
-            what = f"generator '{name}' on every region, default dials"
+            chosen = [{"id": f"view_{name}", "select": {"all": True}, "effect": name, "params": dict(params or {})}]
+            what = f"generator '{name}' on every region, {dials}"
         else:
             if not clip:
                 raise ToolError(f"{ref} is a clip effect: it needs a clip. Pass clip= (a HAP/DXV .mov or a PNG/JPEG "
@@ -165,17 +170,21 @@ async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = Non
                 raise ToolError(f"clip= {clip}: the engine plays HAP/DXV .mov clips and PNG/JPEG stills; "
                                 f"make_playable converts a video first")
             chosen = [{"id": f"view_{name}", "select": {"all": True}, "effect": name,
-                       "params": {_clip_input(inputs) or "image": {"clip": source, "placement": "canvas", "fit": "fill"}}}]
-            what = f"clip effect '{name}' over {Path(source).name} (whole frame), default dials"
+                       "params": {**(params or {}),
+                                  _clip_input(inputs) or "image": {"clip": source, "placement": "canvas", "fit": "fill"}}}]
+            what = f"clip effect '{name}' over {Path(source).name} (whole frame), {dials}"
     try:
         report = await stills.render(
             stills.piece(scene, chosen, scene_dir, drop=drop, post=post), scene_dir, moments,
-            effects=stills.effects_root(scene_dir, stills.effect_names(chosen)), surface=0.0)
+            effects=stills.effects_root(scene_dir, stills.effect_names(chosen)), surface=0.0,
+            audio=None if audio is None else tuple(float(audio.get(b, 0)) for b in _AUDIO_BANDS))
     except stills.StillFailed as exc:
         raise ToolError(f"{ref}: {exc}") from exc
     frames = [np.asarray(stills.crop(im, box)) for im in report["images"]]
     times = [s.get("at") for s in report.get("stills") or []]
-    look = _Look(f"{ref} — {what}, rendered offscreen at ½ res with audio pinned at its peak"
+    heard = ("audio pinned at its peak" if audio is None else
+             "audio " + ", ".join(f"{b} {float(audio.get(b, 0)):g}" for b in _AUDIO_BANDS) + " (hits on the bands above 0)")
+    look = _Look(f"{ref} — {what}, rendered offscreen at ½ res with {heard}"
                  + (", cropped to its box" if box else ""), frames, times, box=box, shader=True)
     look.full = [np.asarray(im) for im in report["images"]]
     lit = [float((f.max(axis=-1) > _LIT_SRGB).mean()) for f in frames]
@@ -243,22 +252,26 @@ async def view_media(
     max_side: int = 768,
     wall_correction: Optional[float] = None,
     clip: Optional[str] = None,
+    params: Optional[dict] = None,
+    audio: Optional[dict] = None,
     ctx: Optional[Context] = None,
 ) -> list:
     """Look at images, videos and shaders: one downscaled image per still, one contact sheet (each frame stamped with its time) per video or shader. No spend.
 
     Use it before presenting or building on anything: is the structure unmoved
     apart from intended light, the subject bright and the right size, the camera
-    static, the motion plausible? For a shader: is most of its box true black,
-    does it move the way you meant at each moment, does it hold up over time?
+    static, the motion plausible? For a shader: what does it actually look like,
+    how does it move at each moment, does it hold up over time?
 
     A path is a file or URL (asset:/map: too), or a shader the engine renders
-    offscreen at each moment (its own process, never the wall; audio pinned at
-    its peak; a memory shader simulated from 0 s):
+    offscreen at each moment (its own process, never the wall; it hears a fake
+    audio signal, every band at its peak unless `audio` says otherwise; a memory
+    shader simulated from 0 s):
     - "layer:<id>": a design layer as it is (target, dials, stages, clip),
       cropped to its target's box. Faders (mute/solo/opacity) are ignored.
-    - "effect:<id>": an effect on its own, on every region, default dials: a
-      generator as it is, a clip effect over `clip`. Mid-set, check a shader
+    - "effect:<id>": an effect on its own, on every region at once (regions that
+      overlap add up, so it can read busier than one target would), at its default
+      dials or at `params`: a generator as it is, a clip effect over `clip`. Mid-set, check a shader
       this way rather than with a design layer (the draft is the operator's).
     - "design": the whole design scene.
     Shaders reply with `lit` per moment and, for a memory, its diagnosis.
@@ -272,6 +285,8 @@ async def view_media(
         max_side: Long side in pixels per image (sheets get up to 2x this). Smaller = fewer tokens.
         wall_correction: With on_wall: the Wall correction master, 0 (off) to 1 (full correction of the wall's colours, at the cost of brightness). Default the show's (the operator's slider).
         clip: For an "effect:<id>" that is a clip effect: the clip it runs over (a HAP/DXV .mov or a PNG/JPEG still, asset: too), filling the frame.
+        params: For "effect:<id>": dial values to see it at instead of its defaults, in a layer's `params` shape, e.g. {"speed": 2, "tint": "#ff4000"}; dials you leave out stay at their default. To see a dial's travel, call once per setting.
+        audio: For shader refs: the fake audio it hears, as band levels 0..1, e.g. {"low": 1} (bass and kicks only), {"mid": 0.4, "high": 1}, {} (silence). A band you leave out is 0; a band above 0 also gets hits, about 8 a second. Default: every band at 1 with hits, the loudest moment.
     """
     from PIL import Image as PILImage
 
@@ -287,6 +302,14 @@ async def view_media(
         raise ToolError(f"at most {_MAX_ITEMS} items per call (got {len(paths)}); split the call")
     if clip and not any(p.startswith("effect:") for p in paths):
         raise ToolError("clip= feeds an effect:<id> clip effect: none in paths")
+    if audio is not None:
+        if not any(_is_shader_ref(p) for p in paths):
+            raise ToolError("audio= is what a shader hears: no layer:/effect:/design in paths")
+        bad = [k for k, v in audio.items() if k not in _AUDIO_BANDS or not isinstance(v, (int, float)) or not 0 <= v <= 1]
+        if bad:
+            raise ToolError(f"audio= takes levels 0..1 for low, mid and high, e.g. {{\"low\": 1}}; got {bad}")
+    if params and not any(p.startswith("effect:") for p in paths):
+        raise ToolError("params= sets the dials of an effect:<id>: none in paths (a design layer has its own params)")
     if at is not None and (not at or min(at) < 0):
         raise ToolError("at takes seconds from 0 up, e.g. [0.5, 2, 5]")
     max_side = max(128, min(max_side, 1568))
@@ -295,7 +318,8 @@ async def view_media(
     async def look(ref: str) -> _Look:
         if _is_shader_ref(ref):
             async with gpu:
-                return await _shader_look(ref, _moments(at, frames, _SHADER_SPAN), clip if ref.startswith("effect:") else None)
+                own = ref.startswith("effect:")
+                return await _shader_look(ref, _moments(at, frames, _SHADER_SPAN), clip if own else None, params if own else None, audio)
         local = await resolve_input_async(ref)
         if Path(local).is_dir():  # a refusal, not a crash in the feedback inbox
             raise ToolError(f"{ref} is a folder: pass its images or videos, up to {_MAX_ITEMS} per call")
@@ -381,22 +405,21 @@ async def check_frames(
 ) -> dict:
     """Numeric QC of a clip or still before it goes on the wall — compact JSON, no pixels.
 
-    Video: `flash` (> max_flashes_per_s large flashes in any second fails;
-    only matters for a smooth, soothing or ambient piece: glitch, strobe and
-    breakcore content flashes on purpose, so ignore it there), `loop_seam`
-    (last → first jump vs a normal frame step; ~1 = clean loop), `haze`
-    (lifted black floor washes the whole surface), `lit` (share of frame
-    lit). Still: haze + lit. With `surface`: the media is a render OF that
+    Video: `flash` (more than max_flashes_per_s large flashes in any second),
+    `loop_seam` (last → first jump vs a normal frame step; ~1 = clean loop),
+    `haze` (a lifted black floor washes the whole surface), `lit` (share of the
+    frame lit). Still: haze + lit. With `surface`: the media is a render OF that
     surface (keyframe, keyframe video) and `shift` measures its residual
-    misalignment in px (a video: its first and last frame; fails above
-    0.15 % of the long side, ~2 px at 1376). `verdict` is the
-    worst status (pass < warn < fail). Run it on every new clip; a `flash`
-    fail blocks only a piece meant to be calm (drop or soften it then).
+    misalignment in px (a video: its first and last frame; fails above 0.15 %
+    of the long side, ~2 px at 1376). `verdict` is the worst status (pass <
+    warn < fail). Run it on every new clip. A `flash` fail counts only for a
+    piece meant to be calm or ambient: glitch, strobe and breakcore content
+    flashes on purpose.
 
     Args:
         media: Path or URL of a video or image.
         surface: Path or URL of the surface the media was made on (enables the shift check).
-        max_flashes_per_s: Flash limit (default 3, the photosensitive standard). Lower it for a quieter set; for glitchy content the flash result can be ignored.
+        max_flashes_per_s: Flash limit per second (default 3, the photosensitive standard). Lower it for a quieter set.
     """
     from wzrd.check_frames import check_frames as _check
 

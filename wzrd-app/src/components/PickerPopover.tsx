@@ -3,7 +3,8 @@
 // source card's Replace (a clip ↔ a generator), a deck row's ✦ and the master effects.
 // A pick applies at once and the picker stays open, so the operator can cycle the
 // library during a show: each caller swaps what the previous pick of the session put
-// in (`again`) instead of stacking. ✕, Esc or a press outside closes it. Its frame
+// in (`again`) instead of stacking; deleting the last pick from WZRD (it stays open for that)
+// ends the swap. ✕, Esc or a press outside closes it. Its frame
 // takes the aimed leg's colour, with a LIVE chip when picks land on the wall. The tab
 // and each tab's scroll are remembered across opens (the tab across restarts too).
 // Opening it marks the New section seen (the NEW dot on "+ Add effect").
@@ -11,7 +12,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LegName } from '../api/ipc';
 import { markNewSeen } from '../state/effectLibrary';
-import { useControlLeg } from '../state/store';
+import { useControlLeg, useStore } from '../state/store';
 import { Popover } from '../ui/Popover';
 import { Seg } from '../ui/primitives';
 import { EffectPicker } from './EffectPicker';
@@ -70,6 +71,16 @@ export function PickerPopover({
   const aimed = useControlLeg();
   const live = ((typeof leg === 'string' ? leg : leg?.[kind]) ?? aimed) === 'live';
   useEffect(() => markNewSeen(), []);
+  // A pick deleted from WZRD (right-click → Delete) is already off the layer: the next
+  // pick adds again, or it would swap out an effect the operator kept.
+  const catalog = useStore((s) => s.catalog);
+  useEffect(() => {
+    const k = pickedKind.current;
+    const name = k && picked[k];
+    if (!k || !name || catalog[name]) return;
+    pickedKind.current = null;
+    setPicked((p) => ({ ...p, [k]: undefined }));
+  }, [catalog, picked]);
   useLayoutEffect(() => {
     if (scroller.current) scroller.current.scrollTop = scrollOf[kind] ?? 0;
   }, [kind]);

@@ -11,11 +11,7 @@
 // fold's input pushed along its gradient); Delay turns each part of the wall's
 // wedges by the map, so the spin arrives later across its contours.
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
 
 const TAU: f32 = 6.2831853;
 

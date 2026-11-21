@@ -1037,6 +1037,36 @@ export function removeChainEffect(layer: string, entry: string): string {
   return editChain(layer, (c) => (fxAt(c, entry) < 0 ? 'That effect is no longer in this chain' : { ...c, fx: c.fx.filter((e) => e.id !== entry) }));
 }
 
+/** Take effect `name` off the cue everywhere it runs, for deleting the shader from WZRD:
+ *  out of every draft layer's chain in one commit (one ⌘Z step), and off the master FX
+ *  (both legs, as every master edit). A layer whose picture is that effect (its generator
+ *  source) leaves the draft; one that filters through it keeps the rest of its chain. Wall
+ *  layers are the caller's to refuse: this never touches one. */
+export function stripEffectFromCue(name: string) {
+  const st = useStore.getState();
+  const taken = [st.sceneJson, st.liveSceneJson].flatMap((j) => sceneIds(parseScene(j)));
+  const plain = defaultsFor(st.catalog[PLAIN_CLIP]?.inputs ?? []);
+  const writes: ChainWrite[] = [];
+  const gone = new Set<string>();
+  const runs = (e: ChainEntry | null) => e?.effect === name;
+  const layers = parseScene(st.sceneJson)?.layers ?? [];
+  if (layers.some((b) => [b, ...(b.stages ?? [])].some((x) => x.effect === name))) {
+    commitDraftMutation((s) => {
+      (s.layers ?? []).forEach((b: Layer, i: number) => {
+        const before = readChain(b, st.catalog);
+        if (runs(before.source) || runs(before.plain)) gone.add(b.id);
+        else if (before.fx.some(runs)) writes.push(writeChain(s.layers, i, before, { ...before, fx: before.fx.filter((e) => !runs(e)) }, new Set(taken), plain));
+      });
+      s.layers = (s.layers ?? []).filter((b: Layer) => !gone.has(b.id));
+      return s;
+    });
+    for (const w of writes) for (const [layer, k, v] of chainPins('design', w, false)) pinAfterPush(layer, k, v);
+    if (st.selectedLayerId && gone.has(st.selectedLayerId)) st.setSelectedLayerId(null);
+    if (st.hoveredLayerId && gone.has(st.hoveredLayerId)) st.setHoveredLayerId(null);
+  }
+  for (const p of draftPost()) if (p.effect === name) removeMasterEffect(p.id);
+}
+
 /** To place `to` in signal order (0 = first), the others closing up around it. */
 export function moveChainEffect(layer: string, entry: string, to: number): string {
   return editChain(layer, (c) => {

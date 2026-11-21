@@ -153,7 +153,7 @@ pub enum PickMode {
 /// project-local effect by name. The object form is an inline WGSL spec
 /// (D15) — fields are parsed lazily by `effects::InlineEffectSpec` so we
 /// don't pin its surface here.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum EffectRef {
     Named(String),

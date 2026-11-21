@@ -19,25 +19,10 @@
 // stand out from the wall's own lines); Split scales the offset by the map, so
 // the picture tears apart only on the wall's features and stays clean elsewhere.
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
+#import time
 
 const TAU: f32 = 6.2831853;
-
-// A flipped clip's box has its min edge past its max edge.
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
-
-fn in_box(uv: vec2<f32>) -> bool {
-    return all(uv >= box_lo()) && all(uv <= box_hi());
-}
-
-fn clamp_box(uv: vec2<f32>) -> vec2<f32> {
-    return clamp(uv, box_lo(), box_hi());
-}
 
 // The spinning offset, uv units (x already divided by the aspect).
 fn split_offset() -> vec2<f32> {
@@ -47,11 +32,6 @@ fn split_offset() -> vec2<f32> {
     let a = (angle + i_param(2u)) * TAU;
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
     return vec2<f32>(cos(a) / aspect, sin(a)) * amount;
-}
-
-fn decay_factor(decay: f32) -> f32 {
-    let d = clamp(decay, 0.0, 1.0);
-    return select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0);
 }
 
 fn update(uv: vec2<f32>) -> vec4<f32> {

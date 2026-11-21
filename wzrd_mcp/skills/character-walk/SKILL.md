@@ -1,6 +1,6 @@
 ---
 name: character-walk
-description: "A character that walks the wall: turn a photo of a person (or a description) into a cartoon walk-cycle sprite sheet, pick a route the wall will show, render it with walk_character so it hides behind nearer parts of the building and climbs edges, and check it on the wall."
+description: "A character that walks the wall, hiding behind nearer parts of the building and climbing edges: a walk-cycle sprite sheet from a photo, a drawing or a description, a route the wall can show, then walk_character."
 metadata:
   kind: workflow
 ---
@@ -53,4 +53,4 @@ depth as `view_media(["map:depth_contours"])` (bands = depth steps; a hard band 
    - It walks *over* something that should hide it → lower `hide_margin` (0.008); look at `map:depth_contours` to see whether the depth map has that step at all.
    - A long dead stretch behind a building → `hidden_rush` (default 3) already speeds it up; raise it.
    - It lies flat at a sharp ground-to-wall corner → add a point a little up the wall so the turn starts earlier.
-4. The reply's `clip` is engine-playable: hand it over with `add_to_deck(items=[<clip>], topic="…")` (or `deck=` the one the operator named), where it arrives as a NEW tile, and tell them the deck name. Mid-set, never `upsert_layer` (skill `run-sheet`, "During the show").
+4. The reply's `clip` is engine-playable: hand it over with `add_to_deck(items=[<clip>], topic="…")` (or `deck=` the one the operator named), and tell them the deck name.

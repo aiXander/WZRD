@@ -266,8 +266,9 @@ not "fix" it to alpha blending.
 | `app.rs` | Thin `WinitHost` — window creation/fullscreen/display selection, winit event delegation into `Core`, exit decisions. The only winit-aware file besides `lib.rs`. |
 | `gpu.rs` | wgpu device + output target (a window surface from any `SurfaceTarget`, no windowing-crate dependency, or the §2.10 bench's offscreen texture), mask atlas, per-leg composite targets (§2.6), pipeline cache, final pass (`encode_final`: live×design lerp by the promote mix → masters → Wall correction → §2.8 warp) and `WarpTarget` (the alignment LUT + its bake). **Shared wgpu builders** (`fullscreen_pipeline`, `clear_pass`, `texture_entry`/`sampler_entry`/`uniform_entry`, `uniform_buffer`): new GPU code uses them rather than hand-writing descriptors (`prepare.rs` and `simulate.rs` still hand-write some passes and pipelines). |
 | `gpu/preview.rs` | `PreviewTarget` (second swapchain, attached at runtime, or the bench's offscreen stand-in): `fs_preview` (projector math + a preview-only photo group; a bind group per leg with the warp off, plus a **program** group on the real LUT), `fs_file` (Studio file preview), the surface photos + cached dark↔lit blend, `preview.snapshot`'s offscreen render, `Downscaler` (the JPEG thumbnail on the GPU). |
-| `gpu/effect_shader.rs` | The WGSL composer (`compose_shader`), the one naga parse per body (`parse_effect` → `EffectSource`), effect pipelines. |
-| `gpu/tests.rs` | GPU-backed guards (skipped with no adapter): warp bake = CPU model, final pass + program preview sample through the warp, §2.8 flip/fit, naga validation of the output shaders (a WGSL typo fails on the desk, not at device creation), `cookbook_blocks_compile`. |
+| `gpu/effect_shader.rs` | The WGSL composer (`compose_shader`, `#import` resolution and its error mapping), the one naga parse per body (`parse_effect` → `EffectSource`), effect pipelines. |
+| `mips.rs` | Mip chains the engine renders (§2.4 "Blurred reads"): the shared halving pipeline, `MipChain` (a bake's, a memory's), `SoftImage`. |
+| `gpu/tests.rs` | GPU-backed guards (skipped with no adapter): warp bake = CPU model, final pass + program preview sample through the warp, §2.8 flip/fit, naga validation of the output shaders (a WGSL typo fails on the desk, not at device creation), `skill_reference_blocks_compile`. |
 | `alignment.rs` | §2.8 alignment layer: `AlignmentDoc` (the `alignment.json` schema), the corner homography + the Wendland C² warp solve, `AlignmentState` (solved doc + dirty stamps, shared with the render thread and the RPC surface), `TestPattern`, bake-uniform packing, the boot migration from the legacy calibration matrix. Talks to no GPU. |
 | `perf.rs` | §2.9 always-on frame profiler: the fixed `Stage` enum, the `Perf` recorder (300-frame ring, spike capture, 2 Hz aggregate), its cross-thread `Shared` half in `RpcContext`, the process-global lock-free side probes (`ThreadCpu`, `ClipStats`, …), and PM2's `GpuPass` taxonomy + `gpu` aggregate. |
 | `bench.rs` | §2.10 PM3 windowless bench host (`render-core --bench`): `BenchArgs`, the scenario format, scene staging, the timeline RPC worker + rate threads, OSC audio pin, telemetry subscribers, the report + machine info. |
@@ -301,7 +302,7 @@ not "fix" it to alpha blending.
 | `pack.rs` | Pack loader; per-slice uv geometry (`RegionGeom`) from the manifest or the mask bytes (§5.2); §2.2 identity sidecar (`IdentityFile` lenient load/merge, strict `apply_identity_delta`, atomic `save_identity`). |
 | `osc.rs` | UDP OSC sink for `/audio/lmh` + `/audio/onset/*` → lock-free `AudioFeatures` atomics, plus the table of every feature heard on the wire (`audio.feature`, `audio_features`, §2.1). `OscListener` drop stops + joins the thread, so the port is free on return (an in-process re-root rebinds it, §1b). |
 | `rpc.rs` | JSON-RPC dispatch: inline read-only + live-tuning methods (`param.set`, `master.set`, …) + queued `EngineCommand`s for mutations, in an envelope `{cmd, queued_at}` so the render thread can time `rpc.queue`. A queued method is `params`/`params_or_default` + `queue(…)`, legs parse through `parse_leg`, so error shapes live in one place. Also `wgsl.validate` (user-source line remapping), §2.7 `Actor` (per-connection identity), `PackInfoCell` (swappable `pack.info`). |
-| `ws.rs` | tungstenite server, thread-per-connection, telemetry fan-out. `ServerHandle` drop joins the accept loop and closes every connection — port free on return, clients reconnect to the next engine (§1b re-rooting). |
+| `ws.rs` | tungstenite server, thread-per-connection, telemetry fan-out. `ServerHandle` drop joins the accept loop and closes every connection — port free on return, clients reconnect to the next engine (§1b re-rooting). Connection sockets are non-blocking, so a message bigger than the kernel send buffer (the whole effect catalog, ~360 kB) comes back `WouldBlock` with the rest queued in tungstenite: every send goes through `send_queued`, which treats that as success, and the loop's flush drains it. Taking it for a failure closes the connection with nothing in the log (test `a_reply_larger_than_the_socket_buffer_arrives_whole`). |
 | `telemetry.rs` | `Bus` (bounded per-subscriber channels + sticky replay + `subscriber_count`), `FpsAccumulator` (honest fps + percentiles), `PreviewSampler` (the `preview` channel + `preview.snapshot` readbacks: GPU downscale to a 320-px thumbnail, non-blocking map, JPEG-encoded on a `preview-encode` worker that drops frames when busy; demand-gated on a `preview` subscriber, so the render thread pays ≈ a memcpy), §2.7 `ChangeLog` (design rev + boot epoch + change ring), payload types. |
 | `watch.rs` | notify-based watcher over the scene file + effects dir. |
 
@@ -425,7 +426,8 @@ effect input of type `image` takes an object, never a driver:
                          "rate": 1.0,                      // playhead rate; negative = reverse
                          "loop": "loop", "in": 0.0, "out": 1.0,   // "loop" | "bounce"; trim, fractions of the clip
                          "restart": false,                 // a newly bound clip starts at its in point
-                         "zoom": 1.0, "pan": [0, 0], "flip_h": false, "flip_v": false },
+                         "zoom": 1.0, "pan": [0, 0], "flip_h": false, "flip_v": false,
+                         "mirror_blend": 0.0 },            // under "mirror": copies' overlap, 0..0.4 of the clip width
               "gain": 1.0 } }
 ```
 
@@ -437,7 +439,17 @@ effect input of type `image` takes an object, never a driver:
   zoom below 1 keeps tiling instead of going dark. `rotate` turns the picture
   before the fit; `"rotate_auto": true` (the app's show-wide default writes it)
   makes a quarter turn apply only when clip and box have opposite orientations.
-  Both ride in `image_meta.x` beside the bound flag (`gpu.rs::ImageRect`,
+  **`mirror_blend`** replaces the hard centre seam with a cross-fade: the two
+  copies overlap by `blend` of the image there, so the pair narrows to `2 − blend`
+  images (the cover zooms in; the √2 threshold becomes √(2 − blend)) and the rect
+  is one whole copy. Within `blend / 2`
+  of the seam a pixel mixes linearly with its reflection across it: both copies
+  read the same strip, so the seam is continuous, and the weights sum to one in
+  linear light (no brightness dip). Only the centre seam blends: past the pair's
+  outer edges it mirrors hard, so the frame's edges stay the clip's own (an
+  endless blended tiling smeared them). Only band pixels pay the second tap. The
+  blend rides in the fractional part of `image_meta.x` (`u32()` drops it).
+  All of it rides in `image_meta.x` beside the bound flag (`gpu.rs::ImageRect`,
   `IMAGE_*` bits, read in `effect_prelude.wgsl::_clip_tap`): no uniform grew.
   Geometry pinned by `mirror_and_rotate_fill_a_box_of_the_other_orientation`.
 - **`{ "feed": "<name>" }`** in place of all of this reads a feed's picture
@@ -473,7 +485,10 @@ effect input of type `image` takes an object, never a driver:
   native aspect would waste it. Fit, zoom, pan and flips are all
   `compositor::image_box`: a rect computed at plan build, with no shader or
   per-frame cost. A flip is an inverted rect, which `sample_image` handles because
-  `with_image` keeps its scale signed.
+  `with_image` keeps its scale signed. Along a mirror's axis it can't be: the pair is
+  symmetric, so inverting it looks the same (Flip ↔ went dead that way, 2026-11-21).
+  There the rect stays and an `IMAGE_READ_FLIP_X/Y` mode bit reads the clip backwards
+  inside each copy (flip, then mirror: the clip's flipped edge meets the seam).
 - **Playhead:** `(leg transport seconds × rate + offset) rem_euclid
   duration` — the speed master bends it, promote's clock copy keeps it
   continuous across TAKE, and the stream itself moves into live with the
@@ -575,8 +590,20 @@ runs:
   `sample_image` like a layer. A stage coming or going has no fade of its own: its
   output is an image path (`stage:<id>`), so changing source is an ordinary clip fade
   on the reader. The outgoing stage keeps moving for the fade on a `stages_only`
-  `RetiringLayers` plan, which draws nothing into the composite. A stage in the middle
-  of a chain changing its effect cuts.
+  `RetiringLayers` plan, which draws nothing into the composite and holds only the
+  old chain up to the last stage that left: never a stage the new chain still runs
+  after it, which would draw into the same output and memory (and, at `@bypass` 1,
+  hand the old generator past its own output, freezing the fade). A stage's output
+  carries by its id alone (`stage:<id>`, whoever reads it), so a stage added or a
+  chain reordered retires nothing. A stage in the middle
+  of a chain changing its effect cuts. A layer that loses stages **and** changes its own
+  effect (the FX stack's last effect removed: the stage before it now runs under the
+  layer's id) can't fade at its input, since its new effect may be the stage that left;
+  it fades like a layer whose regions moved, the whole old version out and the new one in.
+  Every plan `begin_clip_fades` retires plays out under a **copy of the leg's pins at the
+  edit** (taken before the load's own pins land): the app moves an effect's pins to its
+  new id and clears the old one, so under the live table a stage at 40 % played out at
+  full (`removing_the_last_effect_keeps_the_one_before_it_at_its_strength`).
 
 - **`@bypass`: one effect out of a chain, no rebuild.** A reserved override, the dry
   amount 0..1 (the UI's strength slider writes 1 − strength; old 0/1 pins mean the same
@@ -845,9 +872,9 @@ naming the dial (`effects.rs::check_i_params`). Pinned by
 `bars_integral_survives_a_bpm_change`. The probe leaves integrals at 0: it
 prices cost, which the phase doesn't change. The engine composes
 the catalog's `MAP_*` constants + `shaders/effect_prelude.wgsl` +
-`shaders/wall_model.wgsl` + body + `shaders/effect_main.wgsl`
-(`gpu/effect_shader.rs::compose_shader`), plus each optional entry the body defines
-(`fs_update`, `fs_tick`, `fs_prepare`), and naga-validates before pipeline creation;
+`shaders/wall_model.wgsl` + body + `shaders/effect_main.wgsl` + the modules the body
+`#import`s (`gpu/effect_shader.rs::compose_shader`), plus each optional entry the body defines
+(`fs_update`, `fs_tick`, `fs_prepare`, `fs_soften`), and naga-validates before pipeline creation;
 a bad save never blanks the projector. **One parse per body** (`parse_effect`
 → `ParsedEffect`, held by `EffectSource` in `EffectKind::User`): validation, bounds
 inference, entry detection, the `prepare` purity check and wgpu itself
@@ -892,11 +919,11 @@ to a body defining `update`, so `EffectPipeline` holds `draw` + optional `update
   layer id + effect **name** + box + canvas match, so dials, clips and hot-reloads keep it;
   a new effect name or box starts at 0, as does `layer.clearMemory`. `Carry::Mirror` never
   shares it (`memory_survives_dials_and_clips_and_clears_on_effect_change`). **Only the new
-  plan takes the pair:** a retiring `stages_only` plan built for a clip fade (stages changed
-  under a kept id) gets its own copy (`PassPlan::own_state_apart_from`, one texture copy at
+  plan takes the pair:** a retiring `stages_only` plan built for a clip fade (a memory stage
+  upstream of a stage that left, or the layer's own effect) gets its own copy (`PassPlan::own_state_apart_from`, one texture copy at
   fade start). Sharing the `Arc` ticked it twice a frame, so an update pass read the texture
   it drew into: a fatal wgpu RESOURCE + COLOR_TARGET conflict, only with the clip-fade
-  master above 0 (`a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart`).
+  master above 0 (`a_memory_stage_upstream_of_a_leaving_stage_keeps_both_memories_apart`).
 - **TAKE (K10) seeds at the ramp's start, not its end:** `Core::update_promote` calls
   `PassPlan::seed_memory_from(live)` on the design plan when the fade begins: each memory
   copies live's for the same layer + effect + box, else clears. Promote then hands live that
@@ -1014,6 +1041,81 @@ divisor), so `layer_box` means one thing to `sample_feedback` and `sample_prepar
   `a_bake_over_a_second_is_refused`, `a_prepare_must_be_a_pure_function_of_the_wall`,
   `tiles_follow_their_measured_time`.
 
+**Shared modules (`#import <name>`).** A line of its own in a body pulls in one of the
+engine's helper modules (`shaders/modules/*.wgsl`, embedded: `hash`, `noise`, `color`,
+`light`, `clip`, `space`, `sdf`, `time`, `maps`, `glyphs`; each file's header lists what it
+defines). `compose_shader` blanks the line and appends the module **after**
+`effect_main.wgsl`, each once, a module's own imports with it (WGSL module scope has no
+order), so a body's line numbers never move and a shader that imports nothing composes
+byte for byte as before.
+- **Every name a module defines is taken** in a shader that imports it, like a prelude
+  name. A clash is a "redefinition" parse error; `explain_error` names the module and
+  `line_origin` puts an error inside a module on the body's `#import` line
+  (`rpc::tests::import_errors_land_on_the_authors_lines`).
+- **An unknown module** stays in the text, so naga fails on that very line and the message
+  lists the modules.
+- **Modules are plain helpers**: none defines a writer (`update`, `tick`, `prepare`,
+  `blur_source`) or reads the mask, memory, slots, bake or a blurred image. The text
+  checks on a body (`check_memory`, `Bounds`, `SoftReads`) therefore never look inside
+  one; `gpu::tests::shader_modules_compile_and_stay_plain_helpers` holds every module to
+  it and compiles them alone and all together.
+- **The probe verdict stamp** (`warm.rs`) hashes the module texts, so editing a module
+  re-probes its dependents.
+- **Regenerated files:** `modules/glyphs.wgsl` comes from `scripts/glyph_font.py` (a 5×5
+  pixel font, ASCII 32–95), `shaders/blue_noise_64.rgba8` from `scripts/blue_noise.py`
+  (`--check` verifies the committed file). The modules folder is not `shaders/lib/`
+  because `.gitignore` ignores every `lib/`.
+- **Not built:** project-local modules (`<effects_dir>/_lib/`, shadowing the built-ins)
+  and writing a module through the MCP; `docs/TODO/render-engine-roadmap.md` §5.5.
+- `scripts/fx_still.py::resolve_imports` is the Python twin.
+
+**Blurred reads and blue noise.** `sample_image_blur(uv, blur)` reads the layer's `image`
+blurred, `sample_feedback_blur(uv, blur)` the layer's memory; `blur` is a feature size in
+canvas heights, as on the surface readers. Both mix the B-spline reads of the two mip
+levels around the size (`_soft_sweep`, eight taps), so a size sweeps without steps; the
+surface readers and `sample_prepared` keep whole levels (`_soft_read`). `blue_noise(px)`
+reads a 64×64 four-channel void-and-cluster tile (binding 15, engine-global).
+- **Soft image** (`mips.rs::SoftImage`, binding 14): per (plan, layer / stage / master
+  effect) a canvas-sized `Rgba16Float` with at most 8 mip levels (`FRAME_MIP_LEVELS`: the
+  blur tops out at 128 px), created only when the effect text calls `sample_image_blur`
+  (`effects::SoftReads`) and the layer has an image or a `blur_source`. Each frame the
+  layer draws, one pass copies what `sample_image` returns into level 0
+  (`effect_soften.wgsl`, one scissored draw per region pass through its `soften` bind
+  group, which binds the dummy at 14), then the mip passes. One mechanism serves a clip,
+  a still, a stage's output, a feed and the composite. Never carried between plans: a
+  retiring plan and its successor would write one texture in the same frame.
+- **`fn blur_source(uv) -> vec4<f32>`** (optional writer, like `update`): the effect's own
+  `fs_soften` (`effect_blur_source.wgsl`) fills the soft image with what it returns, so
+  the read blurs any function of the image (light over a threshold: a real bloom) or a
+  generator's own shapes. Without an image it draws over the pass's scissor.
+- **Memory mips:** a memory whose effect calls `sample_feedback_blur` has a chain on both
+  ping-pong textures (`LayerMemory.mips`, part of `same_memory`: a change starts the
+  memory over). Updates render into level 0 (`Memory::target`); the written texture's
+  mips are remade after every step. `mips_stale` (a clear, a TAKE seed, a retiring copy)
+  remakes both chains before the next updates.
+- **The mip pass** (`prepare_mips.wgsl`, shared with bakes) is the binomial `[1 3 3 1]`
+  kernel as four bilinear taps. A box filter's blocks show through the B-spline.
+- **Cost (M2, 1080p):** a soft image ≈ 0.42 ms a frame (GPU pass `soft` for a layer; a
+  stage's counts under `stages`, a master effect's under `post`, a memory's mips under
+  `memory`), then ≈ 0.1 ms per blurred read. A loop of 15 wide sharp reads costs ≈ 0.95 ms,
+  so a blurred read pays off from about eight taps. Bench `soft-reads`.
+- **`"gates_blur": true` on a float input** (`ScalarMeta::gates_blur`) is how a glow dial
+  at 0 costs nothing. The engine decides from the shader's text and can't see a branch,
+  so the descriptor names the dials that switch the blur on: `PassPlan::tick` skips the
+  soft image while every one of them reads 0 (final value: scene, drivers, knob) and
+  draws it again the frame one leaves 0. The read then returns an old or empty picture,
+  so the shader scales it by the dial. On a shader with no `sample_image_blur` the flag
+  is a load error. Pinned by `a_gated_blur_is_skipped_while_its_dial_rests_at_zero`.
+  Memory mips are not gated (the update that reads them runs regardless).
+- **Traps:** without a `gates_blur` dial the soft image is paid whenever the effect text
+  calls the read, on a taken branch or not. The pre-flight probe does not price a soft image or memory
+  mips (it binds the dummy at 14). On a layer whose regions each place the image in
+  their own box, overlapping boxes share the picture and the later region wins there.
+  At `dt` 0 no update runs, so a memory used as a blur source goes stale while the
+  transport is paused; `blur_source` has no such gap.
+- Pinned by `a_blurred_image_read_spreads_the_picture_past_its_edge` (still, stage,
+  composite, own source) and `a_blurred_memory_read_follows_every_update` (steps, clear).
+
 **Silent output traps.** The composite is a linear `Rgba16Float`: a negative
 colour stays there and subtracts from the layers beneath it, and a NaN poisons
 the pixel. A hex colour reaches `c_param` as raw byte/255 with no sRGB decode
@@ -1126,7 +1228,7 @@ touching it:
   catalog index); **13** region distance (`R16Float`, half canvas, one slice per shape:
   a region, or a merged layer's / canvas layer's / stage's whole target, seams closed).
   Accessors and conventions are in the prelude's comments; the authoring guide is skill
-  `shader-craft`, "Reading the surface". A blurred read is a 4-tap B-spline at the
+  `shader-craft`, `references/surface.md`. A blurred read is a 4-tap B-spline at the
   **nearest whole mip level**, sized in the texture's own texels, so blur steps by
   octaves and means the same at any output resolution. A fractional level would make
   every tap trilinear on a lattice the weights don't fit. A read costs its taps,
@@ -1175,7 +1277,7 @@ touching it:
     a blurred read mixes the never-lit zeros in at the domain's edge and makes it late. Keep
     the threshold's soft edge **≥ 1/255** of the timeline: 8 bits then grow the lit area
     evenly (1.8 % frame-to-frame variation over an 8 s fill at 60 fps; a 1/512 edge steps,
-    53 %). Recipe: skill `shader-craft`, cookbook `growth-timing`; the library's
+    53 %). Recipe: skill `shader-craft`, `references/surface.md` "Growth orders"; the library's
     `growthBloom` / `growthReveal` are the timed versions; on any effect, the trio's Reveal
     with `map` = a growth map and `map_amount` ridden 1 → 0 grows that effect.
   - **Traps.** The catalog file `library/conditioning_maps.json` is the only list of
@@ -2020,7 +2122,7 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
 - **GPU passes (PM2, `gpu_timing.rs`).** `perf.gpu = {every, frames,
   skipped, total: {p50,p95,max}, passes: {<pass>: {p50,p95,max,n}}}` — passes
   `warp_bake`, `feeds`, `composite.live`, `composite.design`, `final`, `preview`, `photo_bake`,
-  `stages`, `memory`, `slots`, `post` (each: first leg running any), `prepare` (one bake tile, both legs'), `led_out` (§2.15, its own submit, charged like `preview`), `probe` (`perf::GpuPass`), listed only if they ran in
+  `stages`, `memory`, `slots`, `soft` (layers' soft images, §2.4), `post` (each: first leg running any), `prepare` (one bake tile, both legs'), `led_out` (§2.15, its own submit, charged like `preview`), `probe` (`perf::GpuPass`), listed only if they ran in
   the window (~10 s of samples). `collect_frame` charges each main pass from the end of
   the one that ran before it, **by begin stamp**, not by `GpuPass` order (stages and memory
   run before the composite but sit after it; enum order charged them 0,
@@ -2467,7 +2569,7 @@ the projector is sent, which is how a piece gets baked into a deck clip by hand.
 2. **Stills, with the clock held.** The speed master at 0 stops the clock, and `Transport::seek` puts it at each moment. A verdict takes two frames: the frame that sees the jump reads it as a huge playhead step, and `is_current`'s tolerance scales with step, so it would call a stale frame current. Then a few settle frames, because `clips_ready` allows a frame up to 4 off the playhead. Moments may be in any order. A `clip.energy` dial waits for its curve, without a warning if it never comes.
 3. **GPU cost, with the clock running and the preview off**, so the number is what the scene costs on a wall: the composite, stages and final pass, no preview blit. **The median, not p95, deliberately:** on the wall Mac the projector's own frames share the one GPU and can land in a pass's span, and a p95 would charge those to the piece and refuse good ones (reasoned, not yet measured on a running wall).
 
-**What a still shows:** the preview's own blit at the stage PREVIEW's default (`surface` 0.5, dark wall), capped at 1024 wide. No warp, no alignment. Audio is pinned through the real OSC path (all bands 1, onsets 8 Hz) for the whole run, so reactive layers show their peak rather than sitting dark, and the cost is the worst case.
+**What a still shows:** the preview's own blit at the stage PREVIEW's default (`surface` 0.5, dark wall), capped at 1024 wide. No warp, no alignment. Audio is pinned through the real OSC path (all bands 1, onsets 8 Hz; `--audio low,mid,high` sets the levels instead, a band at 0 gets no onsets, so `0,0,0` is silence) for the whole run, so by default reactive layers show their peak rather than sitting dark, and the cost is the worst case.
 
 **Traps:**
 - Capped at 60 fps on purpose, unlike `--bench`: it may run beside a projector. A memory simulation is paced by GPU time instead (above), with the same intent.
@@ -2496,7 +2598,7 @@ Bench: scenario `overlay` (§2.10).
 
 ### 2.14 Staying up: GPU errors, crashes, logs
 
-wgpu's default error handler panics, so one bad bind group or one agent shader that parses but fails on the device used to kill the render thread mid-show (the recorded case: a memory stage with a stage slotted under it, fixed and pinned by `a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart`). Now an error costs the smallest unit that holds it, and is always loud.
+wgpu's default error handler panics, so one bad bind group or one agent shader that parses but fails on the device used to kill the render thread mid-show (the recorded case: a memory stage with a stage slotted under it, fixed and pinned by `a_memory_stage_upstream_of_a_leaving_stage_keeps_both_memories_apart`). Now an error costs the smallest unit that holds it, and is always loud.
 
 | Where it happens | What it costs | Code |
 | --- | --- | --- |

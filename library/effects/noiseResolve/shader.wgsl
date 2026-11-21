@@ -22,9 +22,10 @@
 // dark: calm, resolves fast).
 // `decay` (K15): 0 = static is gone the next frame, 1 = it never resolves.
 
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
+#import hash
+#import light
+#import time
 
 const NOISY: f32 = 2.0;             // memory values from here up are static
 const MIN_THRESH: f32 = 0.011764706;   // 3/255, the original's floor
@@ -37,20 +38,8 @@ const M_REVEAL: u32 = 1u;
 const M_WARP: u32 = 2u;
 const M_DRIVE: u32 = 3u;
 
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
 fn hash3u(cell: vec2<u32>, k: u32) -> vec3<f32> {
     return vec3<f32>(pcg3d(vec3<u32>(cell, k))) * 2.3283064e-10;
-}
-
-fn decay_factor(decay: f32) -> f32 {
-    let d = clamp(decay, 0.0, 1.0);
-    return select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0);
 }
 
 fn max3(v: vec3<f32>) -> f32 { return max(v.x, max(v.y, v.z)); }
@@ -169,12 +158,6 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
         env = max(env, bright);
     }
     return vec4<f32>(select(fresh, NOISY + r, now_noisy), env);
-}
-
-// Identity up to 0.75, then a soft roll toward 1 (the clip stays bit-true, hot static bends).
-fn knee(c: vec3<f32>) -> vec3<f32> {
-    let over = max(c - vec3<f32>(0.75), vec3<f32>(0.0));
-    return min(c, vec3<f32>(0.75)) + 0.25 * (vec3<f32>(1.0) - exp(-over * 4.0));
 }
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {

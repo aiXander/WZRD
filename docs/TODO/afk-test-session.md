@@ -105,6 +105,7 @@ point is one sitting.
 | B42 | Tiles and re-runs from another show's wall (2026-11-20) | ≈ 8 min | a tile copied from fey shows ⚠ in pannenhuis and its modal fixes it; "More like this" on a fey clip renders on the open show's surface and maps, and asks when the show lacks an input |
 | B43 | Operator window: in and out of fullscreen (2026-11-20) | ≈ 2 min | ⌃⌘F, the View menu item and the green button each enter and leave fullscreen, repeatedly; the projector keeps playing |
 | B44 | Stale knob overrides cleared at show open (2026-11-20) | ≈ 2 min | opening fey drops the `session.json` overrides of removed generator tiles and layers; the kept ones still hold their values |
+| B45 | Blurred reads: the `soft-reads` baseline, and a blurred effect in the app (2026-11-20) | ≈ 8 min | the perf gate records the `soft-reads` baseline on a quiet machine; a bloom on a clip layer sweeps without steps, stays in the clip's box and holds 60 Hz |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -930,6 +931,24 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Results:** _(filled by the runner)_
 
 **After the run:** a fail goes in `docs/TODO/backlog.md`; delete this block and its row.
+
+### B45 — Blurred reads: the `soft-reads` baseline, and a blurred effect in the app (2026-11-20)
+
+**Owner:** render-engine.md §2.4 "Blurred reads" (`sample_image_blur`, `fn blur_source`, `sample_feedback_blur`). **Duration:** ≈ 8 min.
+
+**Preconditions:** `scripts/wzrd build` current; the app and every other renderer closed for step 1; show `fey` for step 2.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    uv run scripts/perf_gate.py soft-reads --update-baseline --reason "blurred reads: soft image (GPU pass soft), memory mips, master soft image"
+
+**Steps (2):** open `fey` in the app, add an inline effect on a clip layer through `upsert_effect` with the bloom from skill `shader-craft` `references/state.md` ("A blur of any size"), ride its glow dial, TAKE it, clear it.
+
+**Pass criteria:** 1. the gate prints `baseline written` (on 2026-11-20 it refused: the dev app was rendering; quick-check numbers then were `soft` ≈ 0.8 ms, total ≈ 2.3 ms p50). 2. the glow is smooth at every dial position (no steps as it sweeps), nothing outside the clip's box lights, the wall holds 60 Hz, and `perf.gpu.passes.soft` shows in the Debug room. With `filmGrade` on a clip layer, `soft` is there at halation > 0 and gone at halation 0.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** commit the baseline; a fail goes in `docs/TODO/backlog.md`; delete this block and its row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

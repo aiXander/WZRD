@@ -6,6 +6,7 @@
 """Render library effects (clip effects and generators) on still frames, offscreen: no engine, no window, no screen.
 
 Composes `MAP_* constants + effect_prelude + wall_model + shader.wgsl + effect_main`
+(+ the modules the shader `#import`s, `shaders/modules/`)
 exactly as the engine does (`gpu/effect_shader.rs::compose_shader`) and draws one full-canvas region
 into a linear float target, so what comes out is what the projector gets (minus the
 warp and masters). wgpu-py's naga isn't the engine's: a pass here doesn't prove the
@@ -48,6 +49,13 @@ texture). It is baked once per effect and surface over the whole canvas (`layer_
 the canvas, dials 0: a bake can't read them), its mips made with the engine's own pass
 (`prepare_mips.wgsl`), and bound at binding 9 with `memory_meta.z` bit 4 for
 `sample_prepared`. An effect without `prepare` binds the 1×1 zero texture as before.
+
+Blurred reads: an effect calling `sample_image_blur` gets the engine's soft image
+(binding 14): its frame as `sample_image` returns it, copied canvas-sized each frame by
+`effect_soften.wgsl` (or what its own `fn blur_source` returns), with the engine's
+mips (8 levels at most). One calling
+`sample_feedback_blur` gets mips on its memory pair, remade after every update step.
+Binding 15 is the engine's blue-noise tile (`blue_noise`).
 
     uv run scripts/fx_still.py sheet gradientMap inkLines --frames a.png b.png --out /tmp/x
     uv run scripts/fx_still.py sheet inkLines --frames a.png --set radius=3 --set mode=1
@@ -129,6 +137,7 @@ _UPDATE_FN = re.compile(r"\bfn\s+update\s*\(")
 _TICK_FN = re.compile(r"\bfn\s+tick\s*\(")
 SLOT_COUNT = 64  # K12: slots per layer, a 64×1 rgba32float texture
 _PREPARE_FN = re.compile(r"\bfn\s+prepare\s*\(")
+_BLUR_SOURCE_FN = re.compile(r"\bfn\s+blur_source\s*\(")
 
 
 def defines_update(body: str) -> bool:
@@ -144,24 +153,69 @@ def defines_prepare(body: str) -> bool:
     return bool(_PREPARE_FN.search(strip_comments(body)))
 
 
+def defines_blur_source(body: str) -> bool:
+    """Does an effect body define the soft image's writer, `fn blur_source(uv)`?"""
+    return bool(_BLUR_SOURCE_FN.search(strip_comments(body)))
+
+
+_IMPORT = re.compile(r"^[ \t]*#import[ \t]+([A-Za-z0-9_]+)[ \t]*;?[ \t]*(//[^\n]*)?$", re.M)
+FRAME_MIP_LEVELS = 8  # `mips.rs`: most levels a per-frame chain keeps
+
+
+def frame_mip_levels(w: int, h: int) -> int:
+    return min(max(w, h, 1).bit_length(), FRAME_MIP_LEVELS)
+
+
+def resolve_imports(body: str) -> tuple[str, list[str]]:
+    """`effect_shader.rs::resolve_imports`: the body with each `#import <module>` line
+    blanked (line numbers hold) and the modules to append, each once, a module's own
+    imports after it. A line naming no module stays, and fails to compile on itself."""
+    names: list[str] = []
+
+    def blank(text: str) -> str:
+        def one(m: re.Match) -> str:
+            if not (SHADERS / "modules" / f"{m.group(1)}.wgsl").exists():
+                return m.group(0)
+            if m.group(1) not in names:
+                names.append(m.group(1))
+            return ""
+        return _IMPORT.sub(one, text)
+
+    body = blank(body)
+    sources, k = [], 0
+    while k < len(names):
+        sources.append(blank((SHADERS / "modules" / f"{names[k]}.wgsl").read_text()))
+        k += 1
+    return body, sources
+
+
+def reads(body: str, fn: str) -> bool:
+    """Does the body call `fn(` (comments aside)? `effects.rs::SoftReads`."""
+    return bool(re.search(rf"(?<![A-Za-z0-9_]){fn}\s*\(", strip_comments(body)))
+
+
 def compose_shader(body: str) -> str:
     """The engine's composition (`gpu/effect_shader.rs::full_prelude` + `parse_effect`): the
     catalog's `MAP_*` constants, the prelude, the wall model, then the body and main, plus
     `effect_update.wgsl` (the `fs_update` entry) when the body defines `fn update`, and
     `effect_tick.wgsl` (`fs_tick`) when it defines `fn tick`, and `effect_prepare.wgsl`
-    (`fs_prepare`) when it defines `fn prepare`."""
+    (`fs_prepare`) when it defines `fn prepare`. The modules a body `#import`s go right
+    after main (`resolve_imports`)."""
     consts = "".join(f"const MAP_{m['id'].upper()}: u32 = {m['index']}u;\n" for m in catalog())
     # A bit per show-filled slot, as `surface.rs::map_constants_wgsl` writes it.
     show_slots = sum(1 << m["index"] for m in catalog() if m.get("source") == "show" and m["index"] < 32)
     consts += f"const MAP_SHOW_SLOTS: u32 = {show_slots}u;\n"
     prelude = f"{consts}\n{(SHADERS / 'effect_prelude.wgsl').read_text()}\n{(SHADERS / 'wall_model.wgsl').read_text()}"
-    src = f"{prelude}\n{body}\n{(SHADERS / 'effect_main.wgsl').read_text()}"
+    body, modules = resolve_imports(body)
+    src = "\n".join([prelude, body, (SHADERS / "effect_main.wgsl").read_text(), *modules])
     if defines_update(body):
         src = f"{src}\n{(SHADERS / 'effect_update.wgsl').read_text()}"
     if defines_tick(body):
         src = f"{src}\n{(SHADERS / 'effect_tick.wgsl').read_text()}"
     if defines_prepare(body):
         src = f"{src}\n{(SHADERS / 'effect_prepare.wgsl').read_text()}"
+    if defines_blur_source(body):
+        src = f"{src}\n{(SHADERS / 'effect_blur_source.wgsl').read_text()}"
     return src
 
 
@@ -195,6 +249,8 @@ def layout_entries() -> list[dict]:
         {"binding": 11, "visibility": vis, "texture": arr},  # surface_tex: the wall bundle
         {"binding": 12, "visibility": vis, "texture": arr},  # conditioning_tex
         {"binding": 13, "visibility": vis, "texture": arr},  # sdf_atlas
+        {"binding": 14, "visibility": vis, "texture": tex},  # image_soft_tex: `sample_image_blur`
+        {"binding": 15, "visibility": vis, "texture": tex},  # noise_tex: `blue_noise`
     ]
 
 
@@ -388,8 +444,12 @@ class EffectPipe:
     `fs_tick` into its slots when it defines `fn tick` (else `tick` is None), and
     `fs_prepare` into its bake when it defines `fn prepare` (else `prepare` is None)."""
 
-    def __init__(self, draw, update=None, tick=None, prepare=None):
+    def __init__(self, draw, update=None, tick=None, prepare=None, soft_image=False, soft_memory=False, soften=None):
         self.draw, self.update, self.tick, self.prepare = draw, update, tick, prepare
+        # The body calls `sample_image_blur` / `sample_feedback_blur`.
+        self.soft_image, self.soft_memory = soft_image, soft_memory
+        # `fs_soften` of a body with its own `fn blur_source` (else None: the engine's copy).
+        self.soften = soften
 
     @property
     def keeps_state(self) -> bool:
@@ -426,6 +486,17 @@ class Renderer:
                                             usage=wgpu.TextureUsage.TEXTURE_BINDING)
         self.no_slots = d.create_texture(size=(1, 1, 1), format="rgba32float",
                                          usage=wgpu.TextureUsage.TEXTURE_BINDING)
+        # binding 15: the engine's blue-noise tile
+        self.noise = d.create_texture(size=(64, 64, 1), format="rgba8unorm",
+                                      usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+        d.queue.write_texture({"texture": self.noise}, (SHADERS / "blue_noise_64.rgba8").read_bytes(),
+                              {"bytes_per_row": 64 * 4}, (64, 64, 1))
+        # binding 14: the current effect's soft image, remade once per frame (`write_uniforms`
+        # marks it stale, the frame's first `bind_entries` remakes it); `use_bake` sets
+        # whether the effect asks for one, and whether its memory keeps mips.
+        self.soft_image = self.soft_memory = False
+        self.soft = self.soft_pipe = None
+        self.soft_fresh = True
         self.warmup = 2.0  # seconds of memory simulated before a still (`--warmup`)
         self.bake = None   # the current effect's bake (binding 9), `use_bake`
         self.bakes: dict[int, object] = {}  # id(pipe) → its bake on the current surface
@@ -530,7 +601,11 @@ class Renderer:
     def bind_entries(self, image, image_from=None, feedback=None, slots=None) -> list[dict]:
         """Group 0's resources, `layout_entries()` order. `feedback`: the memory texture
         binding 8 reads, `slots` the slots texture binding 10 reads (default the zero
-        dummies)."""
+        dummies). The frame's first call remakes the soft image when the effect reads one."""
+        if self.soft_image and not self.soft_fresh:
+            self.soft_fresh = True
+            self.soft = None  # its own writer binds the dummy
+            self.soft = self._soften(image, image_from)
         return [
             {"binding": 0, "resource": self.mask.create_view(dimension="2d-array")},
             {"binding": 1, "resource": self.mask_sampler},
@@ -545,7 +620,66 @@ class Renderer:
             {"binding": 11, "resource": self.surface_tex.create_view(dimension="2d-array")},
             {"binding": 12, "resource": self.cond_tex.create_view(dimension="2d-array")},
             {"binding": 13, "resource": self.sdf_tex.create_view(dimension="2d-array")},
+            {"binding": 14, "resource": (self.soft or self.no_prepared).create_view()},
+            {"binding": 15, "resource": self.noise.create_view()},
         ]
+
+    def _soften(self, image, image_from=None):
+        """The engine's soft image (`PassPlan::encode_soft`): `fs_soften` (the prelude's
+        `sample_image`, or the effect's own `blur_source`, with the uniforms
+        `write_uniforms` just wrote) over the canvas into level 0 of a mipped texture,
+        then the mips."""
+        d = self.device
+        if not hasattr(self, "_soften_pipe"):
+            stub = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(0.0); }"
+            mod = d.create_shader_module(code=compose_shader(stub) + "\n" + (SHADERS / "effect_soften.wgsl").read_text())
+            self._soften_pipe = d.create_render_pipeline(
+                layout=self.pipeline_layout,
+                vertex={"module": mod, "entry_point": "vs_main"},
+                fragment={"module": mod, "entry_point": "fs_soften", "targets": [{"format": "rgba16float"}]},
+                primitive={"topology": "triangle-list"})
+            self._soft_tex = d.create_texture(
+                size=(self.w, self.h, 1), format="rgba16float", mip_level_count=frame_mip_levels(self.w, self.h),
+                usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING)
+        bg = d.create_bind_group(layout=self.bgl, entries=self.bind_entries(image, image_from))
+        enc = d.create_command_encoder()
+        rp = enc.begin_render_pass(color_attachments=[{
+            "view": self._soft_tex.create_view(base_mip_level=0, mip_level_count=1),
+            "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
+        rp.set_pipeline(self.soft_pipe or self._soften_pipe)
+        rp.set_bind_group(0, bg)
+        rp.draw(3)
+        rp.end()
+        self._encode_mips(enc, self._soft_tex)
+        d.queue.submit([enc.finish()])
+        return self._soft_tex
+
+    def _encode_mips(self, enc, tex):
+        """Levels 1.. of `tex` from its level 0, with the engine's own pass (`prepare_mips.wgsl`)."""
+        d = self.device
+        if not hasattr(self, "_mips"):
+            mod = d.create_shader_module(code=(SHADERS / "fullscreen_vs.wgsl").read_text() + "\n"
+                                         + (SHADERS / "prepare_mips.wgsl").read_text())
+            bgl = d.create_bind_group_layout(entries=[
+                {"binding": 0, "visibility": wgpu.ShaderStage.FRAGMENT, "texture": {"sample_type": "float"}},
+                {"binding": 1, "visibility": wgpu.ShaderStage.FRAGMENT, "sampler": {"type": "filtering"}}])
+            self._mips = (bgl, d.create_render_pipeline(
+                layout=d.create_pipeline_layout(bind_group_layouts=[bgl]),
+                vertex={"module": mod, "entry_point": "vs_main"},
+                fragment={"module": mod, "entry_point": "fs_main", "targets": [{"format": "rgba16float"}]},
+                primitive={"topology": "triangle-list"}))
+        bgl, pipeline = self._mips
+        for level in range(1, tex.mip_level_count):
+            src = d.create_bind_group(layout=bgl, entries=[
+                {"binding": 0, "resource": tex.create_view(base_mip_level=level - 1, mip_level_count=1)},
+                {"binding": 1, "resource": self.mask_sampler}])  # linear, clamped
+            rp = enc.begin_render_pass(color_attachments=[{
+                "view": tex.create_view(base_mip_level=level, mip_level_count=1),
+                "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
+            rp.set_pipeline(pipeline)
+            rp.set_bind_group(0, src)
+            rp.draw(3)
+            rp.end()
 
     def make_pipeline(self, body: str) -> EffectPipe:
         d = self.device
@@ -562,7 +696,9 @@ class Renderer:
         return EffectPipe(entry("vs_main", "fs_main"),
                           entry("vs_update", "fs_update") if defines_update(body) else None,
                           entry("vs_tick", "fs_tick", "rgba32float") if defines_tick(body) else None,
-                          entry("vs_main", "fs_prepare") if defines_prepare(body) else None)
+                          entry("vs_main", "fs_prepare") if defines_prepare(body) else None,
+                          soft_image=reads(body, "sample_image_blur"), soft_memory=reads(body, "sample_feedback_blur"),
+                          soften=entry("vs_main", "fs_soften") if defines_blur_source(body) else None)
 
     def pipeline(self, name: str) -> EffectPipe:
         if name not in self.pipelines:
@@ -576,11 +712,14 @@ class Renderer:
         bg = d.create_bind_group(layout=self.bgl, entries=entries)
         enc = d.create_command_encoder()
         rp = enc.begin_render_pass(color_attachments=[{
-            "view": target.create_view(), "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
+            "view": target.create_view(base_mip_level=0, mip_level_count=1),
+            "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
         rp.set_pipeline(pipeline)
         rp.set_bind_group(0, bg)
         rp.draw(3, 1, 0, instance)
         rp.end()
+        if target.mip_level_count > 1:  # a memory with `sample_feedback_blur`: its mips follow each step
+            self._encode_mips(enc, target)
         d.queue.submit([enc.finish()])
 
     def draw(self, pipe: EffectPipe, entries: list[dict], target=None) -> np.ndarray:
@@ -596,6 +735,7 @@ class Renderer:
                        iw: int, ih: int, flip: bool = False, seed: float = 0.5, name: str = "",
                        dt: float = 0.0, memory: tuple = NO_MEMORY, layer_box: tuple = FULL_BOX):
         floats, colors = dial_values(desc, overrides, name)
+        self.soft_fresh = False  # a new frame: the soft image is remade on its first pass
         if self.bake is not None:
             memory = (memory[0], memory[1], memory[2] | PREPARED_BOUND, memory[3])
         q = self.device.queue
@@ -610,7 +750,10 @@ class Renderer:
     def use_bake(self, pipe: EffectPipe):
         """Bind `pipe`'s bake (binding 9) for the passes that follow: made once per effect
         and surface, as the engine shares one per (shader, box, surface). None without
-        `fn prepare`."""
+        `fn prepare`. Also notes the effect's blurred reads (the soft image, the memory's
+        mips), so call it before `memory_clear`."""
+        self.soft_image, self.soft_memory, self.soft = pipe.soft_image, pipe.soft_memory, None
+        self.soft_pipe = pipe.soften
         if pipe.prepare is None:
             self.bake = None
             return
@@ -629,7 +772,7 @@ class Renderer:
         q.write_buffer(self.state, 0, pack_state(0.0, 120.0, (0.0,) * 6, self.depth_bound, self.w, self.h,
                                                  self.flags, self.wall, 0.0))
         q.write_buffer(self.layer, 0, pack_layer([0.0] * 32, [(0.0, 0.0, 0.0, 0.0)] * 4, FULL_BOX))
-        saved, self.bake = self.bake, None
+        saved, self.bake, self.soft_fresh = self.bake, None, True  # a bake reads no image
         bg = d.create_bind_group(layout=self.bgl, entries=self.bind_entries(self.no_memory))
         self.bake = saved
         enc = d.create_command_encoder()
@@ -640,27 +783,7 @@ class Renderer:
         rp.set_bind_group(0, bg)
         rp.draw(3)
         rp.end()
-        if not hasattr(self, "_mips"):
-            mod = d.create_shader_module(code=(SHADERS / "fullscreen_vs.wgsl").read_text() + "\n"
-                                         + (SHADERS / "prepare_mips.wgsl").read_text())
-            bgl = d.create_bind_group_layout(entries=[{"binding": 0, "visibility": wgpu.ShaderStage.FRAGMENT,
-                                                       "texture": {"sample_type": "unfilterable-float"}}])
-            self._mips = (bgl, d.create_render_pipeline(
-                layout=d.create_pipeline_layout(bind_group_layouts=[bgl]),
-                vertex={"module": mod, "entry_point": "vs_main"},
-                fragment={"module": mod, "entry_point": "fs_main", "targets": [{"format": "rgba16float"}]},
-                primitive={"topology": "triangle-list"}))
-        bgl, pipeline = self._mips
-        for level in range(1, mips):
-            src = d.create_bind_group(layout=bgl, entries=[
-                {"binding": 0, "resource": tex.create_view(base_mip_level=level - 1, mip_level_count=1)}])
-            rp = enc.begin_render_pass(color_attachments=[{
-                "view": tex.create_view(base_mip_level=level, mip_level_count=1),
-                "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
-            rp.set_pipeline(pipeline)
-            rp.set_bind_group(0, src)
-            rp.draw(3)
-            rp.end()
+        self._encode_mips(enc, tex)
         q.submit([enc.finish()])
         return tex
 
@@ -675,8 +798,10 @@ class Renderer:
         mw, mh = -(-self.w // div), -(-self.h // div)
         self.mem_code, self.mem_box = code, (0.0, 0.0, mw * div / self.w, mh * div / self.h)
         usage = wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_SRC
-        self.memory = [self.device.create_texture(size=(mw, mh, 1), format="rgba16float", usage=usage)
-                       for _ in range(2)]
+        # `sample_feedback_blur`: the pair keeps mips, remade after each update (`_pass`)
+        levels = frame_mip_levels(mw, mh) if self.soft_memory else 1
+        self.memory = [self.device.create_texture(size=(mw, mh, 1), format="rgba16float", usage=usage,
+                                                  mip_level_count=levels) for _ in range(2)]
         self.memory_cur = 0  # the texture holding the latest memory
         self.memory_age = 0  # updates since the clear
         # K12: the slots' pair, 0, and the ticks since the clear

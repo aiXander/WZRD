@@ -10,18 +10,8 @@
 // of the wall keeps its own colour (one per region on `regions_color`);
 // Width opens the band up to +0.4 where the map is white.
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
-
-// A flipped clip's box has its min edge past its max edge.
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
-fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
-// Neighbour reads clamp into the box, or its edge pulls in a dark seam.
-fn tap(uv: vec2<f32>) -> vec4<f32> { return fx_in(clamp(uv, box_lo(), box_hi())); }
+#import clip
+#import maps
 
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
@@ -29,13 +19,6 @@ const TAU: f32 = 6.2831853;
 
 fn cbrt(v: vec3<f32>) -> vec3<f32> {
     return pow(max(v, vec3<f32>(1e-6)), vec3<f32>(1.0 / 3.0));
-}
-
-// Mask and Reveal, the shared map modes; 1 for this effect's own modes.
-fn map_gate(mode: u32, f: f32, amount: f32) -> f32 {
-    if (mode == 0u) { return mix(1.0, f, amount); }
-    if (mode == 1u) { return smoothstep(amount - 0.1, amount, f); }
-    return 1.0;
 }
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {

@@ -65,8 +65,8 @@ class VidRenderer(fx_still.Renderer):
     def load(self, dirpath: Path):
         self.pipe = self.make_pipeline((dirpath / "shader.wgsl").read_text())
         self.desc = json.loads((dirpath / "descriptor.json").read_text())
-        self.memory_clear(self.desc)
         self.use_bake(self.pipe)  # an effect with `fn prepare`: baked once on this surface (P1)
+        self.memory_clear(self.desc)  # after `use_bake`, which says whether the memory keeps mips
 
     @property
     def has_memory(self) -> bool:

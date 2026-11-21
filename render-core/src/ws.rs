@@ -118,6 +118,21 @@ fn accept_loop(
     log::info!("WS accept loop exiting");
 }
 
+/// Queue `msg` and push what the socket takes now. The socket is non-blocking, so a
+/// message bigger than the kernel's send buffer (the effect catalog is) comes back
+/// `WouldBlock` with the rest still queued inside tungstenite: that is not a failure,
+/// [`conn_loop`]'s flush drains it over its next ticks. Treating it as one dropped the
+/// connection on every large reply.
+fn send_queued(
+    ws: &mut tungstenite::WebSocket<std::net::TcpStream>,
+    msg: Message,
+) -> Result<(), tungstenite::Error> {
+    match ws.send(msg) {
+        Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => Ok(()),
+        other => other,
+    }
+}
+
 fn conn_loop(
     mut ws: tungstenite::WebSocket<std::net::TcpStream>,
     cmd_tx: Sender<EngineCommand>,
@@ -149,7 +164,7 @@ fn conn_loop(
             Ok(Message::Text(text)) => {
                 let response = handle_text(&text, &ctx, &cmd_tx, &mut subscription, &mut actor);
                 if let Some(resp) = response {
-                    if let Err(e) = ws.send(Message::Text(resp)) {
+                    if let Err(e) = send_queued(&mut ws, Message::Text(resp)) {
                         log::trace!("WS send failed (closing): {e}");
                         break;
                     }
@@ -159,7 +174,7 @@ fn conn_loop(
                 // Binary frames are not part of the protocol; drop silently.
             }
             Ok(Message::Ping(p)) => {
-                let _ = ws.send(Message::Pong(p));
+                let _ = send_queued(&mut ws, Message::Pong(p));
             }
             Ok(Message::Pong(_)) => {}
             Ok(Message::Close(_)) | Ok(Message::Frame(_)) => {
@@ -190,16 +205,19 @@ fn conn_loop(
                 });
                 let text = notif.to_string();
                 crate::perf::count_telemetry(crate::perf::Hop::Ws, &frame.channel, text.len());
-                if let Err(e) = ws.send(Message::Text(text)) {
+                if let Err(e) = send_queued(&mut ws, Message::Text(text)) {
                     log::trace!("WS notify send failed: {e}");
                     break;
                 }
             }
         }
 
-        // Flush + idle gently.
-        let _ = ws.flush();
-        thread::sleep(Duration::from_millis(8));
+        // Flush + idle gently; while a large message is still draining, come back sooner.
+        let draining = matches!(
+            ws.flush(),
+            Err(tungstenite::Error::Io(ref e)) if e.kind() == ErrorKind::WouldBlock
+        );
+        thread::sleep(Duration::from_millis(if draining { 1 } else { 8 }));
     }
 
     if let Some((id, _)) = subscription.take() {
@@ -271,5 +289,41 @@ fn extract_channels(params: &Value) -> HashSet<String> {
             .filter_map(|v| v.as_str().map(|s| s.to_string()))
             .collect(),
         None => HashSet::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reply far bigger than the kernel's socket buffer must reach the client whole.
+    /// The connection socket is non-blocking, so `send` reports `WouldBlock` with the
+    /// rest queued; taking that for a failure dropped the connection on every large
+    /// reply (`effect.describe` of the whole library).
+    #[test]
+    fn a_reply_larger_than_the_socket_buffer_arrives_whole() {
+        const LEN: usize = 8 * 1024 * 1024;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = accept(stream).unwrap();
+            ws.get_mut().set_nonblocking(true).unwrap();
+            send_queued(&mut ws, Message::Text("x".repeat(LEN))).expect("a full socket is not a failure");
+            // what conn_loop's tick does: flush until the socket has taken it all
+            for _ in 0..20_000 {
+                match ws.flush() {
+                    Ok(()) => break,
+                    Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(e) => panic!("flush failed: {e}"),
+                }
+            }
+        });
+        let (mut client, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+        let got = client.read().unwrap();
+        assert_eq!(got.into_text().unwrap().len(), LEN);
+        server.join().unwrap();
     }
 }

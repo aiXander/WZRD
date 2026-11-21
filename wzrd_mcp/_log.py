@@ -149,11 +149,10 @@ def _session() -> Optional[str]:
 
 #: Params `server.tool()` can add to a tool's signature; stripped before the body runs.
 _PROJECT_DOC = "Show this call works on, for the setup wizard's own show; omitted = the show open in the app."
-_WAIT_DOC = ("false = return at once with a job id (the render runs in the hub); poll jobs(job) "
-             "(the operator can stop it from its job tile). Use for batches and anything over ~1 min. Default true.")
+# These two ride on every generator's schema (dest on 12 tools, wait on 5): keep them short.
+_WAIT_DOC = "false = return a job id at once and poll jobs(job): for batches and anything over ~1 min."
 _DEST_DOC = ('"library" = the Studio target folder, else the media library\'s inbox/; '
-             '"project" = the show\'s generated/; "project/<folder>" = that show folder '
-             '(e.g. "project/segmentation"); or an absolute folder path.')
+             '"project/<folder>" = that folder of the show; or an absolute folder path.')
 
 
 def _injected_params(project_arg: bool, dest_arg: bool, render: bool,

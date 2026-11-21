@@ -29,10 +29,7 @@
 // fraction of the canvas height. All clocks are stateless: a hit's progress comes
 // from the onset envelope itself (1 − envelope), so nothing here needs last frame.
 
-// The one place this effect reads its image.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
 
 const TAU: f32 = 6.2831853;
 

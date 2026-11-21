@@ -1,0 +1,285 @@
+{
+  "audio": "sheen (audio.high: the hats make the wet paint flash)",
+  "brief": "Impasto: footage laid down as separate thick dabs of paint",
+  "description": "The clip as an impasto painting: separate dabs of thick paint, each one colour, laid over each other in a random order with their own angle. Unlike embroider's neat rows, every dab is placed on its own, so they overlap, cross and stick out past the shapes. Dab: size = how wide the biggest dab is, aspect = how long against its width (1 = round blobs, pointillism), vary = how many are smaller, scatter = how far each dab's angle strays from the form, cover = how many dabs there are (low = loose dabs on a dark wall, the lightest stay longest). Paint: bristle = how streaked and torn at the ends a dab is, relief = how thick it sits (a lit rim and a shadowed rim). Direction: follow = how much the dabs follow the picture's forms (0 = all at angle), angle, patches = the size of the patchwork in calm areas. Picture: simplify = how much the picture is simplified first, keep = how strictly a dab stays inside the colour it was dipped in (0 = dabs run over edges, 1 = edges stay crisp), floss = how many paint colours (low = a few bold ones), variegate = how much each dab strays from its neighbours, saturation, blacks = how much of the dark is left unpainted, ground = how much of the flat picture shows between the dabs (0 = dark wall). Outline: outline = a thin drawn line along the picture's edges, outline_paint its colour. Light: sheen = the wet highlight, turn = how fast the light circles. Life: boil = the share of the dabs that is laid anew at every drawing (0 = dabs stay put and only change colour), fps = how often the picture is repainted, decay lets the picture before linger. Impasto, oil paint, brush strokes, dabs, daubs, palette knife, Van Gogh, painterly, pointillism.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 5.733679208169758,
+      "max": 40,
+      "min": 3,
+      "name": "size",
+      "step": 0.5,
+      "type": "float",
+      "ui": {
+        "curve": 2,
+        "section": "Dab"
+      },
+      "unit": "px"
+    },
+    {
+      "default": 4.090245863970589,
+      "max": 6,
+      "min": 1,
+      "name": "aspect",
+      "step": 0.1,
+      "type": "float"
+    },
+    {
+      "default": 0.49484432444852944,
+      "max": 1,
+      "min": 0,
+      "name": "vary",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.32087258731617646,
+      "max": 1,
+      "min": 0,
+      "name": "scatter",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9118077895220588,
+      "max": 1,
+      "min": 0,
+      "name": "cover",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.7364860983455882,
+      "max": 1,
+      "min": 0,
+      "name": "bristle",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Paint"
+      }
+    },
+    {
+      "default": 0.6282887178308824,
+      "max": 1,
+      "min": 0,
+      "name": "relief",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "follow",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Direction"
+      }
+    },
+    {
+      "default": 0.41071633731617646,
+      "max": 1,
+      "min": 0,
+      "name": "angle",
+      "step": 0.01,
+      "type": "float",
+      "unit": "turns"
+    },
+    {
+      "default": 151,
+      "max": 400,
+      "min": 30,
+      "name": "patches",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      },
+      "unit": "px"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "simplify",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Picture"
+      }
+    },
+    {
+      "default": 0.6436264935661765,
+      "max": 1,
+      "min": 0,
+      "name": "keep",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.3566750919117647,
+      "max": 1,
+      "min": 0,
+      "name": "floss",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6800000071525574,
+      "max": 1,
+      "min": 0,
+      "name": "variegate",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "saturation",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.13660386029411764,
+      "max": 1,
+      "min": 0,
+      "name": "blacks",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6000000238418579,
+      "max": 1,
+      "min": 0,
+      "name": "ground",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.23999999463558197,
+      "max": 1,
+      "min": 0,
+      "name": "outline",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Outline"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "sheen",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Light"
+      }
+    },
+    {
+      "default": 0.0010000000474974513,
+      "integrate": {
+        "clock": "seconds"
+      },
+      "max": 1,
+      "min": -1,
+      "name": "turn",
+      "step": 0.01,
+      "type": "float",
+      "unit": "/s"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "boil",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Life"
+      }
+    },
+    {
+      "default": 16,
+      "max": 30,
+      "min": 2,
+      "name": "fps",
+      "step": 1,
+      "type": "float",
+      "unit": "/s"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.2000000476837158,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#000000",
+      "name": "outline_paint",
+      "type": "color",
+      "ui": {
+        "blend": {
+          "dial": "outline",
+          "off": 0
+        }
+      }
+    }
+  ],
+  "memory": {
+    "scale": 0.5,
+    "steps": 4
+  }
+}

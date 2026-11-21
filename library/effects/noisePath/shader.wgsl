@@ -31,6 +31,9 @@
 // into bokeh on its dark, so the wall's features come into focus. Focus only narrows
 // the bokeh (never past the `blur` dial), so it never costs more than the dial does.
 
+#import color
+#import hash
+
 const TAU: f32 = 6.2831853;
 const PI: f32 = 3.1415927;
 const N_PTS: i32 = 64;   // path points (= the 64 slots); 61 spline spans
@@ -46,34 +49,6 @@ var<private> cam_focus: f32;
 var<private> cam_blur: f32;
 var<private> scr_c: vec2<f32>;
 var<private> scr_m: f32;
-
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
-
-fn oklch(l: f32, c: f32, h: f32) -> vec3<f32> {
-    let a = c * cos(h); let b = c * sin(h);
-    let x = l + 0.3963377774 * a + 0.2158037573 * b;
-    let y = l - 0.1055613458 * a - 0.0638541728 * b;
-    let z = l - 0.0894841775 * a - 1.2914855480 * b;
-    let m = vec3<f32>(x * x * x, y * y * y, z * z * z);
-    return max(vec3<f32>(
-         4.0767416621 * m.x - 3.3077115913 * m.y + 0.2309699292 * m.z,
-        -1.2684380046 * m.x + 2.6097574011 * m.y - 0.3413193965 * m.z,
-        -0.0041960863 * m.x - 0.7034186147 * m.y + 1.7076147010 * m.z), vec3<f32>(0.0));
-}
-
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
 
 // One kick of the walk: uniform in [-1, 1]³.
 fn kick3(k: u32, salt: u32) -> vec3<f32> {

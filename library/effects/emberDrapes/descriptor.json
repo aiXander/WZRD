@@ -1,0 +1,121 @@
+{
+  "audio": "react (bass widens the pleats and lifts the light; every kick sends a kink up the pleats from the bottom, bending each one sideways and brightening it as it passes; mids sway them; highs stir the grain; 0 = none)",
+  "brief": "Tall grainy pleats of light on black, ember core to deep blue rim",
+  "description": "Generator: a few tall pleats of light standing on pure black, like the folds of a backlit curtain. Each pleat is where one sheet of light doubles back over itself, and it carries the whole run of colour across its own width: a hot ember core, a wide peach and pink body, lilac, then a deep blue rim that dissolves into black on one side and ends in a crisp fold edge on the other. The pleats lean and sway, swell into wide bodies and pinch shut to a point, slide past each other, and at high pleat join into broad sheets with black arches between them; the hot part of each pleat travels up and down its length. Heavily grained, no drawn outline, black exactly black between the pleats. frame = Region stands pleats in each region (sized to the region); Canvas stands them across the whole wall. folds = how many pleats cross the frame: low = one or two huge ones, high = many slim ones. speed = how fast they sway, open and close (0 = still). pleat = how deeply the sheet folds: 0 = slim spindles, 0.5 = full pleats that open and close, 1 = broad sheets that join and leave black arches. hue = the colour of the cores (orange by default; the other bands follow round the wheel). spectrum = how far the colour travels across a pleat: 0 = one ember hue, 1 = orange to royal blue, 2 = on through teal. react = how much the music moves it (compressed, so it answers a quiet signal too). grain = film grain in the light. Curtain, drape, pleat, fold, silk, veil, aurora, northern lights, tongue, spindle, column, thermal, halo, gradient, grain, soft, ambient, abstract, orange, peach, pink, lilac, blue.",
+  "inputs": [
+    {
+      "default": 1.6,
+      "max": 3,
+      "min": 0.8,
+      "name": "folds",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "integrate": true,
+      "max": 3,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "pleat",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "spectrum",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "frame",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Region",
+          "Canvas"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

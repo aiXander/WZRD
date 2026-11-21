@@ -795,9 +795,26 @@ export async function playGenerator(effect: string, row: string): Promise<{ path
   return { path: slot.path, made: !held };
 }
 
-/** How many slots in this show's decks run `effect`. */
-export function generatorSlotCount(effect: string): number {
-  return allSlots(useDecks.getState().doc).filter((s) => s.generator === effect).length;
+/** Take every slot that runs `effect` out of every deck of this show (its shader is being
+ *  deleted), with no stop: the caller has already taken it off the cue. Resolves to how
+ *  many went and the function that puts them back where they were. */
+export async function dropGeneratorSlots(effect: string): Promise<{ count: number; restore: () => Promise<unknown> }> {
+  const gone = (useDecks.getState().doc?.decks ?? []).flatMap((deck) =>
+    Object.entries(deck.rows).flatMap(([row, slots]) =>
+      slots.flatMap((s, at) => (s?.generator === effect ? [{ deck: deck.name, row, at, slot: structuredClone(s) }] : []))
+    )
+  );
+  const restore = () => Promise.all([...new Set(gone.map((g) => g.deck))].map((d) => restoreSlots(d, gone.filter((g) => g.deck === d))));
+  if (!gone.length) return { count: 0, restore };
+  const paths = new Set(gone.map((g) => g.slot.path));
+  await editDecks((d) => {
+    for (const deck of d.decks) {
+      for (const p of paths) takeSlot(deck, p);
+      trimRows(deck);
+    }
+  });
+  useDecks.setState((s) => ({ selected: s.selected.filter((p) => !paths.has(p)) }));
+  return { count: gone.length, restore };
 }
 
 /** Another slot with the same shader and dials: two looks of one generator. */

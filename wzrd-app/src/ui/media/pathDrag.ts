@@ -42,7 +42,7 @@ const THRESHOLD = 5;
 const SCROLL_EDGE = 40;
 const SCROLL_SPEED = 16;
 const SCROLL_OVERSHOOT = 120;
-/** The same sideways for a `[data-drag-scroll-x]` panel (the deck grid): near its left / right
+/** The same sideways for a `[data-drag-scroll-x]` panel (the deck grid, the deck tabs): near its left / right
  *  end it scrolls, while the cursor stays within its height. A value is a left inset in px
  *  (the grid's pinned row headers): the left zone starts there, and over the inset is past it. */
 

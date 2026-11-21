@@ -1,37 +1,16 @@
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
-fn hash22(cell: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(pcg2d(vec2<u32>(vec2<i32>(cell)))) * 2.3283064e-10;
-}
-fn vnoise(p: vec2<f32>) -> f32 {
-    let i = floor(p); let f = p - i;
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash22(i).x, hash22(i + vec2<f32>(1.0, 0.0)).x, u.x),
-               mix(hash22(i + vec2<f32>(0.0, 1.0)).x, hash22(i + vec2<f32>(1.0, 1.0)).x, u.x), u.y);
-}
-fn soft_clip(c: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0) - exp(-c); }
+#import hash
+#import light
+#import maps
+#import noise
+#import space
+#import time
+
 fn dither_c(col: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let frame = floor(state.time * 60.0) % 1024.0;
     let px = floor(uv * state.resolution.xy) + 5.588238 * frame;
     let n = 2.0 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715)))) - 1.0;
     let tri = sign(n) * (1.0 - sqrt(1.0 - abs(n)));
     return max(col + tri * 2.2 * sqrt(col) / 255.0, vec3<f32>(0.0));
-}
-fn out(col: vec3<f32>, mask: f32) -> vec4<f32> {
-    let c = col * mask;
-    return vec4<f32>(c, max(c.r, max(c.g, c.b)));
-}
-fn aspect_uv(uv: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(uv.x * state.resolution.x / max(state.resolution.y, 1.0), uv.y);
-}
-fn region_uv(uv: vec2<f32>) -> vec2<f32> {
-    let b = region_bbox();
-    return (uv - b.xy) / max(b.zw - b.xy, vec2<f32>(1e-4));
 }
 // Row tears + jumped macroblocks, re-chopped every step. z = 1 inside a torn piece.
 fn glitch_uv(uv: vec2<f32>, amt: f32, step_i: f32, kick: f32) -> vec3<f32> {
@@ -51,17 +30,6 @@ fn glitch_uv(uv: vec2<f32>, amt: f32, step_i: f32, kick: f32) -> vec3<f32> {
         hit = 1.0;
     }
     return vec3<f32>(o, hit);
-}
-// The surface-map trio: map, map_mode (Mask / Reveal), map_amount at slots mi, mi+1, mi+2.
-fn surface_trio(col: vec3<f32>, uv: vec2<f32>, mi: u32) -> vec3<f32> {
-    let amount = f_param(mi + 2u);
-    if (amount <= 0.0) { return col; }
-    let field = conditioning_field(u32(f_param(mi) + 0.5), uv, 0.004);
-    if (u32(f_param(mi + 1u) + 0.5) == 0u) { return col * mix(1.0, field, amount); }
-    return col * smoothstep(amount - 0.1, amount, field);
-}
-fn beat_step(rate: f32, seed: f32) -> f32 {
-    return floor((state.time * state.bpm / 60.0 * rate) % 4096.0) + floor(seed * 97.0);
 }
 
 // A procedural forest in the region's own 0..1 frame: trunks, a canopy at the top, ferns at the foot.

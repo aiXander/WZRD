@@ -13,29 +13,10 @@
 // Without a depth map it falls back to bottom-up bands (depth_bound()).
 // Flash safety: steps capped at 12/s; a lit band is lines + a sparse hatch.
 
-const MAX_STEPS_PER_S: f32 = 12.0;
+#import color
+#import hash
 
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
-fn h3(a: u32, b: u32, c: u32) -> vec3<f32> {
-    return vec3<f32>(pcg3d(vec3<u32>(a, b, c))) * 2.3283064e-10;
-}
-fn oklch(l: f32, c: f32, h: f32) -> vec3<f32> {
-    let a = c * cos(h); let b = c * sin(h);
-    let x = l + 0.3963377774 * a + 0.2158037573 * b;
-    let y = l - 0.1055613458 * a - 0.0638541728 * b;
-    let z = l - 0.0894841775 * a - 1.2914855480 * b;
-    let m = vec3<f32>(x * x * x, y * y * y, z * z * z);
-    return max(vec3<f32>(
-         4.0767416621 * m.x - 3.3077115913 * m.y + 0.2309699292 * m.z,
-        -1.2684380046 * m.x + 2.6097574011 * m.y - 0.3413193965 * m.z,
-        -0.0041960863 * m.x - 0.7034186147 * m.y + 1.7076147010 * m.z), vec3<f32>(0.0));
-}
+const MAX_STEPS_PER_S: f32 = 12.0;
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let levels = max(f_param(0u), 2.0);

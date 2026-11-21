@@ -50,9 +50,8 @@ Load skill `textureflow` (settings, and the style recipe library).
    pass. Modal renders 3 at a
    time (more queue); ≤ 6 jobs in flight; poll `jobs()`.
 3. `check_frames(<clip mp4>)` on every result, and `view_media`. A `flash`
-   fail matters only for a smooth, soothing or ambient set: drop it there;
-   glitch, strobe and breakcore pieces flash on purpose, keep them. `haze` warns: re-render darker, or
-   plan a `lumaKey` effect on that region.
+   fail drops a clip only from a calm, ambient set. `haze` warns: re-render
+   darker, or plan a `lumaKey` effect on that region.
 4. Show the operator a contact sheet per region; finals for what they pick
    = **finishes, not re-renders**: `texture_flow(finish_from=<the draft's
    request_id>, wait=false)`, nothing else (or the operator clicks Upscale
@@ -80,7 +79,7 @@ Run through it with the operator before doors and report each line:
 |---|---|
 | ☐ | Alignment done in the app's Align room (operator, at the venue) |
 | ☐ | Every clip in the decks passed `check_frames` (flash fails only count for a calm, ambient set) |
-| ☐ | Audio server running and the guitar moves `audio.*` (operator) |
+| ☐ | Audio server running and the music moves `audio.*` (operator) |
 | ☐ | Spend: `jobs()` reports today's — headroom for live top-ups |
 | ☐ | A first look prepared on design (skill `live-engine`), if asked |
 

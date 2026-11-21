@@ -13,19 +13,9 @@
 // Flash safety: rows re-jitter at most 8×/s and only shift thin dashes sideways; the
 // kick burst lights dashed rows (well under half the grown area) and follows the kick.
 
-const MAX_JOLTS_PER_S: f32 = 8.0;
+#import hash
 
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
-fn h3(a: u32, b: u32, c: u32) -> vec3<f32> {
-    return vec3<f32>(pcg3d(vec3<u32>(a, b, c))) * 2.3283064e-10;
-}
-fn cell_u(v: f32) -> u32 { return u32(i32(floor(v)) + 1048576); }
+const MAX_JOLTS_PER_S: f32 = 8.0;
 
 // 2.0 = never lit, else 0 = first … 1 = last (cookbook growth-timing).
 fn growth_t(map: u32, uv: vec2<f32>) -> f32 {

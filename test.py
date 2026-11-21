@@ -593,16 +593,16 @@ def test_conditioning():
     assert sorted(indices) == list(range(len(indices))), f"catalog indices not unique + contiguous: {indices}"
     assert all(set(e) <= {"id", "index", "what", "retired", "source"} for e in conditioning.CATALOG)
     assert all(e.get("source") in (None, "show") for e in conditioning.CATALOG)
-    # Skills `shader-craft` (how a shader reads each map) and `textureflow` (what a
-    # generator uses it for) each carry a "which map for which job" table: one row per
-    # live catalog map, in the same order.
-    def map_rows(skill):
+    # Skills `shader-craft` (how a shader reads each map, in its surface reference) and
+    # `textureflow` (what a generator uses it for) each carry a "which map for which job"
+    # table: one row per live catalog map, in the same order.
+    def map_rows(doc):
         from pathlib import Path
-        text = (Path(__file__).parent / "wzrd_mcp" / "skills" / skill / "SKILL.md").read_text()
+        text = (Path(__file__).parent / "wzrd_mcp" / "skills" / doc).read_text()
         return [ln for ln in text.splitlines() if ln.startswith("| `") and "`" in ln[3:] and ln.split("`")[1] in {e["id"] for e in conditioning.CATALOG}]
-    rows = map_rows("shader-craft")
+    rows = map_rows("shader-craft/references/surface.md")
     ids = lambda rs: [r.split("`")[1] for r in rs]
-    assert ids(rows) == ids(map_rows("textureflow")), "the two skills' map tables list different maps"
+    assert ids(rows) == ids(map_rows("textureflow/SKILL.md")), "the two skills' map tables list different maps"
     live = [e["id"] for e in conditioning.CATALOG if not e.get("retired") and e.get("source") != "show"]
     assert sorted(r.split("`")[1] for r in rows) == sorted(live), f"map table rows vs catalog: {[r.split('`')[1] for r in rows]} vs {live}"
     live = [e["id"] for e in sorted(conditioning.CATALOG, key=lambda e: e["index"]) if not e.get("retired") and e.get("source") != "show"]
@@ -1351,7 +1351,7 @@ def test_effect_labels():
     from unittest.mock import patch
 
     import wzrd_mcp.server  # noqa: F401  (first: it registers the engine tools; importing them first skips that)
-    from wzrd_mcp.engine_tools import _name_clash, _render_effect_digest
+    from wzrd_mcp.engine_tools import _find_effects, _name_clash, _render_effect_index
 
     # A new shader's id can't land on an existing shader, by id or by what it would read as.
     catalog, labels = [{"name": "phoenixFire"}, {"name": "tint"}], {"phoenixFire": "Burning flame"}
@@ -1362,16 +1362,17 @@ def test_effect_labels():
     with tempfile.TemporaryDirectory() as fx:
         Path(fx, "library.json").write_text(json.dumps({"version": 1, "groups": [], "labels": {"phoenixFire": "Burning flame"}}))
         with patch.dict(os.environ, {"WZRD_EFFECTS_ROOT": fx}):
-            digest = _render_effect_digest([{"name": "phoenixFire", "kind": "user", "inputs": []},
-                                            {"name": "kaleido", "kind": "user", "inputs": [{"name": "image", "type": "image"}]}])
-    assert 'phoenixFire "Burning flame" (generator)' in digest, digest
-    assert "kaleido (effect)" in digest, digest
+            catalog = [{"name": "phoenixFire", "kind": "user", "inputs": []},
+                       {"name": "kaleido", "kind": "user", "inputs": [{"name": "image", "type": "image"}]}]
+            found, index = _find_effects(catalog, "burning"), _render_effect_index(catalog)
+    assert 'phoenixFire "Burning flame" (generator, unfiled)' in found and "kaleido" not in found, found
+    assert '[unfiled] kaleido, phoenixFire "Burning flame" (g)' in index, index
 
 
 def test_engine_reads():
-    """One orient read is enough to pick and set any effect: the library at catalog depth (brief + every dial),
-    the effects in use in full; prose on ids, WGSL only on ids + depth=full; the wall (live leg) read-only beside
-    the design. set_params patches dials."""
+    """A scene read carries the effects in use in full and only counts the library; find= returns the matching
+    shaders at catalog depth (brief + every dial), a library-only read the bare ids; prose on ids, WGSL only on
+    ids + depth=full; the wall (live leg) read-only beside the design. set_params patches dials."""
     import asyncio
     import json
     import tempfile
@@ -1439,10 +1440,19 @@ def test_engine_reads():
             # In use: the spec (prose + audio + every dial), not the shader.
             assert 'effect caustics "Sea light" (user generator): Underwater caustics  [used by sea]' in orient, orient
             assert "about: Long prose." in orient and "audio: ripple (kicks)" in orient and "fn effect" not in orient
-            # Catalog: sections, briefs (first sentence as fallback), compact dials, shared dials said once.
-            assert " [Water]" in orient and "kaleido (effect): no." in orient, orient
-            assert "speed 0–3 =0.346, map_mode 0 Mask|1 Warp =0, tint #ffb060" in orient, orient
-            assert "0 edges_canny|" in orient and "map 0–31" not in orient
+            # The library is never listed by a scene read: one line with its size and how to search it.
+            assert "effect library: 2 shaders (1 effect, 1 generator) in sections Water (1), unfiled (1)" in orient, orient
+            assert "kaleido" not in orient and orient.count("0 edges_canny|") == 1, orient
+            # find=: the matches, best first, as catalog entries (the operator's name counts; briefs with the
+            # first sentence as fallback, compact dials, shared dials said once). Library only: bare ids.
+            found = await et.get_scene_context(find="sea mirrored")
+            assert found.index('caustics "Sea light" (generator, Water): Underwater caustics') < found.index(
+                "kaleido (effect, unfiled): no."), found
+            assert "speed 0–3 =0.346, map_mode 0 Mask|1 Warp =0, tint #ffb060" in found, found
+            assert "0 edges_canny|" in found and "map 0–31" not in found and "used by" not in found, found
+            assert "nothing matches 'lava'" in await et.get_scene_context(find="lava")
+            index = await et.get_scene_context(scope=["effects"])
+            assert ' [Water] caustics "Sea light" (g)' in index and "kaleido" in index and "speed" not in index, index
             # Drill by the operator's name; WGSL only at depth=full with ids, which full needs.
             spec = await et.get_scene_context(scope=["effects"], ids=["Sea light"])
             assert "about: Long prose." in spec and "fn effect" not in spec and "[Water]" not in spec, spec
@@ -1487,7 +1497,7 @@ def test_mcp():
     import tempfile
     from pathlib import Path
     from wzrd_mcp import hub, library, skill_catalog
-    from wzrd_mcp.server import APP_ONLY, mcp
+    from wzrd_mcp.server import APP_ONLY, INSTRUCTIONS_LIMIT, mcp
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_mcp_"))
     env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
@@ -1499,6 +1509,8 @@ def test_mcp():
             assert all(t.output_schema is None for t in tools.values()), "a tool advertises an output schema"
             missing = [n for n in tools if n not in mcp.instructions]
             assert not missing, f"tools missing from server._JOB_MAP: {missing}"
+            assert len(mcp.instructions) <= INSTRUCTIONS_LIMIT, (
+                f"server instructions are {len(mcp.instructions)} chars: Claude Code cuts them at {INSTRUCTIONS_LIMIT}")
             for name in skill_catalog.catalog():
                 assert name in mcp.instructions, f"skill {name} missing from server._JOB_MAP"
                 r = await c.call_tool("load_skill", {"name": name})
@@ -1576,6 +1588,7 @@ def test_mcp():
     _app_scene_commit()
     _memory_film()
     _view_media()
+    _engine_restart()
 
 
 def _memory_film():
@@ -1682,6 +1695,44 @@ samples = [{{"t": t / 2, "mean": [0.1 * t, 0.0, 0.0, 1.0], "max": [1.0, 0.0, 0.0
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _engine_restart():
+    """An engine call that lands while the app restarts waits for the engine to come back
+    (before: "engine unreachable", every agent's call in the ~35 s gap failed). A real
+    client against a real WebSocket server that goes away and returns 1.5 s later."""
+    import asyncio
+    import json
+    import socket
+    import websockets
+    from wzrd_mcp.engine_tools import EngineClient
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    async def engine(ws):
+        async for raw in ws:
+            await ws.send(json.dumps({"jsonrpc": "2.0", "id": json.loads(raw)["id"], "result": {"rev": 1}}))
+
+    async def run():
+        client = EngineClient(f"ws://127.0.0.1:{port}")
+        server = await websockets.serve(engine, "127.0.0.1", port)
+        assert (await client.request("scene.getState")) == {"rev": 1}
+        server.close()
+        await server.wait_closed()
+
+        async def restart():
+            await asyncio.sleep(1.5)
+            return await websockets.serve(engine, "127.0.0.1", port)
+
+        back = asyncio.create_task(restart())
+        try:
+            assert (await client.request("scene.getState")) == {"rev": 1}
+        finally:
+            (await back).close()
+
+    asyncio.run(run())
+
+
 def _view_media():
     """view_media is the one way to look: a video at the moments asked for (uneven, sorted, one sheet),
     a still as itself, and a shader ref rendered by `render-core --still` (a fake binary here) as the
@@ -1781,7 +1832,16 @@ for i, t in enumerate(arg("--at").split(",")):
 
             r = (await c.call_tool("view_media", {"paths": ["effect:aurora"], "at": [1]})).content
             (one,) = json.loads(log.read_text())["scene"]["layers"]
-            assert one["select"] == {"all": True} and one["effect"] == "aurora", one
+            assert one["select"] == {"all": True} and one["effect"] == "aurora" and one["params"] == {}, one
+            # params= shows an effect at other dial settings without rewriting its defaults.
+            await c.call_tool("view_media", {"paths": ["effect:aurora"], "at": [1], "params": {"speed": 2}})
+            seen = json.loads(log.read_text())
+            (one,) = seen["scene"]["layers"]
+            assert one["params"] == {"speed": 2} and "--audio" not in seen["argv"], seen
+            # audio= sets what the shader hears (a missing band is 0); without it, the engine's peak.
+            r = (await c.call_tool("view_media", {"paths": ["effect:aurora"], "at": [1], "audio": {"mid": 0.5}})).content
+            argv = json.loads(log.read_text())["argv"]
+            assert argv[argv.index("--audio") + 1] == "0,0.5,0" and "mid 0.5" in r[0].text, (argv, r[0].text)
 
             # A clip effect alone runs over clip= (show-room decision 14: shaders checked off the draft).
             await c.call_tool("view_media", {"paths": ["effect:grade"], "clip": str(still), "at": [1]})
@@ -1791,6 +1851,8 @@ for i, t in enumerate(arg("--at").split(",")):
             for ref, args, why in (("effect:grade", {}, "Pass clip="), ("layer:nope", {}, "no design layer"),
                                    ("effect:grade", {"clip": str(clip)}, "make_playable"),
                                    ("layer:fx", {"clip": str(still)}, "none in paths"),
+                                   ("layer:fx", {"params": {"speed": 2}}, "none in paths"),
+                                   ("layer:fx", {"audio": {"bass": 1}}, "low, mid and high"),
                                    (str(still.parent), {}, "is a folder")):
                 r = await c.call_tool("view_media", {"paths": [ref], **args}, raise_on_error=False)
                 assert r.is_error and why in r.content[0].text, r.content[0].text

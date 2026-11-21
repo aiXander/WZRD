@@ -128,11 +128,24 @@ bakes; contracts in [render-engine.md](../reference/render-engine.md) §2.4) lef
   `inkBleed`'s grain-following (subtle on photos); `reactionDiffusion`, `orbiters`,
   `stoneCells`.
 
+## Engine: blurred reads and shared modules
+
+What `sample_image_blur` / `sample_feedback_blur` / `#import` left open (contracts in
+[render-engine.md](../reference/render-engine.md) §2.4 "Blurred reads", "Shared modules").
+
+- **The probe doesn't price a soft image or memory mips** (it binds the dummy at 14 and
+  builds memories without mips), so a blurred effect's verdict reads ≈ 0.4 ms low.
+- **Region softs overlap.** On a layer whose regions each place the image in their own
+  box, overlapping boxes share one soft image and the later region wins there. A soft
+  image per pass would fix it at 0.42 ms each; nobody has hit it.
+- **Not yet seen on a wall or in the app:** a blurred effect on a real show (bench and
+  tests only).
+
 ## Engine: stages
 
 - **Not yet seen in the app:** a generator feeding a memory effect, and a memory effect
   mid-chain, with the clip-fade master above 0 (the UI guards are gone; the engine side is
-  pinned by `compositor/tests.rs::a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart`
+  pinned by `compositor/tests.rs::a_memory_stage_upstream_of_a_leaving_stage_keeps_both_memories_apart`
   and a clean `--still`). AFK block B41.
 
 ## Effects: the surface-map trio (2026-11-04 sweep)

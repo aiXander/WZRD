@@ -33,7 +33,7 @@ a model `summary` and a semver `version`; the deployed `textureflow` serves it f
 - **At import** `tools.py` builds `texture_flow` from `tf_spec.current()`: one `Optional[T] = None`
   param per spec arg (array → `list[str]`, media → `str`), WZRD's own hand-written args (`region`,
   `allow_over_cap`, `playable`, `recipe`, `backend`, `ctx`; `project`/`dest`/`wait` injected by `tool()`)
-  merged in; docstring = spec `summary` + WZRD's `_TF_INTRO` (media library, recipes, backends) +
+  merged in; docstring = spec `summary` + WZRD's `_TF_INTRO` (the skill pointer, defaults, the scratch previews; kept short because every arg doc follows it) +
   `Args:` rendered by `tf_spec.describe` — description, then `One of: "a" (note), …`, `Range lo-hi, step
   s.`, `Default d.` from the structured fields. `_TF_NOTES` adds WZRD meaning (`images`: required unless
   a recipe supplies them). Seeded 2026-10-21; schema diffed against the old hand-written tool: same 27

@@ -61,7 +61,7 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (95 on disk)
+## Catalog (96 on disk)
 
 Not every effect has a row: a few are described in prose, and the descriptor's `brief` and
 `description` are the source. Every effect has a `gain` dial (0–2) and carries the surface-map trio (`map`, `map_mode`,
@@ -79,7 +79,7 @@ right with no audio (`--no-osc`).
 | `pixelate` | big pixels anchored on the clip box; `dot` makes LED dots with dark gaps | `size` |
 | `posterize` | a few flat colour bands, perceptually even | `levels` |
 | `edgeGlow` | Sobel outlines lit in the clip's colour (or `tint`), flat areas dark | `boost` |
-| `canny` (shown as **Edge**) | the clip's edges as fine light: added on top of the clip up to 50 % strength, alone on black at 100 %; `method` Fine (default: thinned lines lit in proportion to contrast) / Soft (Sobel bands) / Contour (Laplacian zero crossings) / Ink (DoG line art) / Bold (fat outlines) / Canny (hard lines, hysteresis); Luma / Colour edges, colour by Clip / Tint / Direction / Strength / White (memory) | `threshold` |
+| `canny` (shown as **Edge**) | the clip's edges as light: added on top of the clip up to 50 % strength, edges alone on black at 100 % (`clip` > 0 keeps some picture under them); `method` Fine (thinned lines lit in proportion to contrast) / Soft (default: Sobel bands) / Contour (Laplacian zero crossings) / Ink (DoG line art) / Bold (fat outlines) / Canny (hard lines, hysteresis); Luma / Colour edges, colour by Clip / Tint / Direction / Strength / White (memory) | `threshold` |
 | `noiseDisplace` | displacement, `source` Noise (two drifting value-noise fields) Clip (the clip's own brightness pushes it along `angle`: Resolume's Displace) or Wall (the trio's picked `map` pushes it, at any `map_amount`: the clip bends over the building) | `amount` |
 | `blur` | blur by a `radius` up to 4 % of the height (Pixel Blur); `decay` smears it in time (memory) | `radius` |
 | `noisy` | static mixed in where the clip is lit, re-rolled `rate` times a second; `tint` Clip / White / RGB (Noisy) | `amount` |
@@ -105,22 +105,32 @@ neighbours cost one tap each. GPU for 1080p clips on all regions was ≈ 1.35 ms
   the threshold and dimmed the picture to ~40 %. Pro tools (TouchDesigner's Edge TOP,
   Notch's Edge Detect) do none of that: a small full-resolution gradient kernel, a
   continuous level, composited over the input.
-- **Fine (method 0, so saved layers moved to it)** keeps the sub-pixel ridge (`ridge`) but
+- **Fine (method 0, the rework's default)** keeps the sub-pixel ridge (`ridge`) but
   lights it by `soft_level`, 1 − exp(−(e − lo)/hi): no threshold pop, texture faint, outlines
-  bright. Defaults: `blur` 0.8, `width` 1, `thin` 0.7, `decay` 0. The old look is
+  bright; it wants a low `threshold` (~0.05). `blur` 0.8, `width` 1, `thin` 0.7, `decay` 0. The old look is
   method 5, Canny (hysteresis is local: a weak pixel walks the edge up to `link` px each way;
   true Canny floods connected components, which a per-pixel pass can't).
+- **The default is the operator's Resolume Edge Detection** (Sobel, multiplier 0.2, white,
+  67 % Alpha, which he likes): Soft, `threshold` 0.4, `low` 0.05, White, `glow` 0, `gain` 0.45,
+  `clip` 0. Resolume mixes in gamma, the engine in linear light, so its 67 % edge is
+  0.67^2.2 ≈ 0.45 here. Its 33 % picture (`clip` 0.09) was tried and dropped: at 100 % the
+  operator wants pure black-and-white edges; `threshold` 0.4 was matched by eye
+  against a numpy 3×3 Sobel × 0.2 reference on the fey and kasbah frames. Defaults are
+  shared across methods, so switching to Fine keeps Soft's 0.4 threshold (sparse).
 - **The strength slider runs picture → pure edges, in two halves** (`strength_ramp`, on
   `layer.bypass`; 2026-11-20, the operator: at 100 % "the image still looks way too normal",
   he wants edges alone at full with every method). At strength s the wall shows
-  picture·P + edges·L: L = min(2s, 1), P = 1 up to 50 % then a smoothstep down to 0 at
+  picture·P + edges·L: L = min(2s, 1), P = 1 up to 50 % then a smoothstep down to `clip` at
   100 %. So 0–50 % is the rework's "clip + edges" (the picture never dims there, which is
   what the old (1 − s)² ramp got wrong at his usual 30–40 %), 50 % is clip + full edges, and
-  100 % is edges on black. The engine mixes the input back in linearly, so `effect` returns
-  (want − picture·dry) / (1 − dry); at full strength it never reads the clip.
+  100 % is edges over `clip` of the picture. The engine mixes the input back in linearly, so
+  `effect` returns (want − picture·dry) / (1 − dry); at full strength with `clip` 0 it never
+  reads the clip.
 - **`fill` is retired** (hidden, f_param 15 kept so indices and saved layers hold; nothing
   reads it). It was the picture's level under the edges, and every saved layer stores it
-  (as 1 since the rework), so a dial could not be what takes the picture away. Clip + edges
+  (as 1 since the rework), so the picture's level at full strength is a new dial, `clip`
+  (f_param 17, after `gain`; the map trio moved to 18–20). Saved layers lack `clip`, so
+  they take its default 0 (unchanged). Clip + edges
   at full is strength 50 %. `gain` scales the edge light only; the surface map shapes the
   edges only. Colour **White** (4) gives black-and-white line art at full strength.
 - **A layer saved before the rework keeps its old dial values** (`decay` 0.1, `blur` 1.5…):
@@ -397,6 +407,125 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 - Flash rate (`check_flash`, offscreen, 30 fps): 0.5/s at the defaults and at Beat 8/bar,
   dark at rest, big amount, 120 and 140 BPM. The warp moves detail, not large areas of light.
 
+**Style worlds** (7 clip effects, agent picker group "Style worlds") redraw the clip in a
+medium: `rotoCel` (cel animation), `linocut` (relief print), `comic` (four-colour dot print),
+`embroider` (silk needle-painting) and three forks of `embroider`: `impastoDabs` (thick paint
+dabs), `sequinCloth` (sequins), `looseThreads` (glowing snips of thread). The operator's brief: turn AI video into specific,
+opinionated, textured looks, the way Waking Life rotoscopes footage, which needs "larger
+spatial regions that compute" rather than a per-pixel lens.
+
+| Effect | What it draws | Memory holds | Audio dial |
+|---|---|---|---|
+| `rotoCel` | flat inks (tone bands × a coarse Oklab colour lattice, lowest band black) + coherent ink line on its own small warp; `mood` pushes shadows cool and lights warm | rgb flattened picture, a = line signal | `wobble` |
+| `linocut` | a cut level (`cut`): paper above it, ink below, and only a band around it (`hatch` wide) carved in rows of pointed gouges along the form; key line always ink, the light side of an edge in the dark cut as a fine white line; optional flat second block | r tone, g line signal, b gouge direction (1 of 6), a anisotropy | `cut` |
+| `comic` | the picture separated into cyan, magenta and yellow, each printed as its own dot screen (15°, 75°, 0°) in `tints` flat steps, `misprint` px off register, under a black key plate (deepest dark + key line). No flat colour fills: every colour is dots of three inks on paper | as `rotoCel` | `shade` |
+| `embroider` | rows of satin stitches, one floss colour per stitch (read at its middle), round strand shading (`relief`), sheen by thread direction against a turning light, a back-stitched outline in its own thread, bare cloth in the dark. Steering: `follow` / `angle` / `patches` (direction), `vary`, `floss`, `variegate`, `detail` | rgb flattened picture, a stitch direction (1 of 8 steps from `angle`) | `sheen` |
+| `impastoDabs` | separate dabs of paint, one per grid cell, each with its own angle (the form's + `scatter`), one colour, torn bristle ends, a lit and a shadowed rim; every pixel takes the topmost dab covering it. `keep` rejects a dab where the picture under the pixel is another colour, `cover` thins them out, `ground` shows the flat picture between, `boil` re-lays a share at every drawing | as `embroider`, 16 directions | `sheen` |
+| `sequinCloth` | rows of discs along the form, each lying over the one before (`overlap`), one colour per disc; each is a tilted mirror that flashes when a circling light meets its tilt (`scatter` 0 = a patch flashes at once, 1 = glitter). `body` 0 leaves only the glints | as `embroider` | `sparkle` |
+| `looseThreads` | one snip of thread per grid cell that fades in, slides along its direction (`drift` lives a second, `travel`) and fades out; snips add up as light with a halo (`glow`) and roll off toward white; `ground` shows the flat picture under them | as `embroider`, 16 directions | `glow` |
+
+Cost, one layer over the whole 1376×768 canvas, `render-core --still` `gpu_ms` with the
+drawing redone on every frame and other agents rendering: `embroider` 3.6 ms, `comic` 5.4,
+`rotoCel` 5.6, `linocut` 4.9 (of which memory 1.4–2.7, the tensor's soft image 0.75). At the
+default `fps` most frames are held and cost a third less. `detail` at 0 skips its two blurred
+reads (about 1 ms). The forks, best of four on a quiet machine where `embroider` reads 2.4:
+`sequinCloth` 2.9, `looseThreads` 5.3, `impastoDabs` 6.5 (yellow band).
+
+**The two dials every one has:**
+
+- **`simplify` is the filter's reach in space and in colour.** 0 = one texel (the source at
+  half resolution), 1 = a few big shapes. It scales the spatial sigma of every pass (0.9→5 px
+  across in pass 0, 0.45→3.4 texels after) and the range sigma (0.04→0.3). A first version
+  scaled only the range sigma over fixed 6–8 px kernels, and the dial did almost nothing.
+- **`detail` reads the tone against its surroundings**: the difference from a wide blur of
+  the memory (`sample_feedback_blur`, 0.02) is amplified before banding / carving / ink
+  separation, so a pale facade or a dark doorway still breaks into shapes instead of
+  falling into one band. Two guards keep it from drawing halos: the gain falls with the
+  blurred tensor's energy (less beside a strong edge) and the lift is `tanh`-limited to about
+  one band. `embroider`'s `detail` is a different thing (colour may change along a stitch).
+  `linocut`'s goes further: it moves the cut level from one value for the whole picture
+  toward the tone of the surroundings (`mix(level, wide, 0.85·detail)`) and steepens the
+  cut, a local threshold. There the halo is wanted (it reads as the carver's edge), so it
+  has no tensor guard.
+- **A dial only shows if the marks let it.** `linocut` first drew gouges everywhere, their
+  width following the tone. Both dials changed the tone underneath and nothing visible:
+  a 7 px gouge pattern is its own low-pass filter. The shapes have to be the picture (a
+  crisp cut, gouges only in the band around it) before filtering them can show.
+
+**The shared pipeline** (copied into each shader; there is no `#import` for it):
+
+- **`blur_source` returns the clip's structure tensor** (central differences on the square-root
+  colour: `E, G, F`), so one `sample_image_blur` read is the *smoothed* tensor. Its eigenvector
+  is the direction the form runs at that spot, its eigenvalue ratio how directional the spot is.
+  The price: the effect has no blurred clip any more; `sample_image_blur` is the tensor.
+- **The memory is a four-pass filter, not a history.** Half resolution, `"steps": 4`;
+  `feedback_age() % 4` is the pass. Pass 0 reads the clip across the form, pass 1 the memory
+  along it, 2 across, 3 along: a flow-aligned bilateral filter (Kyprianidis & Döllner). Alike
+  colours merge into flat shapes and edges stay cut. The same taps of pass 0 give a difference
+  of Gaussians across the form, and the passes along the form smooth it along the line
+  (flow-based DoG): lines that run unbroken instead of the speckle a plain edge detector gives.
+- **Drawn on twos.** The drawing is redone `fps` times a second; on the frames between, every
+  pass returns its own texel. That stepped time is half of why footage reads as drawn.
+- **Flat steps are cut with explicit neighbour reads** (`lab_step`), never `fwidth` / `dpdx`:
+  the shaders return early outside the mask, a derivative after that is undefined at a region's
+  edge, and `region_scissor_is_bit_identical_for_every_shipped_effect` fails on it.
+- **Directions are quantised and sticky.** `linocut` and `embroider` read a wide tensor (22–26 px)
+  and store one of 6 / 8 directions per texel, changing it only when the form has turned by
+  most of a step. One direction per patch is what lets rows of marks keep a global phase (a
+  per-pixel direction shears any stripe pattern), and it reads as a hand holding its angle.
+- **`decay`** blends the drawing before into the new one in all four (default 0).
+- **Black stays no light**: the lowest ink band, the ink of `linocut` and `comic`, bare cloth
+  in `embroider` (unless `cloth` is given a colour).
+
+**Separately placed marks** (`impastoDabs`, `looseThreads`; the operator's reference was a
+film painted in overlapping dabs):
+
+- **One mark per grid cell, a 5 × 5 search per pixel.** A mark's middle is anywhere in its
+  cell, so the search is sure of every mark whose middle is within 2 cells: the cell is half
+  the longest reach (half length, plus half the travel and the halo in `looseThreads`). Size
+  dials therefore trade against density: coverage is about 16 / `aspect` layers, and a longer
+  `travel` means fewer snips. A mark that reaches past 2 cells is cut along cell borders.
+- **One `load_feedback` at the mark's middle gives its colour and its direction** (nearest
+  texel: the alpha is a direction index, which must not be interpolated).
+- **The search is the cost, about 0.15 ms per cell**, whatever is inside the loop: an integer
+  hash per cell (5 ms), `blue_noise` (same result, cheaper), a float hash, no memory read and
+  no colour maths all measured within noise of each other once the hashes were gone. Fewer
+  cells is the only lever, and it costs density.
+- **`keep` is what lets big dabs hold the picture**: tolerance `0.045 / keep²` on the
+  square-root colour, so the dial's whole travel is used (a `mix` to a small tolerance only
+  bit in its last tenth). Rejected pixels fall to the next dab or to `ground`.
+- **Seeds that grow with time are wrapped** (`ep` mod 4096) before they offset the cell, or
+  hours into a set the float loses whole numbers and neighbouring cells share a mark.
+
+**Rejected, with the reason** (a first round of five was deleted by the operator: "these just
+don't look good"):
+
+- *The picture carried by sheen alone* (two forks of `embroider`, never installed). Tone as
+  thread direction, in bands (`damaskSilk`): the bands are the only shapes left, three or
+  four blobs. Tone as each stitch's answer to a sweeping light (`goldwork`): a sepia
+  `embroider` with less detail, and shifting the answer by patch direction paints blobs that
+  are not in the picture. One thread colour throws away what the family is judged on.
+
+- *Region analysis faked from blurred mips* (a Kuwahara filter off `sample_image_blur`, tone
+  bands, a Sobel outline: the first `rotoscope`). Mips blur across edges, so shapes came out as
+  lumps and the outline only followed band borders. It is the look of `toonCel`, which the
+  operator had already deleted. The first `rotoscope` is still on disk only because a stage in
+  the `stadsmakers` show uses it; it is in no picker group.
+- *Clip colours in flat cells* (a quadtree of discs and arcs, a field of extruded blocks):
+  relatives of the deleted `pixelate`. *Rows of lines lifted by brightness*: relative of the
+  deleted `isoLines`. *A Turing pattern masked by the clip*: the pattern hid the picture.
+- *Relief and layered-paper looks* (terraced relief, backlit paper-cut, tried three ways): a
+  smooth height or glow gradient inside each layer reads as molten plastic, not as paper.
+- *Flat inks plus dots and hatching* (the first `comic`): next to `rotoCel` it read as the
+  same effect. A print look has to carry the colour in the screen itself.
+- *Spray stencil* (`stencil`: one hard cut, overspray mist, drips, ghosts): deleted by the
+  operator, "don't like this look".
+- *A reach that only merges colours* loses the source: with fixed 6–8 px kernels fine
+  detail was gone at every `simplify` value (see the two dials above).
+- A renamed dial breaks open shows: `effect.upsert` refuses a new descriptor while a layer
+  still passes the old dial name, and every other upsert fails with it until that is undone.
+  A changed look gets a new id (`rotoCel`), never a new dial set under an old one.
+
 **Generators** (own picker group, 8 in `library.json`; this table also lists generators filed elsewhere) make their own picture: no clip input, played from a
 deck slot (skill `live-engine`, "Generators"). ms: composite GPU of one layer over all four
 kasbah regions (≈ the whole 1376×768 canvas) via `render-core --still`, audio pinned at
@@ -534,6 +663,85 @@ same memory.
 | `regionStutter` (clip, memory) | per region (regions_color) freeze-frames on steps, offset + RGB split + rim | regions_color | 0.28 + 0.13 memory |
 | `clipShatter` (clip) | the clip shatters into Voronoi shards near the outlines, per-channel offsets, cracks | regions_outline | 0.93 |
 
+**Stadsmakers** (agent picker group "Stadsmakers"): generators made from the operator's
+reference images (ambient, beings, misc folders). Each has an integrated rate dial and takes
+audio through one amount dial (`react` or `kick`), built in.
+
+| Effect | What it does | Audio dial | GPU ms |
+|---|---|---|---|
+| `emberFlutes` | three ember hourglasses (saddle fields `x² − y² + c`, each breathing on its own clock) behind vertical columns; `refract` goes from flat quantized bars to ribbed glass | `react` | 1.8 |
+| `eclipseBowls` | two shallow bowls of soft light meeting at a dark horizon: only the lower arc is crisp, hot crescents at the rim tips; `pillars` adds thin lines with halos (stepped arc lips above 0.75), `iris` runs hue with brightness; `frame` Region / Canvas | `react` | 2.0 |
+| `ferroPrism` | glassy liquid drops marching out along mirrored spokes from a dark presence, each rim a seven-wavelength spectrum; `melt` fuses spokes into tendrils; `frame` Region / Canvas | `kick` | 4.9 |
+| `thermalHalo` | a grainy halo round a black core, ember red inside through pink and lilac to a blue rim; the core is the hottest part of a wandering heat field (four sources through a sine warp), so it stretches, pinches in two and merges; each kick launches a ridge from the core's edge whose position rides `1 - onset_low` (no state, no `beat_phase`); `frame` Region / Canvas | `react` | 2.4 |
+| `glassLobes` | a form of two fused ovals seen through a sheet of travelling glass ribs (upright reeds over the top, flat ripples below, `reed` moves the line between them); each rib is a lens, so the form breaks into lobes with a thin hot rim, a dark body and sliding glints; `bend` intact → sliced → shattered; `frame` Canvas / Region | `kick` | 3.1 |
+| `thinFilmPools` | an oil film across the whole wall: ember, pink and lilac bands follow the contours of a flowing thickness field round black pools that drift, join and split, deep blue on the thick ground; `drain` 1 = a standing soap film, black at the top; a kick sends a ring of thinning through the film; `frame` Canvas / Region | `react` | 3.8 |
+| `colourShadows` | three lamps of deep colour (ember, magenta, a dimmer royal blue) throw grainy pools; two large dark bodies wander in front and each throws one shadow per lamp, so the wall shows two-lamp mixes, single hues and a black heart with an ember limb; a kick throws the shadows outward, the hearts stay black; `frame` Region / Canvas | `react` | 3.3 |
+| `emberDrapes` | a few tall leaning pleats of one folded sheet on black, each carrying the ember → pink → lilac → blue run across its own width, one side a crisp fold edge, the other dissolving; a kick is a kink climbing the pleats; `frame` Region / Canvas | `react` | 4.0 |
+
+GPU: `render-core --still` `gpu_ms` on the `stadsmakers` show, one layer on all four
+overlapping regions, default dials, loudest audio; `caustics` reads 5.1–5.5 on the same measure.
+
+**Room pieces** (same picker group): a light source plus the room's depth map, so things that
+stand off the wall cast shadows. None is tested on a real wall.
+
+| Effect | What it does | Audio dial | GPU ms |
+|---|---|---|---|
+| `shadowLamp` (generator) | a point lamp (plus a `twin` opposite in a second colour) travels a path in front of the wall (`path` Orbit / Sweep / Sun, `speed` in orbits/min, integrated); Lambert from the normals, cast shadows from a 14-step march through the depth map toward the lamp; `height` low = raking light; `bulb` shows the lamp as a hot point that hides behind nearer things | `react` | 4.0 (1.8 with `twin` 0) |
+| `lampReveal` (clip) | the same lamps lighting the picture: it shows in the lamps' pools, cut by hard shadows; `ambient` = how much of the picture stays outside the light | `react` | 3.1 (two lamps) |
+| `roomLight` (clip) | the picture is the light source: its light spreads over the room as a `glow`, shaded by cast shadows that lean away from its bright parts; `cut` lets the same shading cut the picture, `throw` stretches the shadows, `focus` makes only the brighter parts give light | none | 4.0 |
+
+GPU: one canvas layer on the `stadsmakers` show, silent, without the generator feeding the two clip effects.
+
+- **`lampReveal` holds a copy of `shadowLamp`'s lamp code** (`lamp_at`, `lamp_light`, `bulb_glow`): change both
+  together. One effect can't be both, because an `image` input is what makes an effect a clip effect.
+- **A picture as light gives soft shadows.** A picture covering much of the wall is a large soft box:
+  gathering it truthfully (many directions, each with its own march) gave a haze with no visible
+  shadows. `roomLight` keeps, per spot, one mean offset to the light and how one-sided it is
+  (`fn update`, a quarter-resolution memory, twelve blurred reads on two rings), casts one ray
+  toward it, and fades the shadow where the light sits all around. The offset is stretched by
+  `throw` on purpose; at 1 the shadows are true to the room and short.
+- **The blurred reads belong in the quarter-resolution `update`**: per pixel at canvas size the same
+  twelve reads cost 5.8 ms, in `update` 0.5 ms.
+
+- **What the operator kept and dropped.** Kept from the first six: `emberFlutes`, `eclipseBowls`, `ferroPrism`, all broad soft luminous forms with
+  smooth gradients, grain and rich colour, close to the finish of their reference image.
+  Dropped the same day: a figure in iron filings, a black hole in fine prismatic streaks, a
+  corridor of small hard squares (a literal subject, or fine busy detail). In his deck he then
+  ran the kept ones faster and louder than their defaults (`speed` 2.5–4, `react` 2, `prism` 1):
+  default calm reads as too slow.
+  Second round: `thermalHalo` he likes most of all, `glassLobes` is "ok but not amazing", and
+  he deleted `prismDoors` (a hall of rectangular glass door frames with hot edge lines). So the
+  direction is `thermalHalo`'s: an organic wandering field, wide grainy colour bands, no drawn
+  outlines or geometric frames.
+  `thinFilmPools`, `colourShadows` and `emberDrapes` were written to that direction (they reuse
+  `thermalHalo`'s colour schedule, grain and compressed audio response) and are not yet rated.
+- **Additive colour bodies wash out; black has to be built in.** Plain overlapping colour
+  fields came out pale and 95 % lit, and a sheet coloured along its length came out as a violet
+  veil. What worked: give the dark its own cause (bodies that occlude lamps, a film thin enough
+  to go black, a sheet cut to 0 between its pleats) and measure the share of the frame that
+  reads exactly 0 against `thermalHalo`'s (about half).
+- **Function-scope arrays are expensive here**: replacing them with plain `let`s took
+  `colourShadows` from 5.9 to 3.9 ms.
+- **"Soft" is not "blurred".** A brief that forbade anything thin produced a defocused picture
+  (`glassLobes` round 1). What reads as finish is tonal range: few large forms, edges as crisp
+  as `d / fwidth` gives, a narrow rim rolling to white, a body that falls to near black, bloom
+  behind. Fine busy texture is what he drops, not sharpness.
+- **A kick that lights a whole large shape trips `check_flash`; one that travels does not.**
+  A deleted piece (`prismDoors`) lighting a whole outer frame read 4.5–5.5 flashes/s, so its
+  pulse had to lose 90 % of its strength on the way out. A `beat_phase × onset` front is invisible in practice (the
+  onset has decayed before the front reaches anything), hence the slot launcher.
+- **The shader tools need the app; a still does not.** `upsert_effect` and `view_media` talk to
+  the app's engine and fail while it is closed. A `wzrd_mcp.stills.piece` scene run through
+  `render-core --still --effects library/effects` compiles a library shader with the engine's
+  own compiler (line-mapped errors in `still.json`), renders it at any moment, dial setting and
+  fake audio, and prices it (`gpu_ms`, without `--no-cost`).
+- **A kick that pushes moving marks trips `check_flash` without any visible flash.** Its fake
+  audio hits 8 times a second; `ferroPrism`'s ring both displaced its travelling drops and
+  brightened a wide annulus, which read 4 flashes/s. A narrow ring and a small push read 2.0
+  at defaults (4.5 at `kick` 2 with `flow` 2).
+- None of these has been through `fx_gate` (its bench plays clips; a generator bench doesn't
+  exist yet).
+
 **Forest glitch** (3 generators, in no picker group, so they sit in the picker's New section): neon green + hot pink (two colour dials),
 each with its own copy of `glitch_uv` (the 6 copies across this set and the next have 4 different bodies; row tears + jumped macroblocks re-chopped `rate` times per beat; torn
 pieces swap the two colours) and a built-in `kick`. Mask / Reveal trio only. Not probed (no
@@ -611,7 +819,7 @@ denoising (the first three need a ring of past frames). Any library filter also 
 
 ## Authoring conventions (follow them for new effects)
 
-Light model, cost table and tested code: skill `shader-craft`
+Light model, cost table, compile traps and how to design one: skill `shader-craft`
 (`wzrd_mcp/skills/shader-craft/`). These are the library's own rules on top.
 
 - **A `brief` in every descriptor**: one line, under ~70 characters, saying what it looks like on the
@@ -619,12 +827,27 @@ Light model, cost table and tested code: skill `shader-craft`
   the picker's hover, so write what someone choosing an effect needs. Without one, both fall back to the
   description's first sentence. `upsert_effect` keeps the old `brief`/`description`/`audio` when an update's
   descriptor leaves them out.
-- **One `image` input, one sampling site.** Every shader defines
-  `fn fx_in(uv) -> vec4<f32> { return sample_image(uv); }` and reads the
-  clip only through it. A layer's `stages` feed the same call, so every clip
+- **One `image` input, one sampling site.** Every shader reads the clip only
+  through `fx_in(uv)` (`#import clip`, which also gives `in_box`, `clamp_box`,
+  `tap`). A layer's `stages` feed the same call, so every clip
   effect already reads a generator unchanged (`render-engine.md` §2.1).
-- **Self-contained WGSL.** Helpers (`tri`, `in_box`, `clamp_box`, `hash3`,
-  noise) are duplicated per file until `#import` lands (roadmap §5.5).
+- **Shared helpers come from modules** (`#import hash | noise | color | light |
+  clip | space | sdf | time | maps | glyphs`, `render-engine.md` §2.4 "Shared
+  modules"). An effect imports a module only when every name it defines that the
+  module also defines is the same function; a variant of its own (`chalk`'s
+  `hash22`, `rays`' `vnoise`, the `dither` effect's `bayer8`) stays local and that
+  module stays out, because a module takes every name it defines. To change a
+  helper for one effect, give the local copy another name.
+- **A blur is a blurred read only when it replaces about eight wide taps and the
+  look survives.** A soft image costs ≈ 0.42 ms a frame per layer whether the
+  branch runs or not (`render-engine.md` §2.4 "Blurred reads"). The library's tap
+  loops were measured against it and kept: `blur` (four half-scale memory passes,
+  0.45 ms against 0.66), the ring edge detectors (they need sharp taps), `fireflies`,
+  `rays` and `streak` (jittered or directional gathers whose grain is the look).
+  `filmGrade`'s halation is the one that converted (`blur_source` + one read, same
+  picture, −0.2 ms with halation on). A dial that turns such a blur off carries
+  `"gates_blur": true` in the descriptor, as `halation` does, so the effect costs
+  nothing extra while it rests at 0.
 - **Additive-safe output.** Return premultiplied colour × `mask` (sampled
   at the *output* uv, never the displaced one) × `gain`, the same as the
   built-in `videoClip`. This is also what lets the engine **clip each pass
@@ -797,8 +1020,8 @@ Light model, cost table and tested code: skill `shader-craft`
 **Two jobs, two tools.** *Looking* at an effect (does a mode read the wall, does it move
 right, what survives on this wall) is the hub's **`view_media`**: `layer:<id>` /
 `effect:<id>` render through the real engine on the open show's regions, at the moments you
-pick, as light and `on_wall` (skill `shader-craft`, "The loop" step 6). A dial setting is a
-design layer (`upsert_layer`), so one agent at a time per show. **Numbers** (bit-identity of a
+pick, as light and `on_wall` (skill `shader-craft`, "How shaders worth playing get made"). A dial setting off the
+draft is `view_media`'s `params=` on an `effect:<id>`; on a design layer it is `upsert_layer`, so one agent at a time per show. **Numbers** (bit-identity of a
 change, black floor, NaN, a sweep over dials or over the whole library) are `fx_still` /
 `fx_video` below: raw float arrays, no app, no show open, safe to run from parallel agents.
 They render one full-canvas region with a newer naga than the engine's, fake `region_sdf`

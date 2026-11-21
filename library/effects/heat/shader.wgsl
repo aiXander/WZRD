@@ -11,11 +11,8 @@
 // Wall swaps the clip's brightness for the map's, so the clip's light shows
 // a thermal image of the wall itself (on `surface_soft`).
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
+#import maps
 
 // One 6-stop ramp, always from black (stop 0), so dark stays dark.
 fn ramp(t: f32, k1: vec3<f32>, k2: vec3<f32>, k3: vec3<f32>, k4: vec3<f32>, k5: vec3<f32>) -> vec3<f32> {
@@ -56,13 +53,6 @@ fn palette(t: f32, sel: f32) -> vec3<f32> {
     let ca = ramp_n(a, t);
     if (f <= 0.0) { return ca; }
     return mix(ca, ramp_n((a + 1u) % PALETTES, t), f);
-}
-
-// Mask and Reveal, the shared map modes; 1 for this effect's own modes.
-fn map_gate(mode: u32, f: f32, amount: f32) -> f32 {
-    if (mode == 0u) { return mix(1.0, f, amount); }
-    if (mode == 1u) { return smoothstep(amount - 0.1, amount, f); }
-    return 1.0;
 }
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {

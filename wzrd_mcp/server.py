@@ -183,78 +183,72 @@ mcp.disable(tags={APP_ONLY})
 # NAMES until it loads one, so the job map below is how it knows which tool
 # (and which skill) a job needs. Disabled and app-only tools drop out; a tool or
 # skill the map doesn't name is a boot warning, an unknown skill a failure.
+# Rule 5 (CLAUDE.md): only physics, the call contract and the job map go here;
+# craft goes in a skill.
 # ---------------------------------------------------------------------------
 _PREAMBLE = """\
 WZRD turns physical surfaces (buildings, rocks, trees, stages) into animated light by additive \
-projection mapping. A projector only ADDS light: black = no light = the real surface shows, dark \
-subjects vanish, so content must be bright and luminous. The audience sees your light times the \
-material it lands on: pale stone returns most of it, dark materials (slate roofs, foliage) little, \
-and sky, glass and voids nothing, so anything that must read goes on the palest materials. The real \
-surface never moves: generated media keeps the background pixel-static (no camera motion, no global \
-flicker), and the one change it may show is light. A subject that gives off light (flame, torch, \
-glowing creature) usually should light the structure around it too: that sells it as really there, \
-and it is won in the keyframes (skill image-prompting, "Cast light").
+projection mapping. A projector only ADDS light: black = no light = the real surface shows, and dark \
+subjects vanish, so content is bright and luminous. The audience sees your light times the material \
+it lands on: pale stone returns most of it, dark materials (slate roofs, foliage) little, sky, glass \
+and voids nothing, so whatever must read goes on the palest material. The real surface never moves: \
+generated media keeps the background pixel-static (no camera motion, no global flicker), and the one \
+change it may show is light.
 
-How calls work: files are local and every tool returns absolute paths that chain into the next \
-call (inputs also take URLs). A show is a project folder. You work on the show open in the WZRD \
-app: only the operator switches it, and replies name it (show). If the show changes under you, stop \
-and tell the operator. Any media argument takes "asset:<name>" (the show's pinned files) or "map:<id>" (its conditioning \
-maps: edges, regions, depth… of the surface, white = the feature, for shape inputs, masks and \
-shaders); show_info lists both. \
-Generators write into the open show's generated/ folder (no show open: the media library ~/WZRD/media), unless \
-dest= says otherwise, and work with no show open unless they need a region. Look at what you made before presenting it and let the \
-user judge: view_media shows any image, video or shader (layer:<id>, effect:<id>, design) as a contact sheet \
-at the moments you pick (at=[…]), on the real wall with on_wall; at most 6 generations in parallel.
+How calls work: files are local, and every tool returns absolute paths that chain into the next call \
+(inputs also take URLs). You work on the show open in the WZRD app, a project folder: only the \
+operator switches it, and replies name it (show). If it changes under you, stop and tell the \
+operator. Any media argument also takes "asset:<name>" (the show's pinned files) or "map:<id>" (its \
+conditioning maps: edges, regions, depth… of the surface, white = the feature); show_info reads the \
+show (canvas, regions, decks) and lists both. \
+Generators write into the show's generated/ folder (no show open: the media library ~/WZRD/media) \
+unless dest= says otherwise. Look at what you made before presenting it and let the user judge: \
+view_media shows any image, video or shader as a contact sheet, and on the real wall with on_wall. \
+At most 6 generations in parallel.
 
-When something goes wrong or is unclear (an error, a retry, a doc or skill that misled you, code \
-you had to read to get unstuck, a missing tool), call report_feedback right then, one entry per \
-issue, then carry on: it is how the stack gets fixed. Learning these tools is never finished: \
-when a finished result you looked at taught you something (it came out differently than you \
-expected, or a choice clearly worked or failed), report_feedback(kind="learning") naming the skill, \
-with all the context you noticed (args, what you saw, what you'd change); it is consolidated into \
-the skills later, so detail helps.
+When something goes wrong or misleads you (an error, a retry, a wrong doc or skill, a missing tool), \
+call report_feedback right then, one entry per issue, then carry on. When a finished result taught \
+you something about the craft, send report_feedback(kind="learning"). Both are how the stack and its \
+skills get fixed.
 
 Jobs → tools. Before a job, load its skill with load_skill(name): the workflow, prompt formulas and \
 settings live there; tool docs hold only the contract."""
 
+# Claude Code shows the model only the first 4096 characters of a server's instructions and drops
+# the rest without a word, so the whole text has to fit (`test.py mcp` checks). Each tool is named
+# once, under its main job; a job's skill names the other tools it borrows.
+INSTRUCTIONS_LIMIT = 4096
+
 # (job, skills to load first, tools)
 _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
-    ("The show open in the app (canvas, regions, named assets) and a venue day's "
-     "clip library + pre-show checklist", ("run-sheet",), ("show_info", "save_surface_reading")),
-    ("Separate animation per region (windows, panels, trunk vs canopy)", ("region-animation",),
-     ("show_info", "texture_flow")),
-    ("Images: keyframes on the surface, masks", ("image-prompting",), ("nano_banana", "check_keyframes")),
-    ("A story or creature animated on the surface (keyframes → a video model; skill video-prompting "
-     "says which)", ("projection-story", "video-prompting"),
-     ("check_keyframes", "pika_h3_image_to_video", "kling_v25_image_to_video", "extract_frames", "concat_videos",
+    ("A venue day: a clip library per region and the pre-show checklist", ("run-sheet",), ()),
+    ("Images: keyframes on the surface (with the light a subject casts on the wall), masks",
+     ("image-prompting",), ("nano_banana", "check_keyframes", "save_surface_reading")),
+    ("A story or creature animated on the surface: keyframes → a video model",
+     ("projection-story", "video-prompting"),
+     ("pika_h3_image_to_video", "kling_v25_image_to_video", "extract_frames", "concat_videos",
       "check_frames", "subtract_background")),
-    ("See how light will really look on the wall (materials, colour shifts, what gets lost); "
-     "simulate_projection only to write the simulated file or try and save calibration dials", (),
-     ("view_media", "simulate_projection", "subtract_background")),
-    ("Abstract looping textures, VJ loops, region fills, style recipes, growth that blooms across the wall "
-     "(style images give colour and texture only: never for showing someone's picture or character)", ("textureflow",),
-     ("texture_flow", "growth_mask", "list_recipes", "save_recipe")),
-    ("A character (from a photo, a drawing someone sent, or a description) that walks the wall: hides behind "
-     "nearer parts, climbs edges and arches; the same figure all the way, free after one sprite sheet",
-     ("character-walk",), ("nano_banana", "walk_character", "view_media")),
-    ("Drawings people made on the show's printed sheets: a phone photo → the drawing squared onto the canvas, "
-     "as light", ("drawing-sheets",), ("rectify_drawing",)),
-    ("Check a clip and make it engine-playable", (), ("view_media", "check_frames", "make_playable")),
-    ("Videos people send in → DXV clips fitted to the show's canvas, in its custom-requests deck",
-     ("preprocess-custom-requests",), ("make_playable", "add_to_deck", "view_media")),
-    ("Hand the operator what you made, live while they play (mid-set: deliver to a deck, never a design "
-     "layer): clips, generators and still-running render jobs into a deck (the one they named, else your own "
-     "agent_<topic> deck; arrivals show NEW, nothing plays); new shaders into your own effect-picker groups", (),
-     ("add_to_deck", "file_effects")),
-    ("What the operator picked (\"these styles\", \"these clips\" in Studio; \"this one\" in a deck) and "
-     "render jobs", (), ("studio_selection", "jobs")),
-    ("Change what the engine renders now (the design leg; promoting to live is the operator's; "
-     "get_scene_context first)",
-     ("live-engine",),
-     ("get_scene_context", "upsert_layer", "set_params", "remove_layer", "upsert_effect", "set_groups",
-      "set_labels", "view_media")),
-    ("Write or rework a WGSL shader (an effect on a clip, or a generator that makes its own picture) that holds frame rate and looks rich", ("shader-craft", "live-engine"),
-     ("upsert_effect", "view_media")),
+    ("Abstract looping textures, VJ loops, region fills, style recipes, growth blooming across the "
+     "wall (style images give colour and texture only, never someone's picture)",
+     ("textureflow",), ("texture_flow", "growth_mask", "list_recipes", "save_recipe")),
+    ("Separate animation per region (windows, panels, trunk vs canopy)", ("region-animation",), ()),
+    ("A character (from a photo, drawing or description) that walks the wall, behind nearer parts and "
+     "up edges", ("character-walk",), ("walk_character",)),
+    ("Drawings made on the show's printed sheets: a phone photo → the drawing on the wall where it was "
+     "drawn", ("drawing-sheets",), ("rectify_drawing",)),
+    ("Videos people send in → clips fitted to the canvas, in the custom-requests deck",
+     ("preprocess-custom-requests",), ()),
+    ("How light really looks on the wall; any video made engine-playable", (),
+     ("view_media", "simulate_projection", "make_playable")),
+    ("Deliver clips, generators and running renders into a deck (NEW tiles), shaders into your "
+     "effect-picker groups; mid-set this is the only route (the design is the operator's cue space)",
+     (), ("add_to_deck", "file_effects")),
+    ("What the operator picked in the app (\"these styles\", \"this one\"), and render jobs", (),
+     ("studio_selection", "jobs")),
+    ("Change what the engine renders (the design leg; going live is the operator's)", ("live-engine",),
+     ("get_scene_context", "upsert_layer", "set_params", "remove_layer", "set_groups", "set_labels")),
+    ("Design, write or rework a WGSL shader (an effect on a clip, or a generator)",
+     ("shader-craft", "live-engine"), ("upsert_effect",)),
 ]
 
 
@@ -277,7 +271,11 @@ def _render_instructions() -> str:
     named = {s for _, job_skills, _ in _JOB_MAP for s in job_skills}
     if unnamed := sorted(set(skills) - named):
         _emit(f"\033[33m⚠ WZRD: skills missing from server._JOB_MAP: {unnamed}\033[0m")
-    return _PREAMBLE + "\n" + "\n".join(lines)
+    text = _PREAMBLE + "\n" + "\n".join(lines)
+    if len(text) > INSTRUCTIONS_LIMIT:
+        _emit(f"\033[33m⚠ WZRD: server instructions are {len(text)} chars; Claude Code shows only the "
+              f"first {INSTRUCTIONS_LIMIT}\033[0m")
+    return text
 
 
 mcp.instructions = _render_instructions()

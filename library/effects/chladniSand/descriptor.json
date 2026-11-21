@@ -1,0 +1,103 @@
+{
+  "audio": "kick and chord read the audio themselves (low onsets shake the sand, mid level bends the figure); an audio.onset driver on gain also works",
+  "brief": "Chladni sand: grains leap and settle into a ringing plate's figures",
+  "description": "Each region is a vibrating plate dusted with sand. Every few beats the plate sings a new tone: the sand is thrown, then settles onto the nodal lines of the new figure. Grains off the lines keep bouncing. In silence the figures are thin and perfectly symmetric; with music the kick shakes the sand loose and the mids bend the figures organic. changes = tones per bar (integrated, safe to ride). complexity = how intricate the figures get. glide = 0 throws the sand on each new tone, 1 morphs the figure smoothly from one tone to the next. grain = sand grain size in pixels. kick = how far a kick shakes the sand off the lines. chord = how much the mids bend the figure with a second tone. sand / flying = colour of settled vs airborne grains. Search: cymatics, standing waves, sand, resonance, vibration, nodal lines.",
+  "inputs": [
+    {
+      "default": 0.5,
+      "integrate": {
+        "clock": "bars"
+      },
+      "max": 2,
+      "min": 0.0625,
+      "name": "changes",
+      "type": "float"
+    },
+    {
+      "default": 7,
+      "max": 16,
+      "min": 2,
+      "name": "complexity",
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "glide",
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 6,
+      "min": 1,
+      "name": "grain",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 2,
+      "min": 0,
+      "name": "chord",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#fff2dc",
+      "name": "sand",
+      "type": "color"
+    },
+    {
+      "default": "#ffa040",
+      "name": "flying",
+      "type": "color"
+    }
+  ]
+}

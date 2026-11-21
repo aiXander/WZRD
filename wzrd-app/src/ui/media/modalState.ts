@@ -8,7 +8,8 @@
 //   listener on window calls the newest layer's handler and stops the event,
 //   so a Lightbox over a Modal closes alone. An open `<Popover>` (it marks
 //   itself `data-popover`) wins over every layer — its own window listener
-//   closes it, the next Esc reaches the layer.
+//   closes it, the next Esc reaches the layer. A Modal shown over popovers
+//   (`overPopovers`, the confirm dialog) wins over them in turn.
 
 // - `useOffscreenInsets()`: how much of the page lies off the screen. The app
 //   window opens larger than a 1440×900 laptop screen and can't shrink below
@@ -47,7 +48,8 @@ let installed = false;
 
 function onKeyCapture(e: KeyboardEvent) {
   if (e.key !== 'Escape' || !layers.length) return;
-  if (document.querySelector('[data-popover]')) return; // the popover closes first
+  // The popover closes first, unless a dialog was asked from inside it.
+  if (document.querySelector('[data-popover]') && !document.querySelector('[data-over-popovers]')) return;
   e.stopPropagation();
   e.preventDefault();
   layers[layers.length - 1].fn();

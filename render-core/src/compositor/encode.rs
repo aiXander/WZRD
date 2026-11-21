@@ -44,6 +44,84 @@ impl PassPlan {
         ls.slots.encode_tick(encoder, ls.bound_front, tick, bind_group, timestamp_writes);
     }
 
+    /// Render passes one memory's update takes this frame: each step, and after each
+    /// the mips of the texture it wrote when the memory keeps them.
+    fn update_passes(&self, m: usize) -> usize {
+        let lm = &self.memories[m];
+        lm.shape.steps.max(1) as usize * (1 + lm.mip_passes())
+    }
+
+    /// Render passes a pass's soft image takes this frame: the copy and its mips, on
+    /// the frames it is remade.
+    fn soft_passes(&self, lp: &LayerPass) -> usize {
+        lp.soft.map(|s| &self.softs[s]).filter(|s| s.drawn).map_or(0, |s| 1 + s.soft.chain().passes())
+    }
+
+    /// One layer's soft image for this frame (`sample_image_blur`): each pass of the
+    /// layer that runs its effect copies its `image`, exactly as `sample_image` returns
+    /// it (or draws what the effect's own `fn blur_source` returns), into level 0
+    /// (cleared first, each draw scissored to where its picture lands), then the mips. After the layer's image is ready (a clip's upload, the stage
+    /// upstream, the composite for a master effect), before its tick, update and draw.
+    /// `writes` + `k`/`count` place the passes in a timed span; returns how many it
+    /// encoded.
+    fn encode_soft(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        s: usize,
+        writes: Option<&wgpu::RenderPassTimestampWrites<'_>>,
+        k: usize,
+        count: usize,
+    ) -> usize {
+        let chain = self.softs[s].soft.chain();
+        let stages_only = self.stages_only;
+        {
+            let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+            let mut pass = color_pass(encoder, "soft image", chain.base(), clear, span_writes(writes, k, count));
+            for lp in self.layer_passes.iter().filter(|p| {
+                p.soft == Some(s) && p.active && p.opacity > 0.0 && !p.bypass && (p.stage.is_some() || !stages_only)
+            }) {
+                let Some(soften) = lp.soften.as_ref() else { continue };
+                let [x, y, w, h] = self.soft_scissor(gpu, lp);
+                if w == 0 || h == 0 {
+                    continue;
+                }
+                let own = gpu.pipeline_cache.get(&lp.pipeline_key).and_then(|p| p.soften.as_ref());
+                pass.set_pipeline(own.unwrap_or(&gpu.soften_pipeline));
+                pass.set_scissor_rect(x, y, w, h);
+                pass.set_bind_group(0, soften, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        chain.encode(&gpu.mips, encoder, |j| span_writes(writes, k + 1 + j, count));
+        1 + chain.passes()
+    }
+
+    /// Where a pass's picture lands in its layer's soft image, in canvas pixels
+    /// `[x, y, w, h]`: its image's box (and the box of the clip a fade is leaving), a
+    /// pixel wider; the whole canvas for a mirror-tiled image, which has no edge.
+    /// Without an image (an effect with its own `fn blur_source`): where the pass
+    /// draws, the whole canvas for a canvas layer.
+    fn soft_scissor(&self, gpu: &GpuContext, lp: &LayerPass) -> [u32; 4] {
+        let canvas = (gpu.composite_width, gpu.composite_height);
+        let Some((_, rect, _)) = lp.image else { return lp.scissor.unwrap_or([0, 0, canvas.0, canvas.1]) };
+        let from = lp.fade.and_then(|f| f.from).map(|(r, _)| r);
+        let mut bounds: Option<[u32; 4]> = None;
+        for r in std::iter::once(rect).chain(from) {
+            if r.mode & (crate::gpu::IMAGE_MIRROR_X | crate::gpu::IMAGE_MIRROR_Y) != 0 {
+                return [0, 0, canvas.0, canvas.1];
+            }
+            // A flipped box runs backwards.
+            let [x0, y0, x1, y1] = r.uv;
+            let [x, y, w, h] = box_scissor([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)], canvas);
+            bounds = Some(match bounds {
+                None => [x, y, x + w, y + h],
+                Some([a, b, c, d]) => [a.min(x), b.min(y), c.max(x + w), d.max(y + h)],
+            });
+        }
+        bounds.map_or([0; 4], |[a, b, c, d]| [a, b, c - a, d - b])
+    }
+
     /// Render this plan's chain stages, upstream first, into their outputs, then the
     /// memory updates: after [`Self::encode_uploads`] (a stage or an update may play
     /// a clip), before the composite that reads them. A stage with `update` runs it
@@ -72,6 +150,20 @@ impl PassPlan {
                 ls.slots.encode_clear(encoder);
             }
         }
+        // A cleared, seeded or copied memory's mips (`sample_feedback_blur`) follow
+        // its level 0 before anything reads them: rare, so untimed.
+        for lm in self.memories.iter().filter(|m| m.drawn) {
+            let Some(mem) = &lm.memory else { continue };
+            let mut mem = memory::lock(mem);
+            if mem.mips_stale {
+                for k in 0..2 {
+                    if let Some(chain) = mem.chain(k) {
+                        chain.encode(&gpu.mips, encoder, |_| None);
+                    }
+                }
+                mem.mips_stale = false;
+            }
+        }
         // K12: a tick runs before its layer's updates; a stage's just before its own.
         let ticks_here = |i: usize| self.slot_sets.iter().position(|s| s.run && s.tick_pass == Some(i));
         let running: Vec<(usize, &LayerPass)> = self
@@ -87,14 +179,19 @@ impl PassPlan {
             let updates: usize = running
                 .iter()
                 .filter_map(|(_, p)| p.memory.filter(|&m| self.memories[m].run))
-                .map(|m| self.memories[m].shape.steps.max(1) as usize)
+                .map(|m| self.update_passes(m))
                 .sum();
             let ticks = running.iter().filter(|(i, _)| ticks_here(*i).is_some()).count();
-            let count = running.len() + updates + ticks;
+            let softs: usize = running.iter().map(|(_, p)| self.soft_passes(p)).sum();
+            let count = running.len() + updates + ticks + softs;
             let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Stages));
             let span = |k: usize| span_writes(writes.as_ref(), k, count);
             let mut k = 0;
             for (i, lp) in running {
+                // A stage's soft image: the stage upstream (or its clip) is ready here.
+                if let Some(s) = lp.soft.filter(|&s| self.softs[s].drawn) {
+                    k += self.encode_soft(gpu, encoder, s, writes.as_ref(), k, count);
+                }
                 if let Some(s) = ticks_here(i) {
                     self.encode_tick(gpu, encoder, s, span(k));
                     k += 1;
@@ -104,6 +201,21 @@ impl PassPlan {
                 }
                 self.draw_stage(gpu, encoder, lp, span(k));
                 k += 1;
+            }
+        }
+        // The layers' own soft images, after every stage (a layer's image may be one's
+        // output), before any tick or update (either may read it). GPU pass `soft`.
+        let layer_softs: Vec<usize> = (0..self.softs.len())
+            .filter(|&s| {
+                self.softs[s].drawn && self.layer_passes.iter().any(|p| p.soft == Some(s) && p.stage.is_none() && p.post.is_none())
+            })
+            .collect();
+        if !layer_softs.is_empty() {
+            let count: usize = layer_softs.iter().map(|&s| 1 + self.softs[s].soft.chain().passes()).sum();
+            let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Soft));
+            let mut k = 0;
+            for s in layer_softs {
+                k += self.encode_soft(gpu, encoder, s, writes.as_ref(), k, count);
             }
         }
         // The layers' own ticks (K12), before any update: one render pass each (+ a
@@ -133,7 +245,7 @@ impl PassPlan {
             return;
         }
         // One timed span over every step of every memory.
-        let count: usize = layer_updates.iter().map(|&m| self.memories[m].shape.steps.max(1) as usize).sum();
+        let count: usize = layer_updates.iter().map(|&m| self.update_passes(m)).sum();
         let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Memory));
         let mut k = 0;
         for m in layer_updates {
@@ -148,8 +260,10 @@ impl PassPlan {
     /// bind group reading the other texture: `memory_read` for a step with an even
     /// number of steps after it, else the main `bind_group` (it reads the front). Each
     /// draw's instance is that number (`_memory_back`, for `feedback_age`). Textures
-    /// load first, so what no region drew keeps its picture. `writes` + `k`/`count`
-    /// place the passes in a timed span; returns how many passes it encoded.
+    /// load first, so what no region drew keeps its picture. A memory with mips
+    /// (`sample_feedback_blur`) remakes the written texture's after each step, so the
+    /// next step, and `effect()`, read a blur of the picture just written. `writes` +
+    /// `k`/`count` place the passes in a timed span; returns how many passes it encoded.
     fn encode_update(
         &self,
         gpu: &GpuContext,
@@ -164,11 +278,12 @@ impl PassPlan {
         let mem = memory::lock(shared);
         let steps = lm.shape.steps.max(1);
         let stages_only = self.stages_only;
+        let per_step = 1 + lm.mip_passes();
         for step in 0..steps {
             let back = steps - 1 - step;
             let target = if back.is_multiple_of(2) { mem.front } else { 1 - mem.front };
-            let span = span_writes(writes, k + step as usize, count);
-            let mut pass = color_pass(encoder, "memory update", mem.view(target), wgpu::LoadOp::Load, span);
+            let at = k + step as usize * per_step;
+            let mut pass = color_pass(encoder, "memory update", mem.target(target), wgpu::LoadOp::Load, span_writes(writes, at, count));
             for lp in self.layer_passes.iter().filter(|p| {
                 p.memory == Some(m) && p.active && p.opacity > 0.0 && (p.stage.is_some() || !stages_only)
             }) {
@@ -185,8 +300,12 @@ impl PassPlan {
                 pass.set_bind_group(0, read, &[]);
                 pass.draw(0..3, back..back + 1);
             }
+            drop(pass);
+            if let Some(chain) = mem.chain(target) {
+                chain.encode(&gpu.mips, encoder, |j| span_writes(writes, at + 1 + j, count));
+            }
         }
-        steps as usize
+        steps as usize * per_step
     }
 
     /// Encode the per-layer composite pass into `encoder`, targeting
@@ -265,14 +384,19 @@ impl PassPlan {
         let updates: usize = running
             .iter()
             .filter_map(|(_, p)| p.memory.filter(|&m| self.memories[m].run))
-            .map(|m| self.memories[m].shape.steps.max(1) as usize)
+            .map(|m| self.update_passes(m))
             .sum();
         let ticks = running.iter().filter(|(i, _)| ticks_here(*i).is_some()).count();
-        let count = running.len() + updates + ticks;
+        let softs: usize = running.iter().map(|(_, p)| self.soft_passes(p)).sum();
+        let count = running.len() + updates + ticks + softs;
         let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Post));
         let span = |k: usize| span_writes(writes.as_ref(), k, count);
         let mut k = 0;
         for (n, &(i, lp)) in running.iter().enumerate() {
+            // A master effect's soft image: the picture it reads is complete here.
+            if let Some(s) = lp.soft.filter(|&s| self.softs[s].drawn) {
+                k += self.encode_soft(gpu, encoder, s, writes.as_ref(), k, count);
+            }
             if let Some(s) = ticks_here(i) {
                 self.encode_tick(gpu, encoder, s, span(k));
                 k += 1;

@@ -36,6 +36,11 @@
 // snow settle where the map is white (on the wall too), instead of on the wall's own
 // roofs and ledges.
 
+#import hash
+#import light
+#import noise
+#import space
+
 const TAU: f32 = 6.2831853;
 const REACH: f32 = 0.05;      // the deepest cap the bake can see, canvas heights (≈ 38 px at 768)
 const CYCLE: f32 = 50.5;      // seconds per cycle at speed 1 (descriptor wrap)
@@ -48,22 +53,6 @@ const MELT_SEEN: f32 = 0.84;  // share of the melt math after which no snow is v
 const PILE_FROM: f32 = 0.3;   // snow starts to settle at this share (before the storm peaks)…
 const PILE_FULL: f32 = 0.95;  // …and is fully piled at this one
 
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
-fn hash22(cell: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(pcg2d(vec2<u32>(vec2<i32>(cell)))) * 2.3283064e-10;
-}
-fn vnoise(p: vec2<f32>) -> f32 {
-    let i = floor(p); let f = p - i;
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash22(i).x, hash22(i + vec2<f32>(1.0, 0.0)).x, u.x),
-               mix(hash22(i + vec2<f32>(0.0, 1.0)).x, hash22(i + vec2<f32>(1.0, 1.0)).x, u.x), u.y);
-}
 fn fbm3(p0: vec2<f32>) -> f32 {
     var p = p0; var a = 0.5; var s = 0.0;
     for (var i = 0; i < 3; i = i + 1) {
@@ -74,16 +63,6 @@ fn fbm3(p0: vec2<f32>) -> f32 {
     return s / 0.875;
 }
 fn lum3(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
-fn aspect_uv(uv: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(uv.x * state.resolution.x / max(state.resolution.y, 1.0), uv.y);
-}
-fn dither(col: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let frame = floor(state.time * 60.0) % 1024.0;
-    let px = floor(uv * state.resolution.xy) + 5.588238 * frame;
-    let n = 2.0 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715)))) - 1.0;
-    let tri = sign(n) * (1.0 - sqrt(1.0 - abs(n)));
-    return max(col + tri * 2.2 * sqrt(col) / 255.0, vec3<f32>(0.0));
-}
 
 // ── The bake: what the wall decides, once ─────────────────────────────────────────
 fn prepare(uv: vec2<f32>) -> vec4<f32> {

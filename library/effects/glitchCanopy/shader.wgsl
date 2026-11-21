@@ -1,19 +1,8 @@
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
-fn hash22(cell: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(pcg2d(vec2<u32>(vec2<i32>(cell)))) * 2.3283064e-10;
-}
-fn vnoise(p: vec2<f32>) -> f32 {
-    let i = floor(p); let f = p - i;
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash22(i).x, hash22(i + vec2<f32>(1.0, 0.0)).x, u.x),
-               mix(hash22(i + vec2<f32>(0.0, 1.0)).x, hash22(i + vec2<f32>(1.0, 1.0)).x, u.x), u.y);
-}
+#import hash
+#import light
+#import noise
+#import space
+
 fn turbulence(p0: vec2<f32>, t: f32) -> vec2<f32> {
     var p = p0; var f = 2.0;
     var r = mat2x2<f32>(0.6, -0.8, 0.8, 0.6);
@@ -25,24 +14,12 @@ fn turbulence(p0: vec2<f32>, t: f32) -> vec2<f32> {
     }
     return p;
 }
-fn soft_clip(c: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0) - exp(-c); }
 fn dither_c(col: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let frame = floor(state.time * 60.0) % 1024.0;
     let px = floor(uv * state.resolution.xy) + 5.588238 * frame;
     let n = 2.0 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715)))) - 1.0;
     let tri = sign(n) * (1.0 - sqrt(1.0 - abs(n)));
     return max(col + tri * 2.2 * sqrt(col) / 255.0, vec3<f32>(0.0));
-}
-fn out(col: vec3<f32>, mask: f32) -> vec4<f32> {
-    let c = col * mask;
-    return vec4<f32>(c, max(c.r, max(c.g, c.b)));
-}
-fn aspect_uv(uv: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(uv.x * state.resolution.x / max(state.resolution.y, 1.0), uv.y);
-}
-fn region_uv(uv: vec2<f32>) -> vec2<f32> {
-    let b = region_bbox();
-    return (uv - b.xy) / max(b.zw - b.xy, vec2<f32>(1e-4));
 }
 
 // Row tears + displaced macroblocks, re-chopped every step. z = 1 inside a torn piece.

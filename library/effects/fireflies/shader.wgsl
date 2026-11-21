@@ -19,24 +19,11 @@
 // on them, in the ember / firefly colour), no clip light needed; Density thins the
 // particles on the map's black and fills them in on its white.
 
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
-
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
-fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
-fn tap(uv: vec2<f32>) -> vec4<f32> { return fx_in(clamp(uv, box_lo(), box_hi())); }
+#import clip
+#import hash
 
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
 fn hash3(p: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(pcg3d(vec3<u32>(vec3<i32>(p) + vec3<i32>(65536)))) * 2.3283064e-10;
 }

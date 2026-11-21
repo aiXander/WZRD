@@ -14,6 +14,11 @@
 // through the pipes from the region centre, the mid band speeds the packets (slot 0 holds
 // its integral, fn tick), the high band sparkles packets.
 
+#import color
+#import hash
+#import light
+#import space
+
 const PI: f32 = 3.14159265;
 const TAU: f32 = 6.2831853;
 const SQRT3: f32 = 1.7320508;
@@ -23,13 +28,6 @@ const HSQRT3: f32 = 0.8660254;
 const HPERIOD: f32 = 64.0;
 const DRIFT_DIR: vec2<f32> = vec2<f32>(0.8660254, 0.5);
 
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
 fn hash_cell(cid: vec2<f32>, salt: u32) -> vec2<f32> {
     let m = cid - HPERIOD * floor(cid / HPERIOD);
     let v = vec2<u32>(vec2<i32>(m + vec2<f32>(0.5))) + vec2<u32>(salt * 131u, salt * 977u + 7u);
@@ -37,24 +35,6 @@ fn hash_cell(cid: vec2<f32>, salt: u32) -> vec2<f32> {
 }
 fn hash_u(a: u32, b: u32) -> f32 {
     return f32(pcg2d(vec2<u32>(a, b)).x) * 2.3283064e-10;
-}
-fn oklch(l: f32, c: f32, h: f32) -> vec3<f32> {
-    let a = c * cos(h); let b = c * sin(h);
-    let x = l + 0.3963377774 * a + 0.2158037573 * b;
-    let y = l - 0.1055613458 * a - 0.0638541728 * b;
-    let z = l - 0.0894841775 * a - 1.2914855480 * b;
-    let m = vec3<f32>(x * x * x, y * y * y, z * z * z);
-    return max(vec3<f32>(
-         4.0767416621 * m.x - 3.3077115913 * m.y + 0.2309699292 * m.z,
-        -1.2684380046 * m.x + 2.6097574011 * m.y - 0.3413193965 * m.z,
-        -0.0041960863 * m.x - 0.7034186147 * m.y + 1.7076147010 * m.z), vec3<f32>(0.0));
-}
-fn dither(col: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let frame = floor(state.time * 60.0) % 1024.0;
-    let px = floor(uv * state.resolution.xy) + 5.588238 * frame;
-    let n = 2.0 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715)))) - 1.0;
-    let tri = sign(n) * (1.0 - sqrt(1.0 - abs(n)));
-    return max(col + tri * 2.2 * sqrt(col) / 255.0, vec3<f32>(0.0));
 }
 
 // Pointy-top hex of circumradius 1: pixel → axial cell (cube rounding), and back.
@@ -73,10 +53,6 @@ fn hex_to_pix(h: vec2<f32>) -> vec2<f32> {
 fn hex_edge_dist(p0: vec2<f32>) -> f32 {
     let p = abs(p0);
     return HSQRT3 - p.x + 0.5 * min(p.x - SQRT3 * p.y, 0.0);
-}
-fn rot2(q: vec2<f32>, a: f32) -> vec2<f32> {
-    let c = cos(a); let s = sin(a);
-    return vec2<f32>(q.x * c - q.y * s, q.x * s + q.y * c);
 }
 // 0 inside a shape whose signed distance is d (hex units), 1 px of soft edge.
 fn fill(d: f32, px: f32) -> f32 {

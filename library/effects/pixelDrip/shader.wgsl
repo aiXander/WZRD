@@ -1,18 +1,6 @@
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
-fn hash22(cell: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(pcg2d(vec2<u32>(vec2<i32>(cell)))) * 2.3283064e-10;
-}
-fn soft_clip(c: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0) - exp(-c); }
-fn out(col: vec3<f32>, mask: f32) -> vec4<f32> {
-    let c = col * mask;
-    return vec4<f32>(c, max(c.r, max(c.g, c.b)));
-}
+#import hash
+#import light
+
 // The wall's lines (Canny edges and XDoG line art, each at a 0.002 blur) are static, so
 // they are baked once (shader-memory P1, `fn prepare`) and each drip sample is one
 // bilinear read of the bake instead of two 4-tap blurred map reads. Blurred first and

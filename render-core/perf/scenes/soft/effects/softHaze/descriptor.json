@@ -1,0 +1,5 @@
+{
+  "name": "softHaze",
+  "description": "Bench only: a canvas-sized memory with blurred reads of itself (`sample_feedback_blur`).",
+  "inputs": [{"name": "decay", "type": "float", "default": 0.97, "min": 0, "max": 1}]
+}

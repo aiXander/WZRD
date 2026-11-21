@@ -16,11 +16,7 @@
 // the rate or the phase: every pixel of every layer still gates in phase, and a
 // mode can only take flashing area away.
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
 
 // The gated clip at `uv`, the depth × `k` (0..1), times `mask` × `g`.
 fn gated(uv: vec2<f32>, k: f32, mask: f32, g: f32) -> vec4<f32> {

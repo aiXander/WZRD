@@ -1,6 +1,6 @@
 ---
 name: preprocess-custom-requests
-description: "Videos people send in (any size, aspect, codec) → DXV clips fitted to the open show's canvas, filed in its generated/custom-requests folder and its custom-requests deck. Use when the operator hands over outside footage to play: 'convert these for the show', 'add this request'."
+description: "Videos people send in (any size, aspect, codec) → DXV clips fitted to the open show's canvas, in its custom-requests deck. Use when the operator hands over outside footage to play."
 metadata:
   kind: workflow
 ---

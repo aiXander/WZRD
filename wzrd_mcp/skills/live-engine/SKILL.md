@@ -8,7 +8,7 @@ metadata:
 # Live engine authoring
 
 The realtime engine (render-core) plays a pack: **regions**, masks with semantic
-ids (from skill `region-animation`), and a scene of **layers** — selector →
+ids (made by the operator in the app's Show setup), and a scene of **layers** — selector →
 effect → params. You edit the **design leg**; the operator previews it and
 promotes design → live by hand. Promotion, masters, knob overrides and
 saving to disk (the ADOPT button) are the operator's; offer, never assume.
@@ -24,13 +24,18 @@ Needs the engine running locally (Tauri shell or headless render-core with
    if that read was compacted away) — it reflects the operator's UI edits
    instantly. It lists regions (ids, labels, groups), layers, the show's
    clips, driver values, recent changes and the current `rev`, plus the
-   whole effect library: each effect's brief and every dial with range,
-   choices and default, and the full spec of the effects the design plays
-   now. That is enough to pick and set any effect without another read.
-   On later commands pass `since_rev` to get only what changed.
-   `scope=["effects"], ids=[…]` adds an effect's paragraph, audio dial
-   and dial details; `depth="full"` with ids adds its WGSL, only for
-   rewriting or forking a shader.
+   full spec of the effects the design plays now. On later commands pass
+   `since_rev` to get only what changed.
+   **The effect library is searched, never listed** (it keeps growing):
+   `get_scene_context(find="fire smoke ember")` returns the shaders matching
+   any of the words, best first, each with its brief and every dial (range,
+   choices, default), which is enough to pick one and set it. It matches ids,
+   the operator's names, briefs, descriptions and picker sections, as plain
+   substrings: give it several words for the look, or a section name
+   ("Clip FX"). `scope=["effects"]` lists every id by section when words find
+   nothing. `ids=[…]` adds an effect's paragraph, audio dial and dial
+   details; `depth="full"` with ids adds its WGSL, only for rewriting or
+   forking a shader.
 2. **Name the surface** if regions are unlabeled: `set_labels` / `set_groups`
    so the operator's words ("the trunk", "the canopy") resolve to ids.
 3. **Edit one thing at a time**: `upsert_layer(id, layer)` /
@@ -75,7 +80,7 @@ Needs the engine running locally (Tauri shell or headless render-core with
   new clip's curve is scanned). Use this to tie a shader to footage, never a
   second copy of the clip in an `image` input.
 - Built-in effects: `tint`, `hueCycle`, `flash`, `wobble`, `videoClip`; plus
-  the shared library (the effects list in the context read).
+  the shared library (`find=`, step 1).
 - `"range": [from, to]` on any driver sweeps the param between the two as
   the driver goes 0 → 1: `{"driver": "audio.onset", "band": "low",
   "decay": 0.2, "range": [0.3, 1.5]}`.
@@ -121,9 +126,9 @@ for the left fabric") to that region.
   the operator's clip grid does the same on click.
 
 **Clip effects**: any effect with an `image` input plays a clip *through*
-it, so the clip responds to the music. The context read lists them by the
-operator's picker sections (Clip FX, Stylize footage, Style lock…), each with
-a one-line brief and its dials. The restyling ones make generic footage look
+it, so the clip responds to the music. They sit in the operator's picker
+sections (Clip FX, Stylize footage, Style lock…): `find="<section>"` returns a
+section's effects, each with a one-line brief and its dials. The restyling ones make generic footage look
 made by taking information out: start a flat clip on `filmGrade` or
 `gradientMap`, a busy or flickering one on `acuarela` or `toonCel`. Which dial
 takes an `audio.*` driver is each effect's `audio` line (`ids=[…]`). Every show
@@ -150,8 +155,8 @@ no clip, and counts as a generator (library `surfaceWarp`).
 
 **Id and display name.** A shader's id (`upsert_effect`'s `name`, its folder) never
 changes, and everything links to it. The operator can give it a display name in the
-app and will use that: "make the burning flame slower". The context read lists both,
-`phoenixFire "Burning flame"`, so find the shader by what they said and write through
+app and will use that: "make the burning flame slower". Every read shows both,
+`phoenixFire "Burning flame"`, and `find=` and `ids=` take either, so find the shader by what they said and write through
 the id with `update=True`. A new shader needs its own id: a taken one is refused, so
 choose something specific (`ember_rain`, not `fire`). Never create a new shader to change
 a name; renaming is the operator's, in the app.
@@ -172,26 +177,27 @@ the generator's frame time on top of the effect's.
 `upsert_effect(name, wgsl, descriptor, update=False)` (`update=True` for every write after the first) — the body implements
 `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>` returning premultiplied,
 additive RGBA (black = no light). Available: `state.time`, `bar_phase`, `beat_phase`,
-`bpm`, `resolution`, `audio_low|mid|high`, `onset_low|mid|high` (audio already scaled
+`bpm`, `resolution` (a `vec4`: width and height in `.xy`), `audio_low|mid|high`, `onset_low|mid|high` (audio already scaled
 by the operator's audio master),
 `f_param(N)` (32 floats) / `c_param(N)` (4 colors) in descriptor input order,
 `i_param(N)` (∫ dial · dt for a float declaring `"integrate": true`: a phase that
 survives a ridden speed dial; skill `shader-craft`),
 `sample_mask(uv)`, `sample_image(uv)` (the clip of an `image` input, premultiplied, transparent outside its placement box), and per-region identity `region_seed()`, `region_index()`,
-`region_count()`, `region_centroid()`, `region_bbox()` — add `region_seed()` to a
-phase to desync copies across regions. Descriptor:
+`region_count()`, `region_centroid()` (a `vec2`, canvas uv), `region_bbox()` (a `vec4`:
+min.xy, max.xy, canvas uv) — add `region_seed()` to a phase to desync copies across regions. Descriptor:
 `{"inputs": [{"name": "rate", "type": "float", "default": 1.0, "min": 0, "max": 8}, {"name": "tint", "type": "color", "default": "#ffffff"}]}`;
 add `{"name": "image", "type": "image"}` for a clip effect (`"default": "surface"` reads the wall's own photo with no clip, and `sample_image_alt(uv)` its darkened version when `image_alt_bound()`: library `surfaceWarp`), and follow the
-library's conventions: read the clip through one `fx_in(uv)` helper, return
-colour × the `mask` argument × a `gain` dial, and black stays black (no light). Copy the nearest
-library effect as a starting point. The engine clips each pass to its region's
+library's conventions: read the clip through one `fx_in(uv)` helper (`#import clip`), return
+colour × the `mask` argument × a `gain` dial, and black stays black (no light). Designing one
+is skill `shader-craft`. The engine clips each pass to its region's
 mask box, so light outside the region is cut; an effect that must glow past it
 declares `"bounds": "canvas"` in the descriptor (calling `sample_mask` also
 makes it full-canvas, and slower).
 
 `upsert_effect` validates first (line-mapped errors, nothing written). The
 probe and its thumbnail run only when a design layer uses the effect; off the
-draft (always, mid-set), `view_media(["effect:<id>"], at=[…])` shows it move.
+draft (always, mid-set), `view_media(["effect:<id>"], at=[…])` shows it move, at its
+default dials or at `params={…}`, hearing every band at its peak or the `audio={…}` you pass.
 
 A memory effect (one that defines `fn update(uv)`) is judged by a short film, not a
 frame: the reply adds frames at 1, 3 and 10 s of that layer's memory and one line

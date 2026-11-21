@@ -1,0 +1,248 @@
+{
+  "audio": "sheen (audio.high: the hats make the silk flash)",
+  "brief": "Embroidery: footage stitched in silk thread with a turning sheen",
+  "description": "The clip as needle-painting. Rows of satin stitches follow the picture's forms, each stitch a single thread colour, lit as a round strand that dips into the cloth at both ends. Silk shines by direction, so as the light turns the patches of the picture flash one after another. Stitch: thread = the width of a strand, length = how long the stitches are (short = more of the picture, long = more of the weave), vary = how uneven the lengths are, relief = how round and deep the strands sit (0 = flat floss, no gaps). Direction: follow = how much the stitches follow the picture's forms (0 = all laid at angle), angle = the direction they start from, patches = the size of the patchwork in calm areas. Picture: simplify = how much the picture is simplified before it is stitched, detail = how much the colour may change along one stitch (0 = one colour per stitch), floss = how many thread colours (low = a few bold ones), variegate = how much each stitch strays from its neighbours, saturation, blacks = how much of the dark is left as bare cloth. Outline: outline = the weight of a back-stitched line along the picture's edges (0 = none), outline_thread its colour (black = a gap of no light, try gold). cloth = the colour of the bare cloth (black = no light). Silk: sheen = the strength of the highlight, turn = how fast the light circles (turns per second, negative = the other way). fps = how often the picture is restitched, decay lets the picture before linger. Embroidery, thread, textile, tapestry, satin stitch, silk, needlework, weave, fabric.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 2.793230213508474,
+      "max": 24,
+      "min": 2,
+      "name": "thread",
+      "step": 0.5,
+      "type": "float",
+      "ui": {
+        "curve": 2,
+        "section": "Stitch"
+      },
+      "unit": "px"
+    },
+    {
+      "default": 15.402860753676473,
+      "max": 30,
+      "min": 2,
+      "name": "length",
+      "step": 0.5,
+      "type": "float"
+    },
+    {
+      "default": 0.9705307904411764,
+      "max": 1,
+      "min": 0,
+      "name": "vary",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.4904354319852941,
+      "max": 1,
+      "min": 0,
+      "name": "relief",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "follow",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Direction"
+      }
+    },
+    {
+      "default": 0.3785184972426471,
+      "max": 1,
+      "min": 0,
+      "name": "angle",
+      "step": 0.01,
+      "type": "float",
+      "unit": "turns"
+    },
+    {
+      "default": 145,
+      "max": 400,
+      "min": 30,
+      "name": "patches",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      },
+      "unit": "px"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "simplify",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Picture"
+      }
+    },
+    {
+      "default": 0.7252269071691176,
+      "max": 1,
+      "min": 0,
+      "name": "detail",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.4095530790441176,
+      "max": 1,
+      "min": 0,
+      "name": "floss",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6760971966911765,
+      "max": 1,
+      "min": 0,
+      "name": "variegate",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.0033748851102942,
+      "max": 3,
+      "min": 0,
+      "name": "saturation",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.32477883731617646,
+      "max": 1,
+      "min": 0,
+      "name": "blacks",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.23612706801470587,
+      "max": 1,
+      "min": 0,
+      "name": "outline",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Outline"
+      }
+    },
+    {
+      "default": 0.99560546875,
+      "max": 2,
+      "min": 0,
+      "name": "sheen",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Silk"
+      }
+    },
+    {
+      "default": 0.0010340073529411242,
+      "integrate": {
+        "clock": "seconds"
+      },
+      "max": 1,
+      "min": -1,
+      "name": "turn",
+      "step": 0.01,
+      "type": "float",
+      "unit": "/s"
+    },
+    {
+      "default": 16,
+      "max": 30,
+      "min": 2,
+      "name": "fps",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "section": "Life"
+      },
+      "unit": "/s"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.2000000476837158,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#000000",
+      "name": "outline_thread",
+      "type": "color",
+      "ui": {
+        "blend": {
+          "dial": "outline",
+          "off": 0
+        }
+      }
+    },
+    {
+      "default": "#000000",
+      "name": "cloth",
+      "type": "color"
+    }
+  ],
+  "memory": {
+    "scale": 0.5,
+    "steps": 4
+  },
+  "name": "embroider"
+}

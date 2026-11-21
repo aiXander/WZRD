@@ -134,43 +134,67 @@ pub(super) fn image_box(
     let turned = matches!(rotate, ImageRotate::Cw | ImageRotate::Ccw);
     let (iw, ih) = if turned { (image_px.1, image_px.0) } else { image_px };
 
-    // Mirror: the fit is a cover of the pair, and the rect is its first copy.
+    // Mirror: the fit is a cover of the pair, and the rect is its first copy. With a
+    // blend the two copies overlap by `blend` of the image at the centre seam, so the
+    // pair narrows to `2 - blend` images: the cover zooms in just enough that nothing
+    // goes dark. Only that seam blends; past the pair's outer edges it mirrors hard.
+    let blend = place.mirror_blend.clamp(0.0, MAX_MIRROR_BLEND);
+    let span = 2.0 - blend;
     let (fit, mirror) = match place.fit {
-        ImageFit::Mirror => (ImageFit::Fill, mirror_axis((iw, ih), box_px)),
+        ImageFit::Mirror => (ImageFit::Fill, mirror_axis((iw, ih), box_px, span)),
         fit => (fit, 0),
     };
+    let doubled = |n: u32| (n as f32 * span).round().max(1.0) as u32;
     let pair = match mirror {
-        IMAGE_MIRROR_X => (iw * 2, ih),
-        IMAGE_MIRROR_Y => (iw, ih * 2),
+        IMAGE_MIRROR_X => (doubled(iw), ih),
+        IMAGE_MIRROR_Y => (iw, doubled(ih)),
         _ => (iw, ih),
     };
     let [x0, y0, x1, y1] = fit_uv(fit, target, pair, canvas_px);
     let (hw, hh) = ((x1 - x0) * 0.5 * place.zoom, (y1 - y0) * 0.5 * place.zoom);
     let cx = (x0 + x1) * 0.5 + place.pan[0] * (target[2] - target[0]);
     let cy = (y0 + y1) * 0.5 + place.pan[1] * (target[3] - target[1]);
-    let (l, t) = (cx - hw, cy - hh);
-    let r = if mirror == IMAGE_MIRROR_X { cx } else { cx + hw };
-    let b = if mirror == IMAGE_MIRROR_Y { cy } else { cy + hh };
 
     // Clockwise, the image's "down" points screen-left; counter-clockwise, its "right" points up.
     let flip_x = place.flip_h ^ matches!(rotate, ImageRotate::Cw | ImageRotate::Half);
     let flip_y = place.flip_v ^ matches!(rotate, ImageRotate::Ccw | ImageRotate::Half);
-    let (l, r) = if flip_x { (r, l) } else { (l, r) };
-    let (t, b) = if flip_y { (b, t) } else { (t, b) };
-    ImageRect { uv: [l, t, r, b], mode: mirror | if turned { IMAGE_TRANSPOSE } else { 0 } }
+    // One axis of the rect, from the start its local 0 sits at: a flip runs it back
+    // from the far edge. Along a mirror's axis the rect is one copy of the pair, and
+    // the pair is symmetric, so running it backwards would change nothing: there a
+    // flip turns the clip inside each copy instead (the read bit), like a flip then the fill.
+    let side = |c: f32, h: f32, axis: u32, flip: bool| {
+        if mirror == axis {
+            (c - h, c - h + 2.0 * h / span)
+        } else if flip {
+            (c + h, c - h)
+        } else {
+            (c - h, c + h)
+        }
+    };
+    let (l, r) = side(cx, hw, IMAGE_MIRROR_X, flip_x);
+    let (t, b) = side(cy, hh, IMAGE_MIRROR_Y, flip_y);
+    let read_flip = match mirror {
+        IMAGE_MIRROR_X if flip_x => IMAGE_READ_FLIP_X,
+        IMAGE_MIRROR_Y if flip_y => IMAGE_READ_FLIP_Y,
+        _ => 0,
+    };
+    let blend = if mirror != 0 { blend } else { 0.0 };
+    ImageRect { uv: [l, t, r, b], mode: mirror | read_flip | if turned { IMAGE_TRANSPOSE } else { 0 }, blend }
 }
 
 /// The axis a `mirror` fit doubles the image along (`IMAGE_MIRROR_X` / `_Y`), or
 /// 0: a plain fill. Doubling pays when it cuts less of the image than covering
-/// the box with one copy does, which is when their aspects differ by over √2.
-fn mirror_axis(image_px: (u32, u32), box_px: (f32, f32)) -> u32 {
+/// the box with one copy does, which is when their aspects differ by over the
+/// square root of the pair's width in images (√2 for a hard mirror, `span`).
+fn mirror_axis(image_px: (u32, u32), box_px: (f32, f32), span: f32) -> u32 {
     if box_px.0 <= 0.0 || box_px.1 <= 0.0 {
         return 0;
     }
     let ratio = (box_px.0 / box_px.1) / (image_px.0.max(1) as f32 / image_px.1.max(1) as f32);
-    if ratio > std::f32::consts::SQRT_2 {
+    let pays = span.sqrt();
+    if ratio > pays {
         IMAGE_MIRROR_X
-    } else if ratio < std::f32::consts::FRAC_1_SQRT_2 {
+    } else if ratio < 1.0 / pays {
         IMAGE_MIRROR_Y
     } else {
         0

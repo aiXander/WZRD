@@ -14,16 +14,28 @@
 //! on the same leg hands the very pair on (`Carry::Replace`), the other leg never
 //! shares it (`Carry::Mirror`), and a TAKE seeds design's memories from live's when
 //! its ramp starts ([`crate::compositor::PassPlan::seed_memory_from`]).
+//!
+//! A memory whose effect calls `sample_feedback_blur` keeps a mip chain on both
+//! textures ([`crate::mips`]): an update renders level 0, the levels below are remade
+//! after every step, so a blurred read is always the picture the sharp one is.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::gpu::{GpuContext, MEMORY_FORMAT, SLOTS_FORMAT, SLOT_COUNT};
+use crate::mips::{frame_mip_levels, MipChain};
 
 /// The texture pair and where it stands. Shared only between a plan and the one
 /// replacing it on the same leg, like a clip stream.
 pub struct Memory {
     textures: [wgpu::Texture; 2],
+    /// Every level: what the passes bind.
     views: [wgpu::TextureView; 2],
+    /// Each texture's levels, with `sample_feedback_blur` (`None`: one level, and
+    /// `views` are the targets too).
+    chains: Option<[MipChain; 2]>,
+    /// The front texture's mips aren't its level 0's (a clear, a seed, a copy): they
+    /// are remade the next frame the layer draws, update or not.
+    pub mips_stale: bool,
     /// Which texture holds the latest picture.
     pub front: usize,
     /// Updates since the last clear: `feedback_age()`.
@@ -34,15 +46,33 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// A fresh pair, zeroed (wgpu zero-initialises new textures).
-    pub fn new(gpu: &GpuContext, (w, h): (u32, u32), label: &str) -> Self {
+    /// A fresh pair, zeroed (wgpu zero-initialises new textures), with a mip chain
+    /// when `mips` (its effect calls `sample_feedback_blur`).
+    pub fn new(gpu: &GpuContext, (w, h): (u32, u32), label: &str, mips: bool) -> Self {
         let size = wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 };
-        let (textures, views) = texture_pair(gpu, &format!("memory [{label}]"), size, MEMORY_FORMAT);
-        Self { textures, views, front: 0, age: 0, pending_clear: false }
+        let levels = if mips { frame_mip_levels(size.width, size.height) } else { 1 };
+        let (textures, views) = texture_pair(gpu, &format!("memory [{label}]"), size, MEMORY_FORMAT, levels);
+        let chains = mips.then(|| [0, 1].map(|k| MipChain::new(&gpu.device, &gpu.mips, &textures[k])));
+        Self { textures, views, chains, mips_stale: false, front: 0, age: 0, pending_clear: false }
     }
 
+    /// Texture `k` as the passes bind it (every level).
     pub fn view(&self, k: usize) -> &wgpu::TextureView {
         &self.views[k]
+    }
+
+    /// Texture `k` as an update renders into it: level 0.
+    pub fn target(&self, k: usize) -> &wgpu::TextureView {
+        self.chains.as_ref().map_or(&self.views[k], |c| c[k].base())
+    }
+
+    /// Texture `k`'s mip chain, when the memory keeps one.
+    pub fn chain(&self, k: usize) -> Option<&MipChain> {
+        self.chains.as_ref().map(|c| &c[k])
+    }
+
+    pub fn has_mips(&self) -> bool {
+        self.chains.is_some()
     }
 
     pub fn texture(&self, k: usize) -> &wgpu::Texture {
@@ -54,17 +84,22 @@ impl Memory {
         (s.width, s.height)
     }
 
-    /// Both textures' bytes (perf-monitor's GPU-MB inventory): 8 bytes a texel.
+    /// Both textures' bytes (perf-monitor's GPU-MB inventory): 8 bytes a texel, a
+    /// third more with mips.
     pub fn gpu_bytes(&self) -> u64 {
         let (w, h) = self.size();
-        2 * 8 * w as u64 * h as u64
+        let base = 2 * 8 * w as u64 * h as u64;
+        if self.has_mips() { base * 4 / 3 } else { base }
     }
 
     /// Zero both textures now, in `encoder` (a clear is two tiny passes, only on the
     /// frame it lands).
     pub fn encode_clear(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        clear_pair(encoder, "memory clear", &self.views);
+        for k in 0..2 {
+            drop(color_pass(encoder, "memory clear", self.target(k), wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), None));
+        }
         self.pending_clear = false;
+        self.mips_stale = true;
     }
 
     /// The operator's Clear, a TAKE's fresh start: zero on the next draw, age 0 now.
@@ -118,7 +153,7 @@ impl SlotsState {
 impl Slots {
     /// A fresh pair, zeroed (wgpu zero-initialises new textures).
     pub fn new(gpu: &GpuContext, label: &str) -> Self {
-        let (textures, views) = texture_pair(gpu, &format!("slots [{label}]"), SLOTS_EXTENT, SLOTS_FORMAT);
+        let (textures, views) = texture_pair(gpu, &format!("slots [{label}]"), SLOTS_EXTENT, SLOTS_FORMAT, 1);
         Self { textures, views, state: Mutex::new(SlotsState::default()) }
     }
 
@@ -205,19 +240,20 @@ impl Slots {
 
 const SLOTS_EXTENT: wgpu::Extent3d = wgpu::Extent3d { width: SLOT_COUNT, height: 1, depth_or_array_layers: 1 };
 
-/// Two zeroed textures of one size and format (`<label> 0`, `<label> 1`) and their
-/// views: a memory's or slots' ping-pong pair.
+/// Two zeroed textures of one size and format (`<label> 0`, `<label> 1`), `levels`
+/// mip levels each, and their views: a memory's or slots' ping-pong pair.
 fn texture_pair(
     gpu: &GpuContext,
     label: &str,
     size: wgpu::Extent3d,
     format: wgpu::TextureFormat,
+    levels: u32,
 ) -> ([wgpu::Texture; 2], [wgpu::TextureView; 2]) {
     let textures = [0, 1].map(|k| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(&format!("{label} {k}")),
             size,
-            mip_level_count: 1,
+            mip_level_count: levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,

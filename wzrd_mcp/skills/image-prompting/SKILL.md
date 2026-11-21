@@ -1,6 +1,6 @@
 ---
 name: image-prompting
-description: "Writing nano_banana prompts: keyframes on a fixed surface, reference images, the anti-slop formula, mask and segmentation-map templates. Load before any nano_banana call."
+description: "Writing nano_banana prompts: the surface reading, keyframes on a fixed surface, reference images, cast light, the keyframe check, the anti-slop formula. Load before any nano_banana call."
 metadata:
   kind: guide
 ---
@@ -177,28 +177,18 @@ Write a dense narrative paragraph, never a request ("Please generate…"):
 Load `references/anti-slop.md` for the lens / film / lighting / art-movement /
 medium lists.
 
-## Templates
+## Mask template
 
-Segmentation maps are made in the app's Show setup, which keeps the saved
-segmentation templates; the templates below are for your own calls.
+Segmentation maps and regions are made in the app's Show setup, by the operator.
+The show's `map:surface_mask` already marks the wall that returns light; for a mask
+of your own:
 
-**Mask non-reflective areas** (surface prep): `image_urls=[surface]`, prompt:
+**Mask non-reflective areas**: `image_urls=[surface]`, prompt:
 "Keep the surface in image_1 exactly as it is, pixel for pixel, and replace
 every area that cannot reflect projector light — sky, open space behind the
 structure, glass, distant background — with pure black (#000000). Same framing
 and aspect ratio as image_1. ACTIVELY AVOID THESE: no relighting, no texture
 changes, no soft gradients at the mask edge."
-
-**Color segmentation map** (region animation), adapt the bracketed parts:
-"Generate a segmentation image converting the [target surface description] in
-image_1 into N regions of different solid colors for segmentation mapping. Each
-region is a flat, uniform, highly saturated color with no gradients or texture —
-pure segmentation zones. Everything that is not part of the segmented surface is
-pure black. Colors are as distinct from one another as possible, a bold
-color-coded map. The output has exactly the same aspect ratio and framing as
-image_1 so it overlays it perfectly. ACTIVELY AVOID THESE: No gradients, no
-blending between colors, no soft transitions, no texture on the regions or
-background, no artistic effects."
 
 ## Settings
 

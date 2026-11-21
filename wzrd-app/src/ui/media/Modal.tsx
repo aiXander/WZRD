@@ -19,6 +19,7 @@ export function Modal({
   headerRight,
   footer,
   closeOnBackdrop = false,
+  overPopovers = false,
   children,
 }: {
   title: React.ReactNode;
@@ -28,6 +29,11 @@ export function Modal({
   headerRight?: React.ReactNode;
   footer?: React.ReactNode;
   closeOnBackdrop?: boolean;
+  /** Paint over open popovers and right-click menus (z 60/70), e.g. a confirm asked
+   *  from a menu inside the effect picker. Plain modals sit under them, because a
+   *  popover opened from inside a modal has to show. A press or Esc in it leaves the
+   *  popovers under it open (`data-over-popovers`, `ui/Popover.tsx`). */
+  overPopovers?: boolean;
   children: React.ReactNode;
 }) {
   useModalLock();
@@ -37,7 +43,8 @@ export function Modal({
   const PAD = 16;
   return createPortal(
     <div
-      className="fixed inset-0 z-[52] bg-black/60 flex items-center justify-center"
+      data-over-popovers={overPopovers ? '' : undefined}
+      className={`fixed inset-0 ${overPopovers ? 'z-[75]' : 'z-[52]'} bg-black/60 flex items-center justify-center`}
       style={{ padding: `${PAD + off.top}px ${PAD + off.right}px ${PAD + off.bottom}px ${PAD + off.left}px` }}
       onMouseDown={(e) => {
         if (closeOnBackdrop && e.target === e.currentTarget) onClose();

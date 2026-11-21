@@ -749,32 +749,25 @@ _tf_target = tf_spec.target
 
 # WZRD-owned part of the tool description (between the spec's summary and the Args).
 _TF_INTRO = """\
-Runs on WZRD's own Modal GPU (default) or, with backend="local", on Xander's
-desktop GPU (slower, $0). Load skill `textureflow` for settings. A saved look
-from the library (list_recipes) renders with recipe="<name>".
-
-Omit an argument to get the server default. A cold Modal GPU adds ~1 min.
-Media args take a local path or URL.
-The mp4 lands in the media library (dest=); the preview videos
-(first_pass_video, control_signal_preview, mapping_motion_preview) are
-scratch under the library's .wzrd/intermediates/."""
+Load skill `textureflow` first: setups, style recipes, the draft → finish loop.
+Omit an argument to get the server default; media args take a local path or URL.
+The reply's preview videos (first_pass_video, control_signal_preview,
+mapping_motion_preview) are scratch under the library's .wzrd/intermediates/."""
 
 # Docs of WZRD's own args (hand-written params of `_texture_flow`), and notes
 # appended to spec args where WZRD changes their meaning.
 _TF_OWN_DOCS = {
-    "region": 'Optional target this render is for: a region id (e.g. "fabric_left") or "group:<group id>" (several regions as one surface). Recorded in the render\'s record with that target\'s box (resolved against the open show).',
+    "region": 'The region id or "group:<id>" this output is for: recorded with the render, so the app files it under that target.',
     "allow_over_cap": "Only after Xander OKs it: run even though it takes the project past its spend cap.",
-    "playable": "Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.",
+    "playable": "Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the reply).",
     "recipe": "A style recipe name (list_recipes): its style images and settings become the defaults; every argument you pass wins. It renders at the size it was saved with: pass output_width/output_height for this target's size (the region's aspect; density for the content scale), and control_input or diffusion_mask for the target.",
-    "backend": '"modal" (WZRD\'s Modal GPU, paid, counts toward the spend cap) or "local" (Xander\'s desktop RTX 3090: $0, same args, outputs and seed handling, renders anything Modal can; the desktop must be on — if it\'s off the call fails in ~2 s). Omitted = $TEXTUREFLOW_BACKEND, else "modal". Xander picks it; never switch backends on your own or retry a failed call on the other one.',
+    "backend": '"modal" (WZRD\'s Modal GPU: paid, counts toward the spend cap) or "local" (Xander\'s desktop RTX 3090: $0, slower, same args and outputs; fails in ~2 s when the desktop is off). Omitted = $TEXTUREFLOW_BACKEND, else "modal". Xander picks it: never switch backends on your own or retry a failed call on the other one.',
 }
 _TF_NOTES = {"images": "Required unless a recipe supplies them."}
 # Added to the description when the endpoint's spec has `finish_from` (spec ≥ 2.2.0).
 _TF_FINISH_INTRO = """\
-Draft → pick → finish: render candidates with draft=true at the final's
-settings, then finish_from="<request_id>" (from the draft's reply or its
-render record) with nothing else but finish settings: no images or recipe;
-it runs on the backend that rendered the draft, recorded as its child."""
+Draft → pick → finish: candidates with draft=true at the final's settings, then
+finish_from="<request_id>" alone (both args say what may be set)."""
 _TF_FINISH_NOTES = {"images": "Required unless a recipe supplies them or finish_from is set."}
 
 

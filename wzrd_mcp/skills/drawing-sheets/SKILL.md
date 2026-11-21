@@ -1,6 +1,6 @@
 ---
 name: drawing-sheets
-description: "Drawings people made on the show's printed sheets (the wall's outline on paper, corner squares round the frame): square a phone photo onto the canvas with rectify_drawing, then put the drawing on the building exactly where it was drawn — lit as drawn, breathing, brought to life by a keyframe + video, or as a walking character. Also how to print the sheets for a show."
+description: "Drawings people made on the show's printed sheets (the wall's outline on paper): square a phone photo onto the canvas with rectify_drawing, then put the drawing on the building where it was drawn: lit as drawn, moving, as a walking character or as a video. Also printing the sheets."
 metadata:
   kind: workflow
 ---

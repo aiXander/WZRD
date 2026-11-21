@@ -12,23 +12,8 @@
 // crossfaded, so it never shears); Relief shifts each screen's rows by the
 // field, so the dot rows bend over the wall's forms.
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
-
-// A flipped clip's box has its min edge past its max edge.
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
-fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
-// Neighbour reads clamp into the box, or its edge pulls in a dark seam.
-fn tap(uv: vec2<f32>) -> vec4<f32> { return fx_in(clamp(uv, box_lo(), box_hi())); }
-
-// The colour at full brightness, so a dark pixel can still light a line.
-fn hue_of(rgb: vec3<f32>) -> vec3<f32> {
-    return rgb / max(max(rgb.r, max(rgb.g, rgb.b)), 1e-3);
-}
+#import clip
+#import color
 
 const TAU: f32 = 6.2831853;
 

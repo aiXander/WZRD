@@ -15,34 +15,13 @@
 // Flow reads `surface_flow` instead: dots stretch into dashes, stars and
 // strokes turn to run along the wall's grain (mortar, planks, carvings).
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
+#import color
+#import hash
 
-// A flipped clip's box has its min edge past its max edge.
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
-fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
-// Neighbour reads clamp into the box, or its edge pulls in a dark seam.
-fn tap(uv: vec2<f32>) -> vec4<f32> { return fx_in(clamp(uv, box_lo(), box_hi())); }
-
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
 fn hash32(cell: vec2<f32>) -> vec3<f32> {
     let c = vec2<i32>(cell) + vec2<i32>(32768);
     return vec3<f32>(pcg3d(vec3<u32>(u32(c.x), u32(c.y), 977u))) * 2.3283064e-10;
-}
-
-// The colour at full brightness, so a dim point still shows its hue.
-fn hue_of(rgb: vec3<f32>) -> vec3<f32> {
-    return rgb / max(max(rgb.r, max(rgb.g, rgb.b)), 1e-3);
 }
 
 const TAU: f32 = 6.2831853;

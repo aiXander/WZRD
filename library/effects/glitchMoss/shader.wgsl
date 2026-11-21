@@ -1,24 +1,7 @@
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
-fn hash22(cell: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(pcg2d(vec2<u32>(vec2<i32>(cell)))) * 2.3283064e-10;
-}
-fn vnoise(p: vec2<f32>) -> f32 {
-    let i = floor(p); let f = p - i;
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash22(i).x, hash22(i + vec2<f32>(1.0, 0.0)).x, u.x),
-               mix(hash22(i + vec2<f32>(0.0, 1.0)).x, hash22(i + vec2<f32>(1.0, 1.0)).x, u.x), u.y);
-}
-fn soft_clip(c: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0) - exp(-c); }
-fn out(col: vec3<f32>, mask: f32) -> vec4<f32> {
-    let c = col * mask;
-    return vec4<f32>(c, max(c.r, max(c.g, c.b)));
-}
+#import hash
+#import light
+#import noise
+
 fn glitch_uv(uv: vec2<f32>, amt: f32, step_i: f32, kick: f32) -> vec3<f32> {
     var o = uv;
     var hit = 0.0;

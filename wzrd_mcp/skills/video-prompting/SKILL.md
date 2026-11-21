@@ -67,11 +67,9 @@ user explicitly asks for the absolute best quality.** Both are enabled.
 ## Handing it over
 
 The finished clip (subtracted, `check_frames` passed) goes to the operator with
-`add_to_deck(items=[<clip>], topic="…")`, or `deck=` the one they named: it
-arrives as a NEW tile they preview and fire. A render still running can be
-filed by its job id (`wait=false`), but a story clip usually needs stitching and
-subtraction first, so file the result. Mid-set, never `upsert_layer` (skill
-`run-sheet`, "During the show").
+`add_to_deck(items=[<clip>], topic="…")`, or `deck=` the one they named. File the
+result, not the raw render's job id: a story clip needs stitching and subtraction
+first.
 
 ## Loops
 
@@ -93,7 +91,7 @@ surface="asset:surface")` on every raw segment (a region's: `surface=<shape>`)
 measures how far the building moved in its first and last frame. Read
 `checks.shift` (a segment is no loop, so `loop_seam` and the verdict don't apply).
 A shift fail regenerates the segment, from keyframes that passed: a shifted clip
-ghosts every edge once subtracted, and re-aligning it frame by frame doesn't help
-(fey, 2026-11-07: the model's redraws are local distortions, not a global shift).
+ghosts every edge once subtracted, and nothing re-aligns it afterwards (the model's
+redraws are local distortions, not a global shift).
 Check each segment rather than only the joined video, whose first and last frames
 are just the loop's opening keyframe.

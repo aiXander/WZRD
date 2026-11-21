@@ -22,26 +22,14 @@
 // Surface (`map`, `map_mode`, `map_amount`): Mask / Reveal gate the light by the wall's
 // map; Focus blurs only on the map's white and keeps the clip sharp on its black.
 
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
-
-// A flipped clip's box has its min edge past its max edge.
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
-fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
-fn clamp_box(uv: vec2<f32>) -> vec2<f32> { return clamp(uv, box_lo(), box_hi()); }
+#import clip
+#import time
 
 // Memory reads stay half a texel inside the layer's box: past it the memory is 0 and
 // the blur would pull darkness in from the edge.
 fn clamp_mem(uv: vec2<f32>) -> vec2<f32> {
     let h = feedback_texel() * 0.5;
     return clamp(uv, layer.layer_box.xy + h, layer.layer_box.zw - h);
-}
-
-fn decay_factor(decay: f32) -> f32 {
-    let d = clamp(decay, 0.0, 1.0);
-    return select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0);
 }
 
 // 9 taps, weights exp(−i² / 12.5): one pass blurs by 2.08 tap spacings (sigma).

@@ -838,9 +838,12 @@ pub(crate) fn spawn_osc_pin(addr: SocketAddr, pin: AudioPin, stop: Arc<AtomicBoo
             .expect("encodable OSC message")
     };
     let lmh = encode("/audio/lmh", pin.lmh.iter().map(|v| rosc::OscType::Float(*v)).collect());
+    // A band pinned at 0 is silent: no onsets on it either.
     let onsets: Vec<Vec<u8>> = ["/audio/onset/low", "/audio/onset/mid", "/audio/onset/high"]
         .iter()
-        .map(|a| encode(a, vec![rosc::OscType::Float(1.0)]))
+        .zip(pin.lmh)
+        .filter(|(_, level)| *level > 0.0)
+        .map(|(a, _)| encode(a, vec![rosc::OscType::Float(1.0)]))
         .collect();
     let onset_every = (pin.onset_hz > 0.0).then(|| Duration::from_secs_f64(1.0 / pin.onset_hz as f64));
     Ok(std::thread::Builder::new().name("bench-osc".into()).spawn(move || {

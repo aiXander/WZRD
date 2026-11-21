@@ -63,7 +63,7 @@ struct LayerParams {
     // "region", the whole canvas under "canvas".
     image_box: vec4<f32>,
     // (0 = unbound, else 1 + read mode bits: 2 / 4 = mirror-tiled along x / y,
-    // 8 = axes swapped; encoding 0 = sRGB-decoded RGBA (straight alpha) | 1 =
+    // 8 = axes swapped, 16 / 32 = read backwards along a mirrored x / y, + a mirror's blend as the fraction; encoding 0 = sRGB-decoded RGBA (straight alpha) | 1 =
     // scaled YCoCg (HAP Q), 1 / image_box width, 1 / image_box height).
     image_meta: vec4<f32>,
     // A clip fade's outgoing image: rect and meta as above.
@@ -117,6 +117,12 @@ struct LayerParams {
 @group(0) @binding(12) var conditioning_tex: texture_2d_array<f32>;
 // Signed distance to each target shape, half the canvas resolution.
 @group(0) @binding(13) var sdf_atlas: texture_2d_array<f32>;
+// The layer's soft image: what `sample_image` returns (or the effect's own
+// `fn blur_source`), drawn canvas-sized with a mip chain each frame, for layers whose
+// effect calls `sample_image_blur`. A 1×1 transparent texture otherwise.
+@group(0) @binding(14) var image_soft_tex: texture_2d<f32>;
+// A 64×64 blue-noise tile, four independent channels (`blue_noise`).
+@group(0) @binding(15) var noise_tex: texture_2d<f32>;
 
 // Helper accessors so effect code reads `f_param(0u)` instead of unpacking
 // vec4 lanes by hand.
@@ -195,17 +201,28 @@ fn sample_prepared(uv: vec2<f32>, blur: f32) -> vec4<f32> {
     if ((layer.memory_meta.z & 4u) == 0u || any(local < vec2<f32>(0.0)) || any(local > vec2<f32>(1.0))) {
         return vec4<f32>(0.0);
     }
-    if (blur <= 0.0) {
-        return textureSampleLevel(prepared_tex, image_sampler, local, 0.0);
-    }
     // Level 0 is one texel per canvas pixel over the box.
-    let lod = _sr_level(blur, f32(textureDimensions(prepared_tex, 0).y) / size.y, textureNumLevels(prepared_tex));
-    let t = _sr_taps(local, vec2<f32>(textureDimensions(prepared_tex, i32(lod))));
-    let s0 = textureSampleLevel(prepared_tex, image_sampler, t.o.xz, lod);
-    let s1 = textureSampleLevel(prepared_tex, image_sampler, t.o.yz, lod);
-    let s2 = textureSampleLevel(prepared_tex, image_sampler, t.o.xw, lod);
-    let s3 = textureSampleLevel(prepared_tex, image_sampler, t.o.yw, lod);
-    return mix(mix(s3, s2, t.s.x), mix(s1, s0, t.s.x), t.s.y);
+    return _soft_read(prepared_tex, local, size.y, blur);
+}
+
+// The layer's memory at canvas uv, blurred: `sample_feedback` at a feature size.
+// `blur` is in canvas heights like the surface readers' (0 = `sample_feedback`
+// itself; > 0 = eight taps at any size, and the size sweeps without steps, as in
+// `sample_image_blur`). The memory's mips are remade after every update, so inside
+// `update` this is last frame's (or the step before's) picture and inside `effect`
+// this frame's, like `sample_feedback`. So an `update` that writes any function of
+// the image (its light over a threshold, its edges) makes `effect` able to read that
+// function blurred. A memory whose effect calls this keeps a mip chain (a third more
+// memory, a few small passes per step); the blur tops out at 128 memory texels. 0
+// outside the box.
+fn sample_feedback_blur(uv: vec2<f32>, blur: f32) -> vec4<f32> {
+    let b = layer.layer_box;
+    let size = max(b.zw - b.xy, vec2<f32>(1e-6));
+    let local = (uv - b.xy) / size;
+    if ((layer.memory_meta.z & 1u) == 0u || any(local < vec2<f32>(0.0)) || any(local > vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    return _soft_sweep(feedback_tex, local, size.y, blur);
 }
 
 // Updates since the memory was last cleared (a new layer, a changed effect, box or
@@ -294,24 +311,72 @@ fn sample_mask(uv: vec2<f32>) -> f32 {
 // One image, at canvas uv: premultiplied RGBA, transparent outside its box or
 // when unbound. Explicit LOD, so it is legal in non-uniform control flow.
 fn _clip_tap(tex: texture_2d<f32>, uv: vec2<f32>, b: vec4<f32>, info: vec4<f32>) -> vec4<f32> {
-    var local = (uv - b.xy) * info.zw;
-    // `fit: "mirror"` / `rotate` (rare, so one test covers both): the box is one
-    // copy of a mirror tiling, and a quarter turn reads the image transposed.
+    let local = (uv - b.xy) * info.zw;
     let mode = u32(info.x);
     if (mode > 1u) {
-        let folded = 1.0 - abs(local - 2.0 * floor(local * 0.5) - 1.0);
-        local = select(local, folded, vec2<bool>((mode & 2u) != 0u, (mode & 4u) != 0u));
+        return _clip_tap_folded(tex, local, info, mode);
     }
     let inside = all(local >= vec2<f32>(0.0)) && all(local <= vec2<f32>(1.0));
     if (mode == 0u || !inside) {
         return vec4<f32>(0.0);
     }
-    if ((mode & 8u) != 0u) {
-        local = local.yx;
+    return _clip_read(tex, local, info.y);
+}
+
+// `fit: "mirror"` / `rotate` (rare, so one test covers both): the box is one copy
+// of a mirror tiling, and a quarter turn reads the image transposed. A mirror's
+// blend (`mirror_blend`, the fraction of `info.x`) overlaps the pair's two copies
+// by that much of the image at their centre seam: within `blend / 2` of it a pixel
+// mixes in its reflection across the seam, linearly from 1:1 on the seam to none at
+// the band's edge. Both copies read the same strip there, so the seam is continuous,
+// and the weights sum to one, so its brightness holds. Past the pair's outer edges
+// it mirrors hard, so the edges stay the clip's own. Only band pixels pay a second tap.
+fn _clip_tap_folded(tex: texture_2d<f32>, local_in: vec2<f32>, info: vec4<f32>, mode: u32) -> vec4<f32> {
+    let axes = vec2<bool>((mode & 2u) != 0u, (mode & 4u) != 0u);
+    let blend = fract(info.x);
+    if (blend <= 0.0 || !any(axes)) {
+        let folded = 1.0 - abs(local_in - 2.0 * floor(local_in * 0.5) - 1.0);
+        let local = select(local_in, folded, axes);
+        if (!(all(local >= vec2<f32>(0.0)) && all(local <= vec2<f32>(1.0)))) {
+            return vec4<f32>(0.0);
+        }
+        return _clip_read_turned(tex, local, mode, info.y);
     }
+    // The one mirrored axis, as a mask; along it the pair spans `2 - blend` images.
+    let m = select(vec2<f32>(0.0), vec2<f32>(1.0), axes);
+    let span = 2.0 - blend;
+    let x = dot(local_in, m);
+    let q = span - abs(x - 2.0 * span * floor(x / (2.0 * span)) - span);
+    let g = min(q, span - q);
+    let at = local_in + m * (g - x);
+    if (!(all(at >= vec2<f32>(0.0)) && all(at <= vec2<f32>(1.0)))) {
+        return vec4<f32>(0.0);
+    }
+    let own = _clip_read_turned(tex, at, mode, info.y);
+    // Distance from the centre seam, in image widths.
+    let e = 0.5 * span - g;
+    if (e >= 0.5 * blend) {
+        return own;
+    }
+    let mirrored = at + m * (span - 2.0 * g);
+    let other = _clip_read_turned(tex, mirrored, mode, info.y);
+    return mix(own, other, 0.5 - e / blend);
+}
+
+// A folded read at `local` in the rect's axes: a flip under a mirror runs the
+// image backwards inside each copy (`IMAGE_READ_FLIP_*`), then a quarter turn
+// reads it transposed.
+fn _clip_read_turned(tex: texture_2d<f32>, local: vec2<f32>, mode: u32, encoding: f32) -> vec4<f32> {
+    let v = select(local, 1.0 - local, vec2<bool>((mode & 16u) != 0u, (mode & 32u) != 0u));
+    return _clip_read(tex, select(v, v.yx, (mode & 8u) != 0u), encoding);
+}
+
+// One read of an image at `local` (0..1 across it), decoded to premultiplied
+// linear RGBA by its encoding (`info.y`).
+fn _clip_read(tex: texture_2d<f32>, local: vec2<f32>, encoding: f32) -> vec4<f32> {
     let t = textureSampleLevel(tex, image_sampler, local, 0.0);
-    if (info.y > 0.5) {
-        if (info.y > 1.5) {
+    if (encoding > 0.5) {
+        if (encoding > 1.5) {
             // A chain stage's output: already linear + premultiplied. A generator
             // may return light with alpha 0 (it only adds), which a clip effect
             // that reads alpha would take for nothing.
@@ -476,6 +541,87 @@ fn _sr_taps(p: vec2<f32>, dims: vec2<f32>) -> _SrTaps {
     let sw = vec4<f32>(wx.x + wx.y, wx.z + wx.w, wy.x + wy.y, wy.z + wy.w);
     let o = (i.xxyy + vec4<f32>(-0.5, 1.5, -0.5, 1.5) + vec4<f32>(wx.y, wx.w, wy.y, wy.w) / sw) * texel.xxyy;
     return _SrTaps(o, vec2<f32>(sw.x / (sw.x + sw.y), sw.z / (sw.z + sw.w)));
+}
+
+// A mipped 2D texture at `local` (0..1 across it) and `blur`: a bilinear tap at 0,
+// else the B-spline above on the mip the size picks. `height` is the canvas heights
+// the texture spans, so `blur` means the same as on the surface readers.
+fn _soft_read(tex: texture_2d<f32>, local: vec2<f32>, height: f32, blur: f32) -> vec4<f32> {
+    if (blur <= 0.0) {
+        return textureSampleLevel(tex, image_sampler, local, 0.0);
+    }
+    return _soft_level(tex, local, _sr_level(blur, f32(textureDimensions(tex, 0).y) / height, textureNumLevels(tex)));
+}
+
+// The B-spline read of one whole mip level `lod`.
+fn _soft_level(tex: texture_2d<f32>, local: vec2<f32>, lod: f32) -> vec4<f32> {
+    let t = _sr_taps(local, vec2<f32>(textureDimensions(tex, i32(lod))));
+    let s0 = textureSampleLevel(tex, image_sampler, t.o.xz, lod);
+    let s1 = textureSampleLevel(tex, image_sampler, t.o.yz, lod);
+    let s2 = textureSampleLevel(tex, image_sampler, t.o.xw, lod);
+    let s3 = textureSampleLevel(tex, image_sampler, t.o.yw, lod);
+    return mix(mix(s3, s2, t.s.x), mix(s1, s0, t.s.x), t.s.y);
+}
+
+// `_soft_read` at any size, with no steps between sizes: the B-spline reads of the two
+// levels around the size, mixed (eight taps), so a dial or the music can sweep a blur.
+// Under one texel the sharp tap mixes toward level 0's. For the pictures that move
+// (the image, the memory); the surface readers and the bake keep whole levels.
+fn _soft_sweep(tex: texture_2d<f32>, local: vec2<f32>, height: f32, blur: f32) -> vec4<f32> {
+    if (blur <= 0.0) {
+        return textureSampleLevel(tex, image_sampler, local, 0.0);
+    }
+    let px = blur * f32(textureDimensions(tex, 0).y) / height;
+    if (px < 1.0) {
+        return mix(textureSampleLevel(tex, image_sampler, local, 0.0), _soft_level(tex, local, 0.0), px);
+    }
+    let top = f32(textureNumLevels(tex) - 1u);
+    let l = min(log2(px), top);
+    let lo = min(floor(l), max(top - 1.0, 0.0));
+    let near = _soft_level(tex, local, lo);
+    if (l <= lo) {
+        return near;
+    }
+    return mix(near, _soft_level(tex, local, lo + 1.0), l - lo);
+}
+
+// The layer's `image` at canvas uv, blurred: `sample_image` at a feature size, for
+// glow, bloom, soft shadows, frosted glass, cast light. `blur` is in canvas heights
+// like the surface readers' (0 = the picture at canvas resolution; > 0 = eight taps
+// whatever the size, and the size sweeps without steps: a dial or the music can ride
+// it). The blur is close to a Gaussian of sigma ≈ 0.75 × `blur`, and tops out at 128
+// pixels.
+//
+// It blurs the same picture `sample_image` reads (placement, fit, a clip fade, the
+// stage before, the composite for a master effect), premultiplied, transparent where
+// the image isn't. An effect that defines `fn blur_source(uv: vec2<f32>) -> vec4<f32>`
+// chooses the picture instead: this then blurs what that returns (the image's light
+// over a threshold for a bloom, its edges, a generator's own shapes; the dials, the
+// clock and every other read are available in it), drawn over the image's box, or
+// over the region when the layer has no image.
+//
+// The engine draws that picture and its mips once a frame for a layer whose effect
+// text calls this: about eight small passes and a canvas-sized texture (≈ 0.4 ms at
+// 1080p on an M2, then ≈ 0.1 ms per read), nothing for a layer that doesn't. It can't
+// see which branch a shader takes, so a dial that switches the blur off says so in the
+// descriptor (`"gates_blur": true` on the input): while every such dial is 0 the
+// picture isn't drawn, and this returns an old or empty one (scale it by the dial). On a layer whose regions each place the image in their
+// own box, boxes that overlap share the picture (the later region's wins there).
+// Inside `blur_source` itself, and on a layer with neither an image nor a
+// `blur_source`, it is `sample_image`.
+fn sample_image_blur(uv: vec2<f32>, blur: f32) -> vec4<f32> {
+    if (textureDimensions(image_soft_tex, 0).x <= 1u) {
+        return sample_image(uv);
+    }
+    return _soft_sweep(image_soft_tex, uv, 1.0, blur);
+}
+
+// Blue noise for output pixel `px` (`uv * state.resolution.xy`): four independent
+// values in 0..1 from a 64×64 tile that repeats. Its error is spread evenly with no
+// clumps, so it is the dither and the jitter that hides best: offset a tap count,
+// break a gradient's bands, stipple. Add a per-frame offset to `px` to animate it.
+fn blue_noise(px: vec2<f32>) -> vec4<f32> {
+    return textureLoad(noise_tex, vec2<i32>(floor(px)) & vec2<i32>(63), 0);
 }
 
 // One array layer at `blur`: a bilinear tap at 0, else the B-spline above on the mip

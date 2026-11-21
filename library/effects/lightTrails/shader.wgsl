@@ -16,19 +16,12 @@
 // (lingers on its white, burns out fast on its black). `update_mapped` carries both;
 // `update` stays the original line for line, so amount 0 is the same arithmetic.
 
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
+#import hash
+#import time
 
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
 fn hash3(p: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(pcg3d(vec3<u32>(vec3<i32>(p) + vec3<i32>(65536)))) * 2.3283064e-10;
 }
@@ -72,12 +65,6 @@ fn noise_diffs(q: vec3<f32>, d: f32) -> vec2<f32> {
         return vec2<f32>(vnoise_in(c0, c1, px) - vnoise_in(c0, c1, mx), vnoise_in(c0, c1, py) - vnoise_in(c0, c1, my));
     }
     return vec2<f32>(vnoise(px) - vnoise(mx), vnoise(py) - vnoise(my));
-}
-
-// K15: this frame's share of the memory that survives, from `decay` and `state.dt`.
-fn decay_factor(decay: f32) -> f32 {
-    let d = clamp(decay, 0.0, 1.0);
-    return select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0);
 }
 
 // The clip's light over the key, leaning toward the trail colour.

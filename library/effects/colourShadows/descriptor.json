@@ -1,0 +1,121 @@
+{
+  "audio": "react (every kick throws the shadows out from the bodies, falling back as the hit decays, and flares the lit edges; bass lengthens the shadows and lifts the light; mids swing the shadows round; highs stir the grain; 0 = none)",
+  "brief": "Black bodies in pools of grainy colour, each casting three coloured shadows",
+  "description": "Generator: coloured shadows. Three lamps of deep colour (ember, magenta and royal blue by default) throw wide, heavily grained pools of light that cross and mix, with black wall outside them. Two large dark bodies float in front of the wall, wandering, turning, stretching and pinching in two. Each body throws one shadow per lamp, in three directions: where one lamp is blocked the wall shows the mix of the other two, where two are blocked the pure colour of the third, and where all three are blocked, black. So each body is a black heart, crisp on one side, with soft fans of pure colour on the others and a hot limb of light along the edge that faces a lamp. The lamps circle slowly and wax and wane, so the palette travels, and the shadows breathe in and out, so the bodies open into colour and close back into black. It fits itself to each region it plays on (frame = Region) or sits once across the canvas (frame = Canvas). spread = how far the shadows fall from their bodies: 0 crisp black shapes with a thin colour fringe, 0.3 a black heart with soft colour fans, 0.7 the bodies mostly dissolved into wide soft colour. speed = how fast everything moves. bodies = how big the dark bodies are: 0 none (only the three pools crossing), 1 two large forms, 2 black takes most of the frame and the light is left in slivers along its edges. hue = the first lamp's colour (ember orange by default; the others follow it round the wheel). spectrum = how far apart the three lamps stand on the colour wheel: 0 one ember hue (the shadows are darker ember), 1 ember, magenta, royal blue, 2 a full triad with teal, green and yellow shadows. react = how much the music moves it (compressed, so it answers a quiet signal too). grain = film grain in the light. Colour shadows, coloured shadow, penumbra, eclipse, stage lights, haze, gel, pools, gradient, Rothko, risograph, grain, soft, ambient, abstract, organic, orange, pink, magenta, blue.",
+  "inputs": [
+    {
+      "default": 0.3,
+      "max": 0.7,
+      "min": 0,
+      "name": "spread",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "integrate": true,
+      "max": 3,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "bodies",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.75,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "spectrum",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "frame",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Region",
+          "Canvas"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

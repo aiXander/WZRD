@@ -485,6 +485,7 @@ fn placement_picks_the_box_and_transforms_apply_after_the_fit() {
         pan: [0.0, 0.0],
         flip_h: false,
         flip_v: false,
+        mirror_blend: 0.0,
     };
     let canvas = (100, 100);
     let image_box = |p, s, b, i, c| image_box(p, s, b, i, c).uv;
@@ -520,6 +521,18 @@ fn mirror_and_rotate_fill_a_box_of_the_other_orientation() {
     // The uniform carries the mode beside the bound flag.
     let gpu = <crate::gpu::LayerParamsGpu as bytemuck::Zeroable>::zeroed().with_image(r, ImageEncoding::Rgba);
     assert_eq!(gpu.image_meta[0], 3.0);
+    // A blend overlaps the copies at the centre: the pair is 1.75 images wide (158×160
+    // after rounding), so the cover zooms in; the rect is still one whole copy, and
+    // the blend rides in the mode's fraction.
+    let r = image_box(ImagePlace { mirror_blend: 0.25, ..place }, full, full, portrait, canvas);
+    let h = 0.5 * (1600.0 / 158.0 * 160.0) / 900.0;
+    assert!(close(r.uv, [0.0, 0.5 - h, 1.0 / 1.75, 0.5 + h]), "{r:?}");
+    let gpu = <crate::gpu::LayerParamsGpu as bytemuck::Zeroable>::zeroed().with_image(r, ImageEncoding::Rgba);
+    assert_eq!(gpu.image_meta[0], 3.25);
+    // A flip along the mirror can't run the symmetric pair backwards (that looks the
+    // same): the rect stays put and each copy reads the clip backwards.
+    let r = image_box(ImagePlace { flip_h: true, mirror_blend: 0.25, ..place }, full, full, portrait, canvas);
+    assert!(close(r.uv, [0.0, 0.5 - h, 1.0 / 1.75, 0.5 + h]) && r.mode == IMAGE_MIRROR_X | IMAGE_READ_FLIP_X, "{r:?}");
     // A clip that already matches its box plays as a plain fill.
     let r = image_box(place, full, full, landscape, canvas);
     assert!(close(r.uv, full) && r.mode == 0, "{r:?}");
@@ -1161,7 +1174,7 @@ fn stages_run_only_for_a_reader_and_through_a_fade() {
     let mut red = PassPlan::build(&mut gpu, &pack, &reads("red"), &registry, &dir, Carry::Fresh).unwrap();
     red.tick(&gpu, &ctx, &overrides, true);
     let mut blue = PassPlan::build(&mut gpu, &pack, &reads("blue"), &registry, &dir, Carry::Replace(&red)).unwrap();
-    blue.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut red, ClipFadeSpec { seconds: 1000.0, mode: 0 }, None);
+    blue.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut red, ClipFadeSpec { seconds: 1000.0, mode: 0 }, None, &ParamOverrides::default());
     blue.tick(&gpu, &ctx, &overrides, true);
     blue.tick(&gpu, &ctx, &overrides, true);
     let px = composite_rgb(&render_composite(&gpu, &blue), 96, 96);
@@ -1170,7 +1183,7 @@ fn stages_run_only_for_a_reader_and_through_a_fade() {
     // Leaving the stage: a fade from its still-moving output, nothing composited raw.
     let without = scene(serde_json::json!([]));
     let mut c = PassPlan::build(&mut gpu, &pack, &without, &registry, &dir, Carry::Replace(&b)).unwrap();
-    c.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut b, ClipFadeSpec { seconds: 10.0, mode: 0 }, None);
+    c.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut b, ClipFadeSpec { seconds: 10.0, mode: 0 }, None, &ParamOverrides::default());
     assert_eq!(c.retiring.len(), 1);
     assert!(c.retiring[0].plan.stages_only);
     c.tick(&gpu, &ctx, &overrides, true);
@@ -1183,15 +1196,60 @@ fn stages_run_only_for_a_reader_and_through_a_fade() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// The backlog crash: a memory stage that a rebuild slots another stage under. The
-/// layer keeps its stage ids but changes its chain, so the old chain retires over the
-/// clip fade (a `stages_only` plan) while the new plan carries the stage's memory.
+/// The FX stack's last effect removed on the wall: the stage before it (here at 40%,
+/// a `@bypass` pin of 0.6) now runs as the layer, and the app moves its pin to the
+/// layer's id in the same load. The fade used to read the old stage's output under
+/// the new pins, where it had none: it showed at full, then eased down to 40%.
+#[test]
+fn removing_the_last_effect_keeps_the_one_before_it_at_its_strength() {
+    let (dir, pack) = merge_fixture("stage-top-removed");
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let registry = EffectRegistry::new(None);
+    let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+    let ctx = stage_ctx(&audio, &sliders);
+    let white = inline_fx("return vec4<f32>(1.0, 1.0, 1.0, 1.0);", false);
+    let red_only = inline_fx("return sample_image(uv) * vec4<f32>(1.0, 0.0, 0.0, 1.0) * mask;", true);
+    let read = inline_fx("return sample_image(uv) * mask;", true);
+    let scene = |stages: serde_json::Value, effect: &serde_json::Value| {
+        SceneFile::parse(
+            &serde_json::json!({ "version": 1, "pack": "pack", "layers": [{ "id": "fx", "select": { "region": "br" }, "stages": stages, "effect": effect }] })
+                .to_string(),
+        )
+        .unwrap()
+    };
+    let before = scene(serde_json::json!([{ "id": "gen", "effect": white }, { "id": "fx_riso", "effect": red_only }]), &read);
+    let mut a = PassPlan::build(&mut gpu, &pack, &before, &registry, &dir, Carry::Fresh).unwrap();
+    overrides.set("fx_riso", LAYER_BYPASS, 0.6);
+    a.tick(&gpu, &ctx, &overrides, true);
+    let green = |gpu: &GpuContext, plan: &PassPlan| composite_rgb(&render_composite(gpu, plan), 96, 96)[1];
+    assert!((green(&gpu, &a) - 0.6).abs() < 0.02, "40% red-only over white");
+
+    let after = scene(serde_json::json!([{ "id": "gen", "effect": white }]), &red_only);
+    let mut b = PassPlan::build(&mut gpu, &pack, &after, &registry, &dir, Carry::Replace(&a)).unwrap();
+    b.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut a, ClipFadeSpec { seconds: LONG_FADE, mode: 0 }, None, &overrides);
+    drop(a);
+    // The load's pins land after the swap: the strength moves to the layer's id.
+    overrides.clear("fx_riso", LAYER_BYPASS);
+    overrides.set("fx", LAYER_BYPASS, 0.6);
+    b.tick(&gpu, &ctx, &overrides, true);
+    b.tick(&gpu, &ctx, &overrides, true);
+    let g = green(&gpu, &b);
+    assert!((g - 0.6).abs() < 0.05, "mid-fade the picture holds at 40%, never full strength: {g}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The backlog crash: a memory stage whose reader leaves the chain. The old chain
+/// retires over the clip fade (a `stages_only` plan, the memory stage included: the
+/// stage that left reads it) while the new plan carries the stage's memory.
 /// Both used to tick the one shared pair, flipping its front twice a frame, so an
 /// update rendered into the texture its own bind group read (fatal wgpu validation).
 /// The retiring chain keeps a copy of its own: the new chain's memory carries on
 /// unbroken, the old one fades out from where it was.
 #[test]
-fn a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart() {
+fn a_memory_stage_upstream_of_a_leaving_stage_keeps_both_memories_apart() {
     let (dir, pack) = merge_fixture("stage-memory-fade");
     let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
         eprintln!("no adapter — skipping");
@@ -1199,21 +1257,20 @@ fn a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart() {
     };
     let registry = EffectRegistry::new(None);
     let overrides = ParamOverrides::new();
-    let gen = inline_fx("return vec4<f32>(1.0, 0.0, 0.0, 1.0);", false);
     let trail = memory_fx("trail", ACC_UPDATE, "return sample_image(uv) + sample_feedback(uv) * mask;", serde_json::json!([{ "name": "image", "type": "image" }]));
     let read = inline_fx("return sample_image(uv) * mask;", true);
     let scene = |stages: serde_json::Value| {
         memory_scene(serde_json::json!([{ "id": "fx", "select": { "region": "br" }, "stages": stages, "effect": read }]))
     };
-    let one = scene(serde_json::json!([{ "id": "trail", "effect": trail }]));
+    let one = scene(serde_json::json!([{ "id": "trail", "effect": trail }, { "id": "after", "effect": read }]));
     let mut a = PassPlan::build(&mut gpu, &pack, &one, &registry, &dir, Carry::Fresh).unwrap();
     run_frames(&gpu, &mut a, &overrides, 0..31);
     let carried = channel_range(&gpu, &a, "trail", 0).1;
     assert!((carried - 0.5).abs() < 2e-3, "30 updates before the edit: {carried}");
 
-    let two = scene(serde_json::json!([{ "id": "gen", "effect": gen }, { "id": "trail", "effect": trail }]));
+    let two = scene(serde_json::json!([{ "id": "trail", "effect": trail }]));
     let mut b = PassPlan::build(&mut gpu, &pack, &two, &registry, &dir, Carry::Replace(&a)).unwrap();
-    b.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut a, ClipFadeSpec { seconds: LONG_FADE, mode: 0 }, None);
+    b.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut a, ClipFadeSpec { seconds: LONG_FADE, mode: 0 }, None, &ParamOverrides::default());
     drop(a);
     assert_eq!(b.retiring.len(), 1, "the old chain plays out");
     assert!(b.retiring[0].plan.stages_only);
@@ -1227,13 +1284,13 @@ fn a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart() {
 
     // Slots (K12) carry the same way: each chain ticks its own, once a frame.
     let counter = slots_fx("count", COUNT_TICK, None, "return sample_image(uv) * mask;", serde_json::json!([{ "name": "image", "type": "image" }]));
-    let one = scene(serde_json::json!([{ "id": "count", "effect": counter }]));
+    let one = scene(serde_json::json!([{ "id": "count", "effect": counter }, { "id": "after", "effect": read }]));
     let mut c = PassPlan::build(&mut gpu, &pack, &one, &registry, &dir, Carry::Fresh).unwrap();
     run_frames(&gpu, &mut c, &overrides, 0..31);
     let before = slot_of(&gpu, &c, "count", 0)[0];
-    let two = scene(serde_json::json!([{ "id": "gen", "effect": gen }, { "id": "count", "effect": counter }]));
+    let two = scene(serde_json::json!([{ "id": "count", "effect": counter }]));
     let mut d = PassPlan::build(&mut gpu, &pack, &two, &registry, &dir, Carry::Replace(&c)).unwrap();
-    d.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut c, ClipFadeSpec { seconds: LONG_FADE, mode: 0 }, None);
+    d.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut c, ClipFadeSpec { seconds: LONG_FADE, mode: 0 }, None, &ParamOverrides::default());
     drop(c);
     run_frames(&gpu, &mut d, &overrides, 31..41);
     assert_eq!(slot_of(&gpu, &d, "count", 0)[0], before + 10.0, "the new chain ticked once a frame");
@@ -1375,7 +1432,7 @@ impl FadeBench {
         let carry = prev.as_deref().map_or(Carry::Fresh, Carry::Replace);
         let mut plan = PassPlan::build(&mut self.gpu, &self.pack, scene, &self.registry, &self.dir, carry).unwrap();
         if let Some(prev) = prev {
-            plan.begin_clip_fades(&mut self.gpu, &self.pack, &self.registry, &self.dir, prev, spec, None);
+            plan.begin_clip_fades(&mut self.gpu, &self.pack, &self.registry, &self.dir, prev, spec, None, &ParamOverrides::default());
         }
         plan
     }
@@ -1676,7 +1733,7 @@ fn a_layers_regions_changing_fade_in_and_out() {
     // `br` joins.
     let both = scene(r#"{"group":"whole"}"#);
     let mut two = PassPlan::build(&mut gpu, &pack, &both, &registry, &dir, Carry::Replace(&one)).unwrap();
-    two.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut one, spec, None);
+    two.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut one, spec, None, &ParamOverrides::default());
     let (tl_mid, br_mid) = look(&gpu, &mut two, 0.5);
     two.fades.iter_mut().flatten().for_each(|f| f.seconds = 1.0);
     two.retiring.iter_mut().for_each(|r| r.seconds = 1.0);
@@ -1689,7 +1746,7 @@ fn a_layers_regions_changing_fade_in_and_out() {
 
     // `br` leaves again.
     let mut back = PassPlan::build(&mut gpu, &pack, &scene(r#"{"region":"tl"}"#), &registry, &dir, Carry::Replace(&two)).unwrap();
-    back.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut two, spec, None);
+    back.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut two, spec, None, &ParamOverrides::default());
     let (tl_mid, br_mid) = look(&gpu, &mut back, 0.5);
     near(tl_mid, tl, "the region that stays while one leaves");
     near(br_mid, br_end / 2.0, "the region that leaves, mid-fade");
@@ -1697,7 +1754,7 @@ fn a_layers_regions_changing_fade_in_and_out() {
     // The fade master at 0 is a cut, as before.
     let cut = ClipFadeSpec { seconds: 0.0, mode: 0 };
     let mut now = PassPlan::build(&mut gpu, &pack, &both, &registry, &dir, Carry::Replace(&one)).unwrap();
-    now.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut one, cut, None);
+    now.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut one, cut, None, &ParamOverrides::default());
     assert!(now.fades.is_empty() && now.retiring.is_empty());
     std::fs::remove_dir_all(dir).ok();
 }
@@ -1736,7 +1793,7 @@ fn a_fade_keeps_the_outgoing_clip_playing() {
     frame(&gpu, &mut a, 0.0);
     let b_scene = clip_scene("hap_q.mov", 1.0);
     let mut b = PassPlan::build(&mut gpu, &pack, &b_scene, &registry, dir, Carry::Replace(&a)).unwrap();
-    b.begin_clip_fades(&mut gpu, &pack, &registry, dir, &mut a, ClipFadeSpec { seconds: LONG_FADE, mode: 0 }, None);
+    b.begin_clip_fades(&mut gpu, &pack, &registry, dir, &mut a, ClipFadeSpec { seconds: LONG_FADE, mode: 0 }, None, &ParamOverrides::default());
     drop(a);
 
     let t = 0.5;
@@ -2707,7 +2764,7 @@ fn a_new_layer_fades_in_once_its_bake_lands() {
     let fx = prepare_fx("cells", "return vec4<f32>(1.0);", READ_BAKE);
     let scene = memory_scene(serde_json::json!([{ "id": "p", "select": { "region": "br" }, "effect": fx }]));
     let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Replace(&prev)).unwrap();
-    plan.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut prev, ClipFadeSpec { seconds: 0.5, mode: 0 }, None);
+    plan.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut prev, ClipFadeSpec { seconds: 0.5, mode: 0 }, None, &ParamOverrides::default());
     run_frames(&gpu, &mut plan, &overrides, 0..3);
     let fade = plan.fades.iter().flatten().next().expect("an entering fade");
     assert!(fade.enters && fade.started.is_none(), "the fade waits for the bake");
@@ -3243,5 +3300,194 @@ fn surface_reads_match_their_sources() {
     assert_eq!(px(&b, 8, 16)[0], 1.0, "maps present again");
     assert!((px(&b, 8, 16)[1] - 0.5).abs() < 1e-3, "depth landed: {:?}", px(&b, 8, 16));
     gpu.surface.async_loads = false;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `sample_image_blur` reads a blur of exactly what `sample_image` reads, wherever the
+/// image comes from: a still in its box (a layer), the stage upstream (a stage's
+/// output, read by a second stage and by the layer), the composite (a master effect);
+/// or of what the effect's own `fn blur_source` returns, image or not.
+/// Each is its own place in the frame where the soft image is copied and its mips
+/// made; a missing or late one reads sharp (no light beyond the picture) or black.
+#[test]
+fn a_blurred_image_read_spreads_the_picture_past_its_edge() {
+    let (dir, pack) = merge_fixture("soft-image");
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let registry = EffectRegistry::new(None);
+    let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+    let ctx = stage_ctx(&audio, &sliders);
+    // 0.1 canvas heights = 13 px: the B-spline on the 16 px level.
+    let blur = inline_fx("return sample_image_blur(uv, 0.1);", true);
+    let sharp = inline_fx("return sample_image(uv);", true);
+    // Light in the bottom-right quadrant only (x, y ≥ 64).
+    let quadrant = inline_fx("return vec4<f32>(step(0.5, uv.x) * step(0.5, uv.y));", false);
+    let mut render = |scene: serde_json::Value| {
+        let scene = SceneFile::parse(&scene.to_string()).unwrap();
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        plan.tick(&gpu, &ctx, &overrides, true);
+        render_composite(&gpu, &plan)
+    };
+    let still = |fx: &serde_json::Value| {
+        serde_json::json!({ "version": 1, "pack": "pack", "layers": [{
+            "id": "l", "select": { "region": "br" }, "effect": fx,
+            "params": { "image": { "clip": "gradient.png", "placement": "region", "fit": "stretch" } }
+        }] })
+    };
+    let staged = |fx: &serde_json::Value| {
+        serde_json::json!({ "version": 1, "pack": "pack", "layers": [{
+            "id": "l", "select": { "canvas": true }, "effect": fx,
+            "stages": [{ "id": "gen", "effect": quadrant }, { "id": "mid", "effect": fx }]
+        }] })
+    };
+    let master = |fx: &serde_json::Value| {
+        serde_json::json!({ "version": 1, "pack": "pack",
+            "layers": [{ "id": "l", "select": { "canvas": true }, "effect": quadrant }],
+            "post": [{ "id": "p", "effect": fx }] })
+    };
+    // An effect's own `blur_source` is the picture instead, with no image at all: the
+    // sharp twin draws the same shape itself.
+    let own = |fx: &serde_json::Value| {
+        let source = "fn blur_source(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(step(0.5, uv.x) * step(0.5, uv.y)); }";
+        let body = if fx == &sharp { "return blur_source(uv);" } else { "return sample_image_blur(uv, 0.1);" };
+        let wgsl = format!("{source}\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ {body} }}");
+        serde_json::json!({ "version": 1, "pack": "pack", "layers": [{
+            "id": "l", "select": { "canvas": true }, "effect": { "inline": true, "wgsl": wgsl, "inputs": [] }
+        }] })
+    };
+    // (58, 96): six pixels left of the picture's edge; (8, 8): the far corner.
+    for (what, scene) in [
+        ("a still", &still as &dyn Fn(&serde_json::Value) -> serde_json::Value),
+        ("a stage", &staged),
+        ("the composite", &master),
+        ("its own blur_source", &own),
+    ] {
+        let (soft, hard) = (render(scene(&blur)), render(scene(&sharp)));
+        let lum = |bytes: &[u8], x, y| composite_rgb(bytes, x, y).iter().sum::<f32>();
+        assert_eq!(lum(&hard, 58, 96), 0.0, "{what}: the sharp read ends at the edge");
+        let (spill, inside, far) = (lum(&soft, 58, 96), lum(&soft, 100, 100), lum(&soft, 8, 8));
+        assert!(spill > 0.05 && spill < 0.6 * inside, "{what}: light past the edge, less than inside: {spill} vs {inside}");
+        assert!(far < 1e-3, "{what}: nothing far from the picture: {far}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A dial marked `"gates_blur"` switches the soft image off while it rests at 0: the
+/// pass isn't drawn (the read here, unscaled on purpose, finds an empty picture), and it
+/// is back on the frame the dial leaves 0, by its scene value or by a knob.
+#[test]
+fn a_gated_blur_is_skipped_while_its_dial_rests_at_zero() {
+    let (dir, pack) = merge_fixture("soft-gate");
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let registry = EffectRegistry::new(None);
+    let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+    let ctx = stage_ctx(&audio, &sliders);
+    let scene = |body: &str, glow: f32| {
+        let fx = serde_json::json!({
+            "inline": true,
+            "wgsl": format!("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ {body} }}"),
+            "inputs": [{ "name": "image", "type": "image" }, { "name": "glow", "type": "float", "gates_blur": true }],
+        });
+        let scene = serde_json::json!({ "version": 1, "pack": "pack", "layers": [{
+            "id": "l", "select": { "region": "br" }, "effect": fx,
+            "params": { "glow": glow, "image": { "clip": "gradient.png", "placement": "region", "fit": "stretch" } }
+        }] });
+        SceneFile::parse(&scene.to_string()).unwrap()
+    };
+    let read = "return sample_image_blur(uv, 0.1);";
+    let mut lit = |glow: f32, knob: Option<f32>| {
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene(read, glow), &registry, &dir, Carry::Fresh).unwrap();
+        if let Some(v) = knob {
+            overrides.set("l", "glow", v);
+        }
+        plan.tick(&gpu, &ctx, &overrides, true);
+        composite_rgb(&render_composite(&gpu, &plan), 100, 100).iter().sum::<f32>()
+    };
+    assert_eq!(lit(0.0, None), 0.0, "dial at 0: no soft image was drawn");
+    assert!(lit(0.5, None) > 0.05, "dial up in the scene: the blurred picture is there");
+    assert!(lit(0.0, Some(0.5)) > 0.05, "dial raised by a knob: drawn that same frame");
+    // A gate on a shader with no blurred read gates nothing: a load error.
+    let err = PassPlan::build(&mut gpu, &pack, &scene("return sample_image(uv);", 0.0), &registry, &dir, Carry::Fresh);
+    assert!(format!("{:#}", err.err().expect("refused")).contains("gates_blur"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `sample_feedback_blur` is a blur of the memory as it stands: of last frame's inside
+/// `update`, of this frame's inside `effect`, at every step. The update here keeps a
+/// lit square and adds what a blurred read of the previous picture gives beside it, so
+/// stale mips (never remade, or one step behind) leave the neighbourhood black or thin.
+#[test]
+fn a_blurred_memory_read_follows_every_update() {
+    let (dir, pack) = merge_fixture("soft-memory");
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let registry = EffectRegistry::new(None);
+    let overrides = ParamOverrides::new();
+    // Red: a square lit from the first update on. Green: the blurred red the update read.
+    let update = "let on = step(0.5, uv.x) * step(0.5, uv.y); return vec4<f32>(on, sample_feedback_blur(uv, 0.1).r, 0.0, 1.0);";
+    let effect = "return vec4<f32>(sample_feedback_blur(uv, 0.1).r, sample_feedback(uv).g, 0.0, 1.0);";
+    for steps in [1u32, 2] {
+        let fx = shaped_fx(&format!("soft{steps}"), update, effect, serde_json::json!({ "steps": steps, "scale": 0.5 }));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &canvas_layer(fx), &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 0..3); // frame 0: dt 0, then two frames of updates
+        let out = render_composite(&gpu, &plan);
+        let [now, before, _] = composite_rgb(&out, 58, 96);
+        assert!(now > 0.05 && now < 0.6, "steps {steps}: effect() reads this frame's memory, blurred: {now}");
+        assert!((before - now).abs() < 0.02, "steps {steps}: the last update read the step before's, blurred: {before} vs {now}");
+        assert!(composite_rgb(&out, 8, 8)[0] < 1e-3, "steps {steps}: nothing far from the square");
+
+        // The operator's Clear empties the blur too, on the frame it lands.
+        assert!(plan.clear_memory("m"));
+        let (audio, sliders) = (AudioFeatures::new(), SliderBank::new());
+        let hold = FrameContext { elapsed_sec: 2.0 / 60.0, bpm: 120.0, beat_offset: 0.0, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+        plan.tick(&gpu, &hold, &overrides, true); // the clock holds: no update, only the clear
+        let cleared = render_composite(&gpu, &plan);
+        assert_eq!(composite_rgb(&cleared, 96, 96)[0], 0.0, "steps {steps}: a cleared memory blurs to nothing");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The freeze on a row whose FX stack is all bypassed: a generator swap's old chain
+/// retires to feed the fade, and used to hand its output past the bypassed stage as
+/// a live plan does, so the fade read the old generator's last frame, frozen.
+#[test]
+fn a_generator_swapped_behind_a_bypassed_stage_keeps_moving_through_the_fade() {
+    let (dir, pack) = merge_fixture("gen-swap-bypassed");
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let registry = EffectRegistry::new(None);
+    let overrides = ParamOverrides::new();
+    overrides.set("filt", LAYER_BYPASS, 1.0);
+    let gen = |name: &str| serde_json::json!({
+        "inline": true, "name": name,
+        "wgsl": "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(fract(i_param(0u)), 0.0, 0.0, 1.0); }",
+        "inputs": [{ "name": "speed", "type": "float", "default": 1.0, "integrate": true }] });
+    let read = inline_fx("return sample_image(uv) * mask;", true);
+    let scene = |g: &str| SceneFile::parse(&serde_json::json!({
+        "version": 1, "pack": "pack",
+        "layers": [{ "id": "fx", "select": { "region": "br" },
+            "stages": [{ "id": format!("gen_{g}"), "effect": gen(g) }, { "id": "filt", "effect": read }],
+            "effect": read }]
+    }).to_string()).unwrap();
+    let base = PassPlan::build(&mut gpu, &pack, &memory_scene(serde_json::json!([])), &registry, &dir, Carry::Fresh).unwrap();
+    let mut a = PassPlan::build(&mut gpu, &pack, &scene("a"), &registry, &dir, Carry::Replace(&base)).unwrap();
+    run_frames(&gpu, &mut a, &overrides, 0..20);
+    let mut b = PassPlan::build(&mut gpu, &pack, &scene("b"), &registry, &dir, Carry::Replace(&a)).unwrap();
+    b.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut a, ClipFadeSpec { seconds: LONG_FADE, mode: 0 }, None, &ParamOverrides::default());
+    run_frames(&gpu, &mut b, &overrides, 20..21);
+    let before = composite_rgb(&render_composite(&gpu, &b), 96, 96)[0];
+    run_frames(&gpu, &mut b, &overrides, 21..30);
+    let after = composite_rgb(&render_composite(&gpu, &b), 96, 96)[0];
+    assert!((after - before - 9.0 / 60.0).abs() < 0.01, "mid-fade the old generator still runs: {before} -> {after}");
     std::fs::remove_dir_all(&dir).ok();
 }

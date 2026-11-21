@@ -25,6 +25,7 @@ import base64
 import json
 import os
 import re
+import subprocess
 import time
 from collections import deque
 from typing import Annotated, Any, Literal, Optional
@@ -119,6 +120,12 @@ _DESCRIPTOR_SCHEMA = {
                         "WGSL as i_param(i), so a phase built on a ridden speed dial never jumps. true (clock "
                         "seconds) or {\"clock\": \"seconds\" | \"bars\", \"wrap\": period}. Skill shader-craft.",
                     },
+                    "gates_blur": {
+                        "type": "boolean",
+                        "description": "float only, on a shader that calls sample_image_blur: the blur is used only "
+                        "while this dial is not 0, so the engine skips the blur picture (≈ 0.4 ms a frame) while every "
+                        "such dial rests at 0. Multiply the blurred read by the dial. Skill shader-craft.",
+                    },
                 },
                 "required": ["name", "type"],
             },
@@ -139,6 +146,21 @@ _DESCRIPTOR_SCHEMA = {
 # ---------------------------------------------------------------------------
 
 
+#: How long a call waits for an engine that went away to come back (see `ensure_connected`).
+#: Under the shortest engine-tool timeout in tools_config.json, so the wait never turns
+#: into a tool timeout.
+_RESTART_WAIT = 45.0
+
+
+def _app_running() -> bool:
+    """Is the WZRD app or its dev shell alive, so an engine is on its way?"""
+    try:
+        found = subprocess.run(["pgrep", "-f", r"wzrd-app|tauri(\.js)? dev"], capture_output=True, timeout=2)
+        return found.returncode == 0
+    except Exception:
+        return False
+
+
 class EngineClient:
     def __init__(self, uri: str) -> None:
         self.uri = uri
@@ -156,6 +178,8 @@ class EngineClient:
         self.rev: Optional[int] = None
         #: time.time() of the first failed connect since last success
         self.down_since: Optional[float] = None
+        #: this hub has talked to an engine before (so one that is gone may be restarting)
+        self._was_up = False
         self._frame_waiters: dict[str, list[asyncio.Future]] = {}
 
     # -- connection -------------------------------------------------------
@@ -166,21 +190,36 @@ class EngineClient:
         async with self._lock:
             if self._conn is not None:
                 return
-            try:
-                conn = await websockets.connect(
-                    self.uri, open_timeout=3, max_size=32 * 1024 * 1024
-                )
-            except Exception as exc:
-                if self.down_since is None:
-                    self.down_since = time.time()
-                since = time.strftime("%H:%M:%S", time.localtime(self.down_since))
-                raise ToolError(
-                    f"engine unreachable since {since} at {self.uri} — start the WZRD "
-                    "engine first (wzrd-app Tauri shell, or headless: "
-                    "`render-core --scene <scene.json> --ws-addr 127.0.0.1:9123`). "
-                    f"({exc})"
-                )
+            # An engine that just went away is usually the app restarting (the operator
+            # relaunching it, `tauri dev` rebuilding: ~35 s). Wait that out, once per
+            # outage, so a call landing in the gap succeeds; with no app on its way, or
+            # once the wait is spent, fail at once as before.
+            coming: Optional[bool] = None
+            while True:
+                try:
+                    conn = await websockets.connect(
+                        self.uri, open_timeout=3, max_size=32 * 1024 * 1024
+                    )
+                    break
+                except Exception as exc:
+                    if self.down_since is None:
+                        self.down_since = time.time()
+                    if coming is None:
+                        coming = self._was_up or await asyncio.to_thread(_app_running)
+                    if coming and time.time() - self.down_since < _RESTART_WAIT:
+                        await asyncio.sleep(1.0)
+                        continue
+                    since = time.strftime("%H:%M:%S", time.localtime(self.down_since))
+                    what = (
+                        "the WZRD app is running but its engine isn't answering yet "
+                        "(still starting, or `tauri dev` is rebuilding it): call again in a minute"
+                        if await asyncio.to_thread(_app_running) else
+                        "start the WZRD engine first (wzrd-app Tauri shell, or headless: "
+                        "`render-core --scene <scene.json> --ws-addr 127.0.0.1:9123`)"
+                    )
+                    raise ToolError(f"engine unreachable since {since} at {self.uri} — {what}. ({exc})")
             self._conn = conn
+            self._was_up = True
             self.down_since = None
             self._reader = asyncio.create_task(self._read_loop(conn))
             # Declare actor identity once per session (never per call), then
@@ -589,12 +628,13 @@ def _name_clash(name: str, catalog: list[dict], labels: dict[str, str]) -> Optio
     return None
 
 
-# Effect read-outs, three depths of one descriptor (the catalog line, the spec, the spec + WGSL).
-# The catalog is deliberately rich: one orient read should be enough to pick ANY effect and set its
-# dials, so an agent rarely needs a second call. Only the prose and the shader wait for `ids`.
+# Effect read-outs. The library only grows, so no read lists it by default: the orient read counts
+# it (`_library_summary`), `find=` returns the matches as catalog entries (brief + every dial: enough
+# to pick one and set it), a library-only read lists the bare ids (`_render_effect_index`), and
+# `ids` gives one effect's spec, plus its WGSL at depth=full.
 
 #: Dials every library effect carries the same way (the surface-map picker and its 0..1 amount);
-#: said once in the catalog header instead of on 60 lines. `map_mode` differs per effect, so stays.
+#: said once in a header instead of on every entry. `map_mode` differs per effect, so stays.
 _SHARED_DIALS = ("map", "map_amount")
 
 #: Built-ins have no descriptor on disk: one brief per stills.BUILT_INS.
@@ -665,44 +705,89 @@ def _effect_sections() -> list[tuple[str, list[str]]]:
             for g in groups if isinstance(g, dict)] if isinstance(groups, list) else []
 
 
-def _render_effect_digest(catalog: list[dict]) -> str:
-    """The whole library, one entry per effect: id + display name, role, brief, then every dial with its
-    range, choices and default, grouped by the operator's picker sections."""
-    labels = _effect_labels()
+_UNFILED = "unfiled"
+_FIND_LIMIT = 20  # catalog entries one find= returns (about 300 chars each)
+_FIND_HINT = ('find="<words>" returns the shaders matching any of them (ids, the operator\'s names, briefs, '
+              "descriptions, sections), each with its brief and dials; ids=[…] gives one in full")
+
+
+def _by_section(catalog: list[dict]) -> list[tuple[str, list[dict]]]:
+    """The catalog in the operator's picker order: (section, effects) pairs, then the unfiled rest."""
     by_name = {e.get("name"): e for e in catalog}
-    lines = [
-        f"effect library ({len(catalog)}; id \"operator's name\" (role): brief / dials as name min–max =default, "
-        f"choices as 0 A|1 B). Every library effect also has `map` ({_map_choices()}; the show's surface maps, "
-        "the depth ones only with a depth map) and `map_amount` 0–1 =0 (how much map_mode applies; 0 = off). "
-        "Set only the dials you change; "
-        "scope=['effects'], ids=[…] adds what it's for, its audio dial and every dial's details:"
-    ]
-
-    def entry(e: dict) -> list[str]:
-        dials = [d for i in e.get("inputs", []) if i.get("name") not in _SHARED_DIALS
-                 for d in [_dial_compact(i)] if d]
-        return [f"  {_labelled(e.get('name'), labels)} ({_role(e)}): {_brief(e)}",
-                f"      {', '.join(dials) if dials else 'no dials'}"]
-
     seen: set = set()
+    out = []
     for section, names in _effect_sections():
         present = [by_name[n] for n in names if n in by_name and n not in seen]
-        if not present:
-            continue
-        lines.append(f" [{section}]")
-        for e in present:
-            seen.add(e.get("name"))
-            lines.extend(entry(e))
-    rest = sorted((e for e in catalog if e.get("name") not in seen), key=lambda e: (e.get("kind") == "builtin", e.get("name", "")))
-    if rest:
-        lines.append(" [not in a picker section]" if seen else "")
-        for e in rest:
-            lines.extend(entry(e))
-    return "\n".join(line for line in lines if line)
+        if present:
+            seen.update(e.get("name") for e in present)
+            out.append((section, present))
+    rest = sorted((e for e in catalog if e.get("name") not in seen),
+                  key=lambda e: (e.get("kind") == "builtin", e.get("name", "")))
+    return out + ([(_UNFILED, rest)] if rest else [])
 
 
-def _render_effect_spec(desc: dict, used_by: Optional[list[str]] = None) -> str:
-    """One effect in full, minus its shader: what it's for, its audio dial, every dial's details."""
+def _library_summary(catalog: list[dict]) -> str:
+    """All a scene read says about the library: its size and how to look into it."""
+    gens = sum(1 for e in catalog if _role(e) == "generator")
+    sections = ", ".join(f"{name} ({len(fx)})" for name, fx in _by_section(catalog))
+    fx = len(catalog) - gens
+    return (f"effect library: {len(catalog)} shaders ({fx} effect{'s' * (fx != 1)}, {gens} generator{'s' * (gens != 1)}) "
+            f"in sections {sections}. Not listed here: {_FIND_HINT}; scope=['effects'] lists every id.")
+
+
+def _render_effect_index(catalog: list[dict]) -> str:
+    """Every shader's id (+ the operator's name for it), by picker section: the browse rung under `find=`."""
+    labels = _effect_labels()
+    lines = [f"effect library ({len(catalog)} ids by picker section; the operator's name for one in quotes, "
+             f"(g) = generator). {_FIND_HINT}:"]
+    for section, fx in _by_section(catalog):
+        names = ", ".join(_labelled(e.get("name"), labels) + (" (g)" if _role(e) == "generator" else "") for e in fx)
+        lines.append(f" [{section}] {names}")
+    return "\n".join(lines)
+
+
+def _find_effects(catalog: list[dict], query: str) -> str:
+    """The shaders matching any word of *query*, best first, as catalog entries: id + display name, role and
+    section, brief, then every dial with its range, choices and default. A plain substring match: a word in
+    the id or the operator's name counts 3, in the brief 2, in the description, audio line or section 1."""
+    labels = _effect_labels()
+    terms = [t for t in re.split(r"[\s,]+", query.lower()) if t]
+    hits = []
+    for section, fx in _by_section(catalog):
+        for e in fx:
+            name = f"{e.get('name', '')} {labels.get(e.get('name'), '')}".lower()
+            brief = _brief(e).lower()
+            rest = f"{section} {e.get('description') or ''} {e.get('audio') or ''}".lower()
+            score = sum(3 if t in name else 2 if t in brief else 1 if t in rest else 0 for t in terms)
+            if score:
+                hits.append((score, section, e))
+    if not hits:
+        sections = ", ".join(name for name, _ in _by_section(catalog))
+        return (f"effect library: nothing matches {query!r} (ids, names, briefs, descriptions and sections of "
+                f"{len(catalog)} shaders). Try other words or a section name ({sections}); scope=['effects'] "
+                "lists every id.")
+    hits.sort(key=lambda h: -h[0])  # stable: equal scores keep the picker order
+    shown = hits[:_FIND_LIMIT]
+    count = f"the best {len(shown)} of {len(hits)} (more words rank them)" if len(hits) > len(shown) else str(len(hits))
+    lines = [
+        f"effect library, matching {query!r}: {count}. id \"operator's name\" (role, section): brief / dials as "
+        f"name min–max =default, choices as 0 A|1 B. Every library effect also has `map` ({_map_choices()}; the "
+        "show's surface maps, the depth ones only with a depth map) and `map_amount` 0–1 =0 (how much map_mode "
+        "applies; 0 = off). Set only the dials you change; ids=[…] adds what it's for, its audio dial and every "
+        "dial's details:"
+    ]
+    for _, section, e in shown:
+        dials = [d for i in e.get("inputs", []) if i.get("name") not in _SHARED_DIALS
+                 for d in [_dial_compact(i)] if d]
+        lines += [f"  {_labelled(e.get('name'), labels)} ({_role(e)}, {section}): {_brief(e)}",
+                  f"      {', '.join(dials) if dials else 'no dials'}"]
+    return "\n".join(lines)
+
+
+def _render_effect_spec(desc: dict, used_by: Optional[list[str]] = None, map_choices: bool = True) -> str:
+    """One effect in full, minus its shader: what it's for, its audio dial, every dial's details.
+    *map_choices* False leaves the surface-map list out (the orient read prints it once, in the
+    header of its in-design section, instead of once per effect)."""
     head = f"effect {_labelled(desc.get('name'), _effect_labels())} ({desc.get('kind')} {_role(desc)}): {_brief(desc)}"
     if used_by:
         head += f"  [used by {', '.join(used_by)}]"
@@ -731,7 +816,8 @@ def _render_effect_spec(desc: dict, used_by: Optional[list[str]] = None) -> str:
             parts.append("integrated (ride it freely, the phase never jumps)")
         ui = i.get("ui") or {}
         if ui.get("picks") == "map":
-            parts.append(f"picks a surface map: {_map_choices()}")
+            parts.append(f"picks a surface map: {_map_choices()}" if map_choices
+                         else "picks a surface map (listed in this section's header)")
         if ui.get("show_when"):
             parts.append("only matters when " + ", ".join(f"{k} in {v}" for k, v in ui["show_when"].items()))
         if ui.get("blend"):
@@ -934,32 +1020,33 @@ async def get_scene_context(
     depth: Literal["digest", "full"] = "digest",
     ids: Optional[list[str]] = None,
     since_rev: Optional[int] = None,
+    find: Optional[str] = None,
 ) -> str:
-    """Read the current engine/scene state. CALL THIS FIRST on every operator
-    command — it reflects the human's UI edits the instant they hit the
-    engine (reads engine memory, never disk).
+    """Read the engine's scene as it is now, the operator's UI edits included
+    (engine memory, never disk). Call it first on every operator command.
 
-    Omit everything for the orient call: every region with its labels +
-    groups, every layer as a one-liner with resolved targets and, in
-    quotes, the name the operator gave it (the design: the draft you write;
-    write by id, call it by that name), what is on the wall now (the live leg, read-only;
-    the clip a layer plays is its image.clip), the show's
-    clips, live driver values, the full spec of each effect the design
-    plays now, and the whole effect library (each effect's brief and every
-    dial with range, choices and default, so you can pick and set any of
-    them straight away), plus a status header and recent changes. Later
-    reads: pass since_rev, or scope to the facets the task touches.
+    No arguments = the orient read: every region with its labels and groups;
+    every design layer as a one-liner with its resolved targets and, in quotes,
+    the name the operator gave it (write by id, call it by that name); what is
+    on the wall now (the live leg, read-only; the clip a layer plays is its
+    image.clip); the show's clips; live driver values; the full spec of each
+    effect the design plays; a status header and recent changes. The effect
+    library is counted, not listed: it keeps growing.
 
-    Drill with ids: scope=["effects"], ids=["caustics"] → what it's for,
-    its audio dial and each dial's details (ids also take the operator's
-    names); depth="full" adds the WGSL (needs ids). depth="full" always
-    needs a scope; on layers it is each layer's JSON.
+    The library: find="fire smoke" returns the shaders matching any of the
+    words (ids, the operator's names, briefs, descriptions, picker sections),
+    best first, each with its brief and every dial (range, choices, default):
+    enough to pick one and set it. scope=["effects"] alone lists every id by
+    picker section.
 
-    since_rev: elide facet sections with no changes after that rev (use the
-    rev a previous call returned). On engine restart or ring wrap you get a
-    full digest with an explicit note — never a silently-partial diff.
+    Later reads: `since_rev` (the rev a previous call returned) leaves out the
+    facets unchanged since then; after an engine restart or ring wrap you get
+    the full digest with a note. `scope` narrows to facets. `ids` drills:
+    scope=["effects"], ids=["caustics"] → what it's for, its audio dial and each
+    dial's details (ids also take the operator's names). depth="full" needs a
+    scope: on effects (with ids) it adds the WGSL, on layers each layer's JSON.
     """
-    scopes = list(scope) if scope else list(_FACETS)
+    scopes = list(scope) if scope else ["effects"] if find else list(_FACETS)
     for s in scopes:
         if s not in _FACETS:
             raise ToolError(f"unknown facet {s!r}; valid: {', '.join(_FACETS)}")
@@ -1043,16 +1130,22 @@ async def get_scene_context(
                 sections.append(_render_effect_full(desc) if depth == "full"
                                 else _render_effect_spec(desc, in_use.get(n)))
         else:
-            # The orient read: the specs of what the design plays now (the dials the next ask
-            # most likely turns), then the whole library at catalog depth. The specs ride with
-            # the layers they belong to, so a library-only read (a crowd Maker's) stays library.
             catalog = (await _client.request("effect.describe", {})).get("effects", [])
-            by_name = {e.get("name"): e for e in catalog}
-            used = [by_name[n] for n in in_use if n in by_name] if "layers" in scopes else []
-            if used:
-                sections.append("effects in the design now:\n" + "\n".join(
-                    _render_effect_spec(e, in_use[e["name"]]) for e in used))
-            sections.append(_render_effect_digest(catalog))
+            if find:
+                sections.append(_find_effects(catalog, find))
+            elif "layers" in scopes:
+                # A scene read: the specs of what the design plays now (the dials the next ask most
+                # likely turns), and one line on the library. The specs ride with the layers they
+                # belong to, so a library-only read (a crowd Maker's) says nothing of the design.
+                by_name = {e.get("name"): e for e in catalog}
+                used = [by_name[n] for n in in_use if n in by_name]
+                if used:
+                    sections.append(
+                        f"effects in the design now (a `map` dial picks a surface map: {_map_choices()}):\n"
+                        + "\n".join(_render_effect_spec(e, in_use[e["name"]], map_choices=False) for e in used))
+                sections.append(_library_summary(catalog))
+            else:
+                sections.append(_render_effect_index(catalog))
 
     if "drivers" in scopes:
         # One-shot subscription — drivers/audio are 10-30 Hz channels; a
@@ -1069,8 +1162,11 @@ async def get_scene_context(
             await _client.request(
                 "telemetry.subscribe", {"channels": _STANDING_CHANNELS}
             )
-        lines = ["drivers (design leg, live values):"]
+        # Constant dials are already in the layer lines: only what moves (or is held) is news.
+        lines = ["drivers (design leg, live values; constant dials are in the layer lines):"]
         for r in (rows or {}).get("drivers", []):
+            if str(r.get("source", "")).startswith("const(") and not r.get("overridden"):
+                continue
             ov = " [override]" if r.get("overridden") else ""
             lines.append(
                 f"  {r.get('layer_id')}.{r.get('param_name')} = "
@@ -1100,30 +1196,27 @@ async def upsert_layer(
     id: str,
     layer: Annotated[dict[str, Any], Field(json_schema_extra=_LAYER_SCHEMA)],
 ) -> list:
-    """Create or replace ONE layer in the design scene (facet: layers).
-    The rest of the scene never enters context: this does an engine-side
-    read → splice → compare-and-swap write, and rejects with a re-read
-    instruction if the design moved since (retry by calling again).
+    """Create or replace one layer of the design scene (facet: layers); the rest
+    of the scene stays as it is. If the design moved since your read, the write
+    is rejected: read again and retry. Design only: going live is the operator's
+    TAKE, and mid-set the design is their cue space (deliver with add_to_deck).
 
-    `layer` is the full layer object: {"select": {...}, "effect": "name",
-    "params": {...}} — the `id` field is set from the id argument. Check the
-    probe verdict in the reply before reporting success; a thumbnail of the
-    design composite rides along when shaders were rebuilt.
+    `layer` is the whole layer: {"select": {...}, "effect": "name", "params":
+    {...}} (its id comes from `id`). The reply carries the probe verdict, and a
+    thumbnail of the design composite when shaders were rebuilt: read it before
+    reporting success.
 
-    Playing a clip on a region: effect "videoClip" (or any
-    effect declaring an `image` input) with
-    params {"image": {"clip": "generated/tf_0412.mov", "placement": "region",
-    "rate": 1.0}, "gain": 1.0}. `clip` is an absolute path (library
-    clips) or relative to the scene dir — take it from the clips list
-    get_scene_context prints. "region" (default) fits the
-    clip into each target region's source_box ("contain", never stretched);
-    "canvas" plays it full-frame cut by the mask. The playhead is the leg's
-    clock × rate, looping. A clip that can't load comes back as a WARNING —
-    that layer draws nothing; fix the path rather than reporting success.
+    A clip on a region: effect "videoClip" (or any effect with an `image` input)
+    and params {"image": {"clip": "generated/tf_0412.mov", "placement": "region",
+    "rate": 1.0}, "gain": 1.0}. `clip` is an absolute path or relative to the
+    show folder: take it from the clips get_scene_context lists. placement
+    "region" (default) contain-fits the clip into each target region's box;
+    "canvas" plays it full-frame, cut by the mask. A clip that can't load comes
+    back as a WARNING and that layer draws nothing: fix the path.
 
-    A generator through a clip effect: add "stages": [{"id": "src", "effect":
-    "<generator>", "params": {...}}]; the layer's effect then reads it as its
-    image instead of a clip. Works on design only; going live stays the operator's TAKE.
+    A generator through a clip effect: "stages": [{"id": "src", "effect":
+    "<generator>", "params": {...}}]; the layer's effect reads the stage as its
+    image instead of a clip.
     """
     state = await _client.request("scene.getState", {})
     try:
@@ -1174,8 +1267,8 @@ async def set_params(
 ) -> list:
     """Change some dials of ONE design layer and keep everything else (facet: layers):
     "slower", "warmer", "put the bloom on the kick" without restating the layer.
-    Dial names are checked against the effect's (get_scene_context lists every
-    effect's dials). Same compare-and-swap write and probe verdict as upsert_layer;
+    Dial names are checked against the effect's (get_scene_context lists the
+    dials of every effect the design plays). Same compare-and-swap write and probe verdict as upsert_layer;
     to change the effect, the target or the stages, use upsert_layer.
 
     If the operator holds a dial on a mixer knob, the reply says so: their value
@@ -1256,51 +1349,39 @@ async def upsert_effect(
 ) -> list:
     """Write or update a shader in the library every show shares (facet: effects).
 
-    Decide its role first; the descriptor decides where the operator finds it:
-    - EFFECT: changes incoming pixels. Declare a clip input,
-      {"name": "image", "type": "image"}, and read it with `sample_image(uv)`.
-      It lands on the app's Effects tab and is dark until a clip plays through it.
-    - GENERATOR: makes its picture from nothing. Declare no such input. It lands on
-      the Generators tab and plays from a deck slot like a clip.
-    Skill live-engine has the details.
+    The descriptor decides what it is and where the operator finds it:
+    - EFFECT: changes incoming pixels. Declare {"name": "image", "type": "image"}
+      and read it with `sample_image(uv)`. Effects tab; dark until a clip plays
+      through it.
+    - GENERATOR: makes its own picture. No such input. Generators tab; plays from
+      a deck slot like a clip.
 
-    `name` is the shader's fixed id and folder name: 1-64 ASCII letters, digits, `_` or `-`
-    (e.g. "emberRain" or "ember_rain"; "ember.rain" or "Ember Rain" is refused). For a new
-    shader pick a readable, specific one; a taken id is refused, because the library is shared and writing over a shader would
-    change it in every show. To change an existing one, including your next iteration
-    of one you just made, pass update=True. The operator may have given a shader a
-    display name and will call it that; get_scene_context(scope=["effects"]) lists
-    both, so match their words against those names. Renaming is theirs, in the app.
+    `name` is the shader's fixed id and folder: 1-64 ASCII letters, digits, `_`
+    or `-` ("ember_rain"; "Ember Rain" is refused). A new shader needs a free,
+    specific id: the library is shared, so a taken one is refused. Every later
+    write of the same shader, your own next iteration included, passes
+    update=True. The operator may call a shader by the display name they gave
+    it: get_scene_context(scope=["effects"]) lists both. Renaming is theirs, in
+    the app.
 
-    The engine
-    naga-validates FIRST (a broken shader returns line-mapped
-    diagnostics and touches nothing), then re-applies the design scene so
-    the new pipeline is pre-flight probed — the reply carries the verdict
-    (green/yellow/orange, the operator's cost cue for this effect alone, or
-    red) plus a thumbnail of the design composite: you SEE what you made.
-    Red = refused (can't hold 30 fps even alone) — simplify and retry.
+    `wgsl` is the body only: `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>`
+    (premultiplied RGBA, additive). What it can call: skill live-engine,
+    "Writing a WGSL effect". `descriptor`, e.g. {"brief": "Embers drifting up
+    from the bright parts", "description": "…", "audio": "gain (a kick flares
+    the embers)", "inputs": [{"name": "rate", "type": "float", "default": 1.0,
+    "min": 0, "max": 8}, {"name": "tint", "type": "color", "default": "#ffffff"}]}.
 
-    `wgsl` is the body only: implement `fn effect(uv: vec2<f32>, mask: f32)
-    -> vec4<f32>` (premultiplied RGBA, additive). What the body can call
-    (`state.*`, `f_param`, `sample_image`, region and surface reads): skill
-    live-engine, "Writing a WGSL effect". `descriptor` declares typed inputs
-    and the words other agents and the operator find it by:
-    {"brief": "Embers drifting up from the bright parts",
-    "description": "…", "audio": "gain (a kick flares the embers)",
-    "inputs": [{"name": "rate", "type": "float", "default": 1.0, "min": 0,
-    "max": 8}, {"name": "tint", "type": "color", "default": "#ffffff"}]}.
-
-    The probe, its thumbnail and a memory shader's film run only when a design
-    layer uses this effect. Mid-set the design is the operator's, so look with
-    view_media(["effect:<id>"], at=[…]) instead: frames, `lit` and, for a memory,
-    its diagnosis, all off the draft. Otherwise a design layer on it (upsert_layer)
-    adds the verdict on each iteration; the thumbnail is one frame (black for a
-    clip effect).
-
-    A shader that defines `fn update(uv)` (memory) is judged by a film: 10 s
-    simulated offscreen, frames at 1, 3 and 10 s plus one line `memory: steady |
-    grows | dies | blew up`; anything but steady is a bug to fix before reporting
-    success.
+    The shader is validated first: a broken one returns line-mapped errors and
+    writes nothing. When a design layer uses the effect, the design is
+    re-applied and probed, and the reply carries the verdict (green / yellow /
+    orange = the operator's cost cue for this effect alone; red = refused, it
+    can't hold 30 fps even alone: simplify) and a thumbnail of the design
+    composite (one frame; black for a clip effect). A memory shader (one that
+    defines `fn update(uv)`) is judged by a 10 s film instead: frames at 1, 3
+    and 10 s and one line `memory: steady | grows | dies | blew up`; anything
+    but steady is a bug to fix. With no design layer on it (always, mid-set: the
+    design is the operator's), look with view_media(["effect:<id>"], at=[…]):
+    frames, `lit` and a memory's diagnosis, off the draft.
     """
     catalog = (await _client.request("effect.describe", {})).get("effects", [])
     if update:

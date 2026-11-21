@@ -1,31 +1,259 @@
 {
-  "brief": "A blazing sun flare",
   "audio": "gain (audio.band low, range ~[0.7, 1.3]); built in, scaled by react: a low-band kick swells the core and sends a flare ring out along the rays, the high band shimmers the filaments, the low band breathes the corona",
+  "brief": "A blazing sun flare",
   "description": "Generator: a blazing sun flare. A white-hot core, a gold corona and slow filamentary rays reaching out and falling to black; modes for a classic sun, a total eclipse (black disc, only the corona ring and streamers) and a sharp starburst. Temperature runs red dwarf, gold sun, white, blue giant; palettes for ice and a magenta nebula. Relief on the wall looks lit by the sun (raking light) and edges glint where rays cross them. Sun, star, solar, corona, eclipse, flare, rays, starburst, light burst.",
   "inputs": [
-    {"name": "style", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Sun", "Eclipse", "Starburst"], "section": "Look"}},
-    {"name": "core_size", "type": "float", "default": 0.07, "min": 0.01, "max": 0.3, "step": 0.005},
-    {"name": "reach", "type": "float", "default": 0.48, "min": 0.15, "max": 1.2, "step": 0.01},
-    {"name": "ray_density", "type": "float", "default": 16, "min": 2, "max": 30, "step": 0.1},
-    {"name": "ray_length", "type": "float", "default": 0.75, "min": 0, "max": 1, "step": 0.01},
-    {"name": "ray_sharpness", "type": "float", "default": 12, "min": 2, "max": 24, "step": 0.1},
-    {"name": "warp", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01, "widget": "hidden"},
-    {"name": "octaves", "type": "float", "default": 4, "min": 3, "max": 5, "step": 0.01, "widget": "hidden"},
-    {"name": "speed", "type": "float", "default": 1, "min": 0, "max": 4, "step": 0.01, "integrate": true, "ui": {"section": "Motion"}},
-    {"name": "palette", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Sun", "Cold", "Magenta nebula", "Custom"], "section": "Colour"}},
-    {"name": "temperature", "type": "float", "default": 0.33, "min": 0, "max": 1, "step": 0.01, "ui": {"show_when": {"palette": [0, 1, 2]}}},
-    {"name": "inner_color", "type": "color", "default": "#ffd27a", "ui": {"show_when": {"palette": [3]}}},
-    {"name": "outer_color", "type": "color", "default": "#e0301e", "ui": {"show_when": {"palette": [3]}}},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "frame", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Region", "Canvas"], "section": "Frame"}},
-    {"name": "cx", "type": "float", "default": 0, "min": -0.5, "max": 0.5, "step": 0.01},
-    {"name": "cy", "type": "float", "default": 0, "min": -0.5, "max": 0.5, "step": 0.01},
-    {"name": "rake", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Wall"}, "widget": "hidden"},
-    {"name": "catch", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01, "widget": "hidden"},
-    {"name": "react", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Audio"}},
-    {"name": "map", "type": "float", "default": 0, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
-    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp", "Drive"]}},
-    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "style",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Sun",
+          "Eclipse",
+          "Starburst"
+        ],
+        "section": "Look"
+      }
+    },
+    {
+      "default": 0.048032515155950126,
+      "max": 0.3,
+      "min": 0.01,
+      "name": "core_size",
+      "step": 0.005,
+      "type": "float"
+    },
+    {
+      "default": 0.8641092082796282,
+      "max": 1.2,
+      "min": 0.15,
+      "name": "reach",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 9.764418658088236,
+      "max": 30,
+      "min": 2,
+      "name": "ray_density",
+      "step": 0.1,
+      "type": "float"
+    },
+    {
+      "default": 0.7581284466911765,
+      "max": 1,
+      "min": 0,
+      "name": "ray_length",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 17.05422794117647,
+      "max": 24,
+      "min": 2,
+      "name": "ray_sharpness",
+      "step": 0.1,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "warp",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 4,
+      "max": 5,
+      "min": 3,
+      "name": "octaves",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1.1741153492647058,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Motion"
+      }
+    },
+    {
+      "default": 0,
+      "max": 3,
+      "min": 0,
+      "name": "palette",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Sun",
+          "Cold",
+          "Magenta nebula",
+          "Custom"
+        ],
+        "section": "Colour"
+      }
+    },
+    {
+      "default": 0.3784754136029412,
+      "max": 1,
+      "min": 0,
+      "name": "temperature",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "palette": [
+            0,
+            1,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "default": "#ffd27a",
+      "name": "inner_color",
+      "type": "color",
+      "ui": {
+        "show_when": {
+          "palette": [
+            3
+          ]
+        }
+      }
+    },
+    {
+      "default": "#e0301e",
+      "name": "outer_color",
+      "type": "color",
+      "ui": {
+        "show_when": {
+          "palette": [
+            3
+          ]
+        }
+      }
+    },
+    {
+      "default": 0.9716796875,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "frame",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Region",
+          "Canvas"
+        ],
+        "section": "Frame"
+      }
+    },
+    {
+      "default": 0,
+      "max": 0.5,
+      "min": -0.5,
+      "name": "cx",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 0.5,
+      "min": -0.5,
+      "name": "cy",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "rake",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Wall"
+      },
+      "widget": "hidden"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "catch",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 2,
+      "max": 3,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Warp",
+          "Drive"
+        ]
+      }
+    },
+    {
+      "default": 0.8442957261029411,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
   ],
   "name": "solarFlare"
 }

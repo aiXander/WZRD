@@ -17,6 +17,34 @@
         "regionStutter",
         "clipShatter"
       ]
+    },
+    {
+      "name": "Style worlds",
+      "effects": [
+        "rotoCel",
+        "linocut",
+        "comic",
+        "embroider",
+        "impastoDabs",
+        "sequinCloth",
+        "looseThreads"
+      ]
+    },
+    {
+      "name": "Stadsmakers",
+      "effects": [
+        "emberFlutes",
+        "eclipseBowls",
+        "ferroPrism",
+        "thermalHalo",
+        "glassLobes",
+        "shadowLamp",
+        "colourShadows",
+        "thinFilmPools",
+        "emberDrapes",
+        "roomLight",
+        "lampReveal"
+      ]
     }
   ]
 }

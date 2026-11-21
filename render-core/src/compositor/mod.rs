@@ -38,13 +38,13 @@ use std::time::Instant;
 use crate::drivers::{ClipFadeSpec, FrameContext, ParamOverrides, PickRate, ScalarValue};
 use crate::telemetry::DriverRow;
 use crate::effects::{
-    Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImageDefault, ImageFit, ImageParam, ImagePlace, ImagePlacement, ImageRotate,
+    Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImageDefault, ImageFit, ImageParam, ImagePlace, ImagePlacement, ImageRotate, MAX_MIRROR_BLEND,
     InlineEffectSpec, Integrate, IntegrateClock, MemoryShape, MAX_SCALAR_PARAMS,
 };
 use crate::gpu::{
     layer_bind_group, post_bind_group, white_mask_bind_group, FrameStateGpu, GpuContext, ImageEncoding, ImageRect, RegionIdentity, LayerParamsGpu,
     PassTextures,
-    BUILTIN_PIPELINE_KEY, IMAGE_MIRROR_X, IMAGE_MIRROR_Y, IMAGE_TRANSPOSE,
+    BUILTIN_PIPELINE_KEY, IMAGE_MIRROR_X, IMAGE_MIRROR_Y, IMAGE_READ_FLIP_X, IMAGE_READ_FLIP_Y, IMAGE_TRANSPOSE,
 };
 use crate::memory::{self, Memory, SharedMemory, SharedSlots, Slots};
 use crate::prepare::{Bake, BakeKey};
@@ -145,6 +145,12 @@ pub struct LayerPass {
     /// slots' *other* texture: last frame's values once the tick flips the pair, what
     /// the tick reads through. Swapped with them each frame the tick runs.
     slots_alt: Option<(wgpu::BindGroup, Option<wgpu::BindGroup>)>,
+    /// Index into `PassPlan::softs`: the layer's soft image (`sample_image_blur`),
+    /// binding 14 of every group above.
+    soft: Option<usize>,
+    /// The group the soft image's writer draws this pass through: its uniforms and
+    /// its image, binding 14 the dummy.
+    soften: Option<wgpu::BindGroup>,
 
     /// This pass's `LayerParams` slot in the plan's uniform buffer (slot 0
     /// is the FrameState); its bind group points at that offset.
@@ -192,7 +198,8 @@ struct LayerFade {
 /// given fades of its own.
 struct RetiringLayers {
     plan: Box<PassPlan>,
-    /// A feed's piece leaves under its own overrides; otherwise the owning leg's apply.
+    /// The pins it plays out under: a feed's piece its own, layers leaving a plan a
+    /// copy of the leg's at the edit (`begin_clip_fades`); `None` = the leg's live table.
     overrides: Option<Arc<ParamOverrides>>,
     seconds: f32,
     mode: u32,
@@ -316,6 +323,9 @@ struct LayerMemory {
     /// Steps a frame and scale (K13): a change of either is a new shape, so it
     /// starts over too.
     shape: MemoryShape,
+    /// The effect calls `sample_feedback_blur`: the pair keeps mips (a change starts
+    /// it over, like the shape).
+    mips: bool,
     /// The memory in canvas pixels `[x0, y0, x1, y1]` ([`memory::memory_rect`]) and
     /// the canvas it was cut from: either changing starts it over.
     rect: [u32; 4],
@@ -332,6 +342,19 @@ struct LayerMemory {
     drawn: bool,
     run: bool,
     age: u32,
+}
+
+/// One layer's soft image in this plan (`sample_image_blur`): made with the plan for a
+/// layer (or stage, or master effect) whose effect calls it, never shared between
+/// plans (a retiring plan keeps drawing from its own).
+struct LayerSoft {
+    soft: crate::mips::SoftImage,
+    /// This frame (last tick): some pass of the layer runs its effect and the leg
+    /// renders, so the copy and its mips run ([`PassPlan::encode_soft`]).
+    drawn: bool,
+    /// The effect's `"gates_blur"` dials (indices into a pass's `scalars`): while
+    /// all of them read 0 the soft image is skipped. Empty = always drawn.
+    gates: Vec<usize>,
 }
 
 /// shader-memory K12 (M2): one layer's 64 slots in this plan. Made with the plan (2 KB)
@@ -399,6 +422,8 @@ pub struct PassPlan {
     slot_sets: Vec<LayerSlots>,
     /// shader-memory P1–P3: one per layer (or stage) whose effect defines `prepare`.
     bakes: Vec<LayerBake>,
+    /// One per layer (or stage, or master effect) whose effect calls `sample_image_blur`.
+    softs: Vec<LayerSoft>,
     /// Transport seconds the last tick advanced, clamped (K8): `state.dt`.
     dt: f32,
     /// `--still`'s memory diagnosis is running: the update marks NaN/Inf (K14).
@@ -653,10 +678,29 @@ impl PassPlan {
         let (main, read) = pair(false);
         let alt = slots.is_some().then(|| pair(true));
         drop(mem);
+        // The soft image's writer reads the pass's image through a group that binds
+        // nothing else of the layer's (the soft image itself is its target).
+        let soften = pass.soft.map(|_| {
+            let (image, from) = self.pass_images(pass);
+            let (image, from) = (image.as_ref().map(|s| s.view()), from.as_ref().map(|s| s.view()));
+            self.uniforms.bind_group(gpu, pass.binding(), image, from, PassTextures::default())
+        });
         let pass = &mut self.layer_passes[k];
         pass.bind_group = main;
         pass.memory_read = read;
         pass.slots_alt = alt;
+        pass.soften = soften;
+    }
+
+    /// A pass's image and the one its clip fade is leaving, locked.
+    fn pass_images(&self, pass: &LayerPass) -> (Option<MutexGuard<'_, ImageSource>>, Option<MutexGuard<'_, ImageSource>>) {
+        let source = pass.image.map(|(i, ..)| self.images[i].source());
+        let from = pass
+            .fade
+            .and_then(|f| self.fades[f.slot].as_ref())
+            .and_then(|f| f.outgoing.as_ref())
+            .map(LayerImage::source);
+        (source, from)
     }
 
     fn bind_group_reading(
@@ -667,13 +711,9 @@ impl PassPlan {
         slots: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         let prepared = pass.bake.and_then(|b| self.bakes[b].shown.as_ref()).map(|b| b.view());
-        let source = pass.image.map(|(i, ..)| self.images[i].source());
-        let from = pass
-            .fade
-            .and_then(|f| self.fades[f.slot].as_ref())
-            .and_then(|f| f.outgoing.as_ref())
-            .map(LayerImage::source);
-        let textures = PassTextures { feedback, prepared, slots };
+        let (source, from) = self.pass_images(pass);
+        let soft = pass.soft.map(|s| self.softs[s].soft.view());
+        let textures = PassTextures { feedback, prepared, slots, soft };
         let (image, from) = (source.as_ref().map(|s| s.view()), from.as_ref().map(|s| s.view()));
         self.uniforms.bind_group(gpu, pass.binding(), image, from, textures)
     }
@@ -866,6 +906,24 @@ impl PassPlan {
 
         self.tick_memories(gpu, upload);
         self.tick_slots(upload);
+        // A soft image is remade on the frames its layer's effect runs and one of
+        // the dials that gate its blur (if it names any) is up.
+        let stages_only = self.stages_only;
+        for (s, soft) in self.softs.iter_mut().enumerate() {
+            soft.drawn = upload
+                && self.layer_passes.iter().any(|p| {
+                    p.soft == Some(s)
+                        && p.active
+                        && p.opacity > 0.0
+                        && !p.bypass
+                        && (p.stage.is_some() || !stages_only)
+                        && (soft.gates.is_empty()
+                            || soft.gates.iter().any(|&i| {
+                                let ridden = p.scalar_names.get(i).and_then(|n| overrides.get(&p.layer_id, n));
+                                ridden.or_else(|| p.scalars.get(i).map(|v| v.eval(ctx))).is_some_and(|v| v != 0.0)
+                            }))
+                });
+        }
 
         // D1: integrate every tick, whether or not this frame uploads.
         for k in 0..self.integrators.len() {

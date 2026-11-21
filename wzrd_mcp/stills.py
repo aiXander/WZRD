@@ -180,11 +180,13 @@ async def render(
     surface: Optional[float] = None,
     scale: float = 0.5,
     timeout: float = TIMEOUT,
+    audio: Optional[tuple[float, float, float]] = None,
 ) -> dict:
     """Render `scene` (a `piece`) at the moments `at` (seconds). Returns `still.json`
     with `images`: one RGB PIL image per still, in `stills` order. `surface` None keeps
     the binary's default (the Show stage's PREVIEW view); 0 = the projector signal, 1 = the
-    wall. Raises StillFailed."""
+    wall. `audio` = the (low, mid, high) levels the scene hears, None = every band at 1.
+    Raises StillFailed."""
     from wzrd.wall_model import engine_binary
 
     binary = engine_binary()
@@ -205,6 +207,8 @@ async def render(
                    "--at", ",".join("%g" % t for t in at), "--out", out_dir, "--scale", "%g" % scale, "--no-cost"]
         if surface is not None:
             command += ["--surface", "%g" % surface]
+        if audio is not None:
+            command += ["--audio", ",".join("%g" % v for v in audio)]
         if shutil.which("nice"):  # it may run beside a projector; K11's pacing guards the GPU
             command = ["nice", "-n", "10", *command]
         proc = await asyncio.create_subprocess_exec(

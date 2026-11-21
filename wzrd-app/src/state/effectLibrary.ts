@@ -13,10 +13,12 @@
 // every show's decks link to it. Rename only sets the display name in `labels`,
 // so it can't break a link, in this show or another, on the wall or not. Agents read
 // `labels` too (`wzrd_mcp/engine_tools.py`), so the operator's name is the one they
-// can use when asking for a change. Delete acts on the folder and refuses while
-// either leg runs the effect (a layer, a chain stage or a master effect).
+// can use when asking for a change. Delete acts on the folder: it takes the effect off
+// the cue, the master FX and this show's decks first, and refuses only while a wall layer runs it.
 
-import { generatorSlotCount, layerName } from './decks';
+import { askConfirm } from '../ui/ConfirmDialog';
+import { stripEffectFromCue } from './actions';
+import { dropGeneratorSlots, layerName } from './decks';
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import {
@@ -279,19 +281,13 @@ function layersUsing(json: string, name: string): string[] {
   return effectUsers(parseScene(json), name).layers;
 }
 
-/** Delete refuses while either leg runs the effect anywhere: a layer's own effect, a
- *  chain stage or a master effect. The toast says what holds it. */
-function inUse(name: string): boolean {
-  const st = useStore.getState();
-  const live = effectUsers(parseScene(st.liveSceneJson), name);
-  if (live.layers.length || live.master) {
-    toast(`${displayName(name)} is playing on LIVE — change it once it's off the wall`, 'warn');
-    return true;
-  }
-  const draft = effectUsers(parseScene(st.sceneJson), name);
-  const holders = [...draft.layers.map((id) => layerName(id)), ...(draft.master ? ['the master FX'] : [])];
-  if (!holders.length) return false;
-  toast(`${displayName(name)} is on ${holders.join(', ')} — take it off there first`, 'warn');
+/** Delete refuses only while a wall layer runs the effect: taking it off there would
+ *  change what the audience sees. Everywhere else (the cue, the master FX, the decks)
+ *  delete takes it off itself. The toast names what holds it. */
+function onWall(name: string): boolean {
+  const live = effectUsers(parseScene(useStore.getState().liveSceneJson), name).layers;
+  if (!live.length) return false;
+  toast(`${displayName(name)} is playing on LIVE on ${live.map((id) => layerName(id)).join(', ')} — delete it once it's off the wall`, 'warn');
   return true;
 }
 
@@ -314,8 +310,19 @@ export function renameEffect(id: string, display: string) {
   });
 }
 
+/** Delete a shader from WZRD itself, not from a layer: its file leaves the effects
+ *  library every show shares, so it goes missing in all shows. Asks first, then takes it
+ *  off every cue layer, the master FX and this show's deck slots, so cycling the picker
+ *  and deleting the one just tried works in one go (the picker stays open). */
 export async function deleteEffect(name: string) {
-  if (inUse(name)) return;
+  if (onWall(name)) return;
+  const ok = await askConfirm({
+    title: `Delete “${displayName(name)}” from WZRD?`,
+    body: 'This removes the effect entirely: it comes off every cue layer, the master FX and this show’s deck slots. The effects library is shared, so it disappears from every show: other shows that use it lose it too.',
+  });
+  if (!ok || onWall(name)) return;
+  stripEffectFromCue(name);
+  const slots = await dropGeneratorSlots(name);
   let saved: { wgsl: string; descriptor: string | null } | null = null;
   try {
     saved = await readEffect(name);
@@ -328,7 +335,8 @@ export async function deleteEffect(name: string) {
   try {
     await effectRemove(name);
   } catch (e) {
-    toast(`Delete failed: ${e}`, 'bad');
+    void slots.restore();
+    toast(`Delete failed: ${e} — ⌘Z puts it back on the cue`, 'bad');
     return;
   }
   edit((d) => {
@@ -338,27 +346,30 @@ export async function deleteEffect(name: string) {
   });
   await refreshCatalogAndFiles();
   // Only this show's decks: they live per show, and the library is shared.
-  const slots = generatorSlotCount(name);
-  toast(`Deleted ${shown}${slots ? ` · ${slots} deck slot${slots === 1 ? '' : 's'} now say “shader gone”` : ''}`, 'info', {
+  const n = slots.count;
+  toast(`Deleted ${shown}${n ? ` and its ${n} deck slot${n === 1 ? '' : 's'}` : ''}`, 'info', {
     action: saved
       ? {
           label: 'Undo',
-          run: () => void restoreEffect(name, saved!, group, label),
+          run: () => void restoreEffect(name, saved!, group, label).then((ok) => ok && slots.restore()),
         }
       : undefined,
   });
 }
 
-async function restoreEffect(name: string, saved: { wgsl: string; descriptor: string | null }, group: string | null, label?: string) {
+/** Undo of a delete: the shader back on disk, filed and named as it was. Its layers come
+ *  back with ⌘Z (the strip was one scene commit). */
+async function restoreEffect(name: string, saved: { wgsl: string; descriptor: string | null }, group: string | null, label?: string): Promise<boolean> {
   try {
     await effectUpsert(name, saved.wgsl, saved.descriptor ? JSON.parse(saved.descriptor) : null);
   } catch (e) {
     toast(`Undo failed: ${e}`, 'bad');
-    return;
+    return false;
   }
   if (group) moveEffect(name, group);
   if (label) renameEffect(name, label);
   await refreshCatalogAndFiles();
+  return true;
 }
 
 async function refreshCatalogAndFiles() {

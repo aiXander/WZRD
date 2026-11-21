@@ -24,20 +24,29 @@ persona, workflow and prompt formulas now live in the skills.
 | 2. On demand | `skills/<name>/SKILL.md` — one workflow or craft guide | loaded per job |
 | 3. Deeper | `skills/<name>/references/*.md` — named by the SKILL.md body | loaded per branch |
 
-Why a job map rather than a skills index: Claude Code defers MCP tool schemas (tool search), so the model sees only the bare tool **names** until it loads one — the map is what tells it which tool and skill a job needs. Every agent-visible tool and every skill must appear in `_JOB_MAP` (boot warns on stderr, `test.py mcp` fails); a skill name it doesn't know is a boot failure. A tool the preamble itself introduces (`report_feedback`, `view_media`, `show_info`) counts as mapped and needs no job line of its own.
+Why a job map rather than a skills index: Claude Code defers MCP tool schemas (tool search), so the model sees only the bare tool **names** until it loads one — the map is what tells it which tool and skill a job needs. Every agent-visible tool and every skill must appear in `_JOB_MAP` (boot warns on stderr, `test.py mcp` fails); a skill name it doesn't know is a boot failure. A tool the preamble itself introduces (`report_feedback`, `view_media`, `show_info`) counts as mapped and needs no job line of its own. Each tool is named once, under its main job; a job's skill names the tools it borrows.
+
+**The instructions must fit in 4,096 characters.** Claude Code shows the model only that much of a server's instructions and drops the rest silently, from the bottom: with a longer text the last job lines (engine edits, shader writing, deck delivery) never reached the agent, and nothing errored. `server.INSTRUCTIONS_LIMIT` holds the number, boot warns on stderr and `test.py mcp` fails past it. To make room, shorten a job line or move craft into its skill; tool descriptions are not cut.
 
 **One home per fact.** A rule stated in the always-on preamble (the show changing under you, report_feedback, where generators write) is not restated in skills; a tool's reply fields and arg semantics live in its docstring, and skills point there instead of re-explaining them (e.g. `check_frames`'s flash/haze/loop_seam); the WGSL prelude API lives in skill `live-engine` alone (`upsert_effect`'s docstring points to it). Skills are served over MCP to agents outside the repo, so they never point into `docs/` and name repo-only scripts as such.
 
-**The engine read is the exception: rich on purpose.** Xander prefers tokens over round trips here.
-`get_scene_context()` (orient) carries the whole effect library at catalog depth (`engine_tools.py`
-`_render_effect_digest`: the operator's picker sections, each effect's `brief`, every dial with
-range, choices and default, ~5.5k tokens for ~65 effects), plus the full spec of the effects the
-design plays now. One read is enough to pick and set any effect. Prose (`description`, `audio`) waits for
-`ids=[…]`, and WGSL for `ids` + `depth="full"`, which refuses without ids (the whole library's
-source is ~140k tokens). The in-use specs ride only with the `layers` scope, so a crowd Maker's
+**The effect library is searched, never listed.** It only grows, so no default read carries it
+(Xander's rule; at ~100 effects the old full catalog was 32k characters of every first read).
+`get_scene_context()` (orient) carries the full spec of the effects the design plays now and one line
+on the library: its size, its picker sections, how to search. `find="fire smoke"` returns the shaders
+matching any of the words as catalog entries (`engine_tools.py::_find_effects`: brief plus every dial
+with range, choices and default, so one result is enough to pick an effect and set it), best first, 20
+at most. It is a plain substring match over ids, the operator's names, briefs, descriptions, audio lines
+and section names, so an effect is only as findable as its `brief` and `description`; a real search rung
+is deferred until that stops being enough. A library-only read (`scope=["effects"]`) lists bare ids by
+section, the fallback when words find nothing. Prose (`description`, `audio`) waits for `ids=[…]`, and
+WGSL for `ids` + `depth="full"`, which refuses without ids (the whole library's source is ~140k tokens).
+The read repeats nothing: the surface-map list is printed once per section that needs it, and the
+drivers section lists only dials that move or that the operator holds (a constant dial is already in
+its layer line). The in-use specs ride only with the `layers` scope, so a crowd Maker's
 `scope=["effects"]` read gets the library without the operator's design. Dial-only edits go through
 `set_params` (merge into one layer's params, names checked, the operator's mixer holds reported), not a
-full `upsert_layer`. Add a cheaper search rung only if the library outgrows one read. Pinned by
+full `upsert_layer`. Pinned by
 `test.py engine_reads`.
 
 Tool descriptions carry only the **contract** (args, ranges, traps, cost) and
@@ -64,7 +73,7 @@ one source (`skill_catalog.py` scans, `skill_tools.py` serves):
   Claude Code lists them as `/mcp__wzrd__<name>`. They only tell the agent
   to load the skill and start.
 
-Current skills: `shader-craft` (guide: what makes a WGSL effect slow here, what makes projected light look rich; API stays in `live-engine`; + `references/cookbook.md` and `references/state.md` (memory, sims, slots, bakes), whose WGSL blocks must compile on the engine's naga: `gpu/tests.rs::cookbook_blocks_compile` checks both, so re-run it when wgpu moves); workflows `run-sheet` (gig S1, from a show the operator set
+Current skills: `shader-craft` (guide: an open, iterative way of designing a WGSL shader, plus the facts that are fixed: the light model, the frame budget, the contracts every library shader keeps, compile traps; API stays in `live-engine`; + `references/surface.md` (the wall reads, the map table, growth orders) and `references/state.md` (memory, sims, slots, bakes), whose `fn effect` blocks must compile on the engine's naga as they stand: `gpu/tests.rs::skill_reference_blocks_compile` checks both, so re-run it when wgpu moves. It deliberately carries no catalogue of looks, helper code or done criteria: the engine facts are fixed, the look and the route to it are the agent's); workflows `run-sheet` (gig S1, from a show the operator set
 up in the app's wizard: `show_info` → clip library from recipes per region →
 show checklist; the entry point for a venue day, delegating to the others),
 `projection-story` (the old Mastra agent's keyframe → video → loop flow),
@@ -139,12 +148,24 @@ after import; one that survives removal **fails the boot**. Engine tools only
 Engine tools always register: `websockets` arrives with the `mcp` extra's
 dependencies (the `engine` extra only pins it).
 
+**Engine tools wait out an app restart.** The app goes away for ~35 s each time the operator
+relaunches it or `tauri dev` rebuilds (20 times on a working day), and every engine call in
+that gap used to fail with "engine unreachable", which agents then worked around.
+`engine_tools.py::EngineClient.ensure_connected` now retries for `_RESTART_WAIT` (45 s, counted
+from when the engine went away, so once per outage) when the hub has talked to an engine before
+or `_app_running` finds the app or its dev shell; with no app it fails at once as before, and
+the error says which case it is. The engine tools' timeouts in `tools_config.json` are ≥ 60 s
+so the wait never becomes a tool timeout: keep a new engine tool's above the wait. Pinned by
+`test.py mcp` (`_engine_restart`).
+
 ## Looking: one tool
 
 An agent decides only *what* to look at, never *which* look tool to use. `view_media` takes files,
 URLs, `asset:` / `map:` refs, and the shader refs `layer:<id>`, `effect:<id>` (a generator on
-its own; a clip effect runs over `clip=`, a HAP/DXV .mov or PNG/JPEG filling the frame, so a
-shader is checked without a design layer) and `design`. It returns one contact
+its own; a clip effect runs over `clip=`, a HAP/DXV .mov or PNG/JPEG filling the frame, and
+`params=` sets its dials for that look, so a shader and its dials' travel are checked without
+a design layer) and `design`. `audio={low, mid, high}` sets what a shader ref hears (default: every
+band at its peak; `{}` = silence). It returns one contact
 sheet per moving item at the moments in `at`; uneven spacing is the point, e.g. close moments
 for flicker and far ones for a memory that builds. With `on_wall` the same frames go on the show's
 wall, at the show's Wall correction (`wall_correction=` overrides; read from `session.json`). The other tools each produce something different: `check_*` give verdicts with numbers,
@@ -304,7 +325,7 @@ what}]`, indices frozen and append-only, a retired map keeps its index): render-
 `include_str!`s it for its `MAP_*` constants and texture layers, `conditioning.MAPS`
 reads ids + lines from it and keeps only the functions, so a new map is a catalog
 entry + a function (`test.py conditioning` checks both ways, and that skills
-`shader-craft` (the shader read) and `textureflow` (the generator use) each carry a map table listing every live map). `show_info` → `maps`
+`shader-craft` (the shader read, in its `references/surface.md`) and `textureflow` (the generator use) each carry a map table listing every live map). `show_info` → `maps`
 lists the ones on disk, each with its catalog `index` (the value an effect's `map` dial
 takes, so an agent can set the surface-map trio on a layer). No pins: the file name is the name,
 and **`map:<id>`** expands exactly like `asset:` (same `expand_args`, so top-level

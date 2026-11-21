@@ -1,5 +1,7 @@
 // A deck clip's own settings, opened by right-clicking its slot: what Resolume
-// shows on a clip, in two columns. Picture: how it fills its frame (the show's
+// shows on a clip, in one column laid over the Show room's side column under the
+// deck (the FX stack or masters), so the stage stays in view while you edit; a
+// press anywhere outside it closes it. Elsewhere it hangs off the tile. Picture: how it fills its frame (the show's
 // clip fill unless it picks its own), which frame, a turn, flips, zoom and pan.
 // Playback: speed, direction, loop mode, trim, what a trigger does, smoothing.
 // Every change lands in the slot at once and, when the clip plays on the draft, in the layer too
@@ -51,6 +53,8 @@ const speedToPos = (v: number) => Math.log(2 * v + 1) / Math.log(9);
 const SMOOTH_FACTORS = [2, 4, 8];
 /** The shortest trim the in/out control allows. */
 const MIN_TRIM = 0.005;
+/** Where it docks: the Show room's side-column panes, except the deck (TAKE stays reachable). */
+const DOCK = '[data-split="show.side"][data-pane]:not([data-pane="deck"])';
 
 function Row({ label, title, children }: { label: string; title?: string; children: React.ReactNode }) {
   return (
@@ -58,7 +62,7 @@ function Row({ label, title, children }: { label: string; title?: string; childr
       <span className="w-[58px] shrink-0 text-[10px] text-fg3" title={title}>
         {label}
       </span>
-      <div className="flex-1 min-w-0 flex items-center gap-1.5">{children}</div>
+      <div className="flex-1 min-w-0 flex flex-wrap items-center gap-1.5">{children}</div>
     </div>
   );
 }
@@ -193,6 +197,8 @@ export function ClipSettingsPanel({
   onDeleteFromDisk: () => void;
 }) {
   const baking = useDecks((d) => d.baking[slot.path]);
+  const [dock] = useState(() => [...document.querySelectorAll<HTMLElement>(DOCK)]);
+  const docked = dock.length > 0;
   const [canSmooth, setCanSmooth] = useState(false);
   useEffect(() => {
     void smoothAvailable().then(setCanSmooth);
@@ -219,6 +225,8 @@ export function ClipSettingsPanel({
   const { info: show } = useProjectInfo(showName());
   const showFill = CLIP_FILLS.find((f) => f.id === (show?.clip_fill ?? 'mirror')) ?? CLIP_FILLS[0];
   const showTurns = showFill.id === 'rotate_cw' || showFill.id === 'rotate_ccw';
+  // The mirror's blend dial shows only while the clip mirrors (its own Mirror, or Auto on a mirroring show).
+  const mirrors = s.fit === 'mirror' || (s.fit === 'auto' && showFill.id === 'mirror');
 
   const name = info?.name ?? slot.path.split('/').pop();
   const meta = [
@@ -244,8 +252,8 @@ export function ClipSettingsPanel({
   const defaults: ClipSettings = info?.region && info.region === targetOfSelect(rowRef(row)?.select) ? {} : DROP_DEFAULTS;
 
   return (
-    <Popover anchor={anchor} onClose={onClose} width={680}>
-      <div className="flex flex-col gap-2 max-h-[80vh] overflow-y-auto">
+    <Popover anchor={anchor} onClose={onClose} width={340} cover={docked ? dock : undefined}>
+      <div className={'flex flex-col gap-2 overflow-y-auto ' + (docked ? 'flex-1' : 'max-h-[80vh]')}>
         <div className="flex items-center gap-3 px-0.5 pb-1.5 border-b border-line">
           <div className="flex-1 min-w-0">
             <div className="text-[12px] text-fg truncate" title={slot.path}>
@@ -258,12 +266,12 @@ export function ClipSettingsPanel({
           </Btn>
         </div>
 
-        <div className="grid grid-cols-2 gap-x-5">
-          <div className="flex flex-col gap-3 min-w-0">
+        <div className="flex flex-col gap-3">
             <Section title="Picture">
               <Row label="Fill" title="How the clip is resized into its frame">
                 <Seg<NonNullable<ClipSettings['fit']>>
                   size="xs"
+                  className="flex-wrap"
                   value={s.fit ?? 'contain'}
                   onChange={(fit) => set({ fit })}
                   options={[
@@ -307,17 +315,28 @@ export function ClipSettingsPanel({
                   Flip ↕
                 </Btn>
               </Row>
-              <Fader label="Zoom" value={s.zoom ?? 1} min={0.25} max={4} step={0.01} defaultValue={1} size="sm" format={(v) => `${v.toFixed(2)}×`} onChange={(zoom) => set({ zoom })} />
+              <div className={mirrors ? 'grid grid-cols-2 gap-1.5' : 'contents'}>
+                <Fader label="Zoom" value={s.zoom ?? 1} min={0.25} max={4} step={0.01} defaultValue={1} size="sm" format={(v) => `${v.toFixed(2)}×`} onChange={(zoom) => set({ zoom })} />
+                {mirrors && (
+                  <Fader
+                    label="Blend"
+                    title="Instead of a hard mirror edge, the two copies overlap by this much of the clip's width and fade into each other (zooming in a little so nothing goes dark)"
+                    value={s.mirror_blend ?? 0}
+                    min={0}
+                    max={0.4}
+                    step={0.01}
+                    defaultValue={0}
+                    size="sm"
+                    format={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(mirror_blend) => set({ mirror_blend })}
+                  />
+                )}
+              </div>
               <div className="grid grid-cols-2 gap-1.5">
                 <Fader label="Pan X" value={s.pan?.[0] ?? 0} min={-1} max={1} step={0.01} defaultValue={0} size="sm" bipolar onChange={(x) => set({ pan: [x, s.pan?.[1] ?? 0] })} />
                 <Fader label="Pan Y" value={s.pan?.[1] ?? 0} min={-1} max={1} step={0.01} defaultValue={0} size="sm" bipolar onChange={(y) => set({ pan: [s.pan?.[0] ?? 0, y] })} />
               </div>
             </Section>
-            <Section title="Auto-play">
-              <TileAutoPlay slot={slot} />
-            </Section>
-          </div>
-
           <Section title="Playback">
             <Fader
               label="Speed"
@@ -425,6 +444,9 @@ export function ClipSettingsPanel({
                 {baking != null && <span className="text-[10px] text-fg3">working…</span>}
               </Row>
             )}
+          </Section>
+          <Section title="Auto-play">
+            <TileAutoPlay slot={slot} />
           </Section>
         </div>
 

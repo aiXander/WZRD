@@ -1,0 +1,239 @@
+{
+  "audio": "glow (audio.low: a kick swells the halo of every thread)",
+  "brief": "Loose threads: glowing snips of thread that travel along the forms",
+  "description": "The clip as loose snips of glowing thread on a dark wall. Each snip takes the picture's colour where it starts, lies along the form there, slides along its own length while it fades in and out, and is then replaced by another nearby. Snips are light, not paint: where they cross they add up. Thread: size = how thick, aspect = how long against its thickness (1 = glowing dots), vary = how many are smaller, scatter = how far each snip's angle strays from the form, cover = how many snips there are (the lightest stay longest). Motion: drift = how many lives a second (0 = frozen, negative = backwards), travel = how far a snip slides in one life (0 = it only fades; longer travel also means fewer snips). Light: glow = the halo round each snip, ground = how much of the flat picture shows under the snips (0 = only thread). Direction: follow = how much the snips follow the picture's forms (0 = all at angle), angle, patches = the size of the patchwork in calm areas. Picture: simplify, floss = how many thread colours, variegate = how much each snip strays from its neighbours, saturation, blacks = how much of the dark is left empty. fps = how often the picture is reread, decay lets the picture before linger. Threads, sparks, confetti, streaks, particles, fireflies, glow, loose strokes.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 4,
+      "max": 24,
+      "min": 2,
+      "name": "size",
+      "step": 0.5,
+      "type": "float",
+      "ui": {
+        "curve": 2,
+        "section": "Thread"
+      },
+      "unit": "px"
+    },
+    {
+      "default": 6,
+      "max": 8,
+      "min": 1,
+      "name": "aspect",
+      "step": 0.1,
+      "type": "float"
+    },
+    {
+      "default": 0.97,
+      "max": 1,
+      "min": 0,
+      "name": "vary",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "scatter",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.8,
+      "max": 1,
+      "min": 0,
+      "name": "cover",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.35,
+      "integrate": {
+        "clock": "seconds"
+      },
+      "max": 2,
+      "min": -2,
+      "name": "drift",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Motion"
+      },
+      "unit": "/s"
+    },
+    {
+      "default": 0.6,
+      "max": 2,
+      "min": 0,
+      "name": "travel",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "glow",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Light"
+      }
+    },
+    {
+      "default": 0.2,
+      "max": 1,
+      "min": 0,
+      "name": "ground",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.0,
+      "max": 1,
+      "min": 0,
+      "name": "follow",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Direction"
+      }
+    },
+    {
+      "default": 0.3785,
+      "max": 1,
+      "min": 0,
+      "name": "angle",
+      "step": 0.01,
+      "type": "float",
+      "unit": "turns"
+    },
+    {
+      "default": 232,
+      "max": 400,
+      "min": 30,
+      "name": "patches",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      },
+      "unit": "px"
+    },
+    {
+      "default": 0.66,
+      "max": 1,
+      "min": 0,
+      "name": "simplify",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Picture"
+      }
+    },
+    {
+      "default": 0.28,
+      "max": 1,
+      "min": 0,
+      "name": "floss",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.68,
+      "max": 1,
+      "min": 0,
+      "name": "variegate",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.0,
+      "max": 3,
+      "min": 0,
+      "name": "saturation",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.32,
+      "max": 1,
+      "min": 0,
+      "name": "blacks",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 16,
+      "max": 30,
+      "min": 2,
+      "name": "fps",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "section": "Life"
+      },
+      "unit": "/s"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.2,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ],
+  "memory": {
+    "scale": 0.5,
+    "steps": 4
+  }
+}

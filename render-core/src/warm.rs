@@ -176,7 +176,10 @@ impl VerdictStore {
     /// two read about 3× apart, so one's verdicts never stand for the other's.
     pub fn open(scene_dir: &std::path::Path, adapter: &str, width: u32, height: u32, clock: &str) -> Self {
         let path = scene_dir.join(".wzrd").join("probe_verdicts.json");
-        let stamp = format!("{adapter}|{width}x{height}|{clock}|{:016x}", fnv1a(&wgsl_code(&compose_shader(""))));
+        // Everything a compiled effect is made of besides its own body: the prelude
+        // and entries, and the modules a body may `#import`.
+        let engine_wgsl: String = std::iter::once(compose_shader("")).chain(crate::gpu::lib_sources().map(String::from)).collect();
+        let stamp = format!("{adapter}|{width}x{height}|{clock}|{:016x}", fnv1a(&wgsl_code(&engine_wgsl)));
         let saved = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<VerdictFile>(&raw).ok())

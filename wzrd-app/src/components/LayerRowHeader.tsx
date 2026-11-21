@@ -159,7 +159,9 @@ export const LayerRowHeader = memo(function LayerRowHeader({
             </span>
           )}
           {row.dormant && <span className="shrink-0 text-[8px] font-bold tracking-wider px-1 rounded-sm bg-panel2 text-fg3">DORMANT</span>}
-          {agent && (
+          {/* Only while the row still differs from the wall: an agent's edit can reach the
+              wall without a TAKE (the draft following live), which never clears agentCues. */}
+          {agent && tag && (
             <span className="shrink-0 px-1 rounded-sm bg-amber/80 text-black text-[8px] font-bold tracking-wider" title="An agent made this change: TAKE sends it with yours">
               AGENT
             </span>

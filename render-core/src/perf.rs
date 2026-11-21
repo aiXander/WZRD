@@ -194,6 +194,11 @@ pub enum GpuPass {
     /// shader-memory K12: the layers' slot ticks (`fn tick`), first to last of the
     /// first leg that runs any. A stage's tick counts under `Stages`.
     Slots,
+    /// The layers' soft images (`sample_image_blur`): each one's copy of its layer's
+    /// `image` and the mips, first to last of the first leg that runs any, after the
+    /// stages (`PassPlan::encode_soft`). A stage's or a master effect's counts under
+    /// `Stages` / `Post`; a memory's mips (`sample_feedback_blur`) under its update's.
+    Soft,
     /// shader-memory P2: one `fn prepare` bake tile (or its mips), first in the frame
     /// after the warp bake, shared by both legs (`prepare.rs`).
     Prepare,
@@ -209,7 +214,7 @@ pub enum GpuPass {
 }
 
 impl GpuPass {
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
     pub const ALL: [GpuPass; GpuPass::COUNT] = [
         GpuPass::WarpBake,
         GpuPass::Feeds,
@@ -221,6 +226,7 @@ impl GpuPass {
         GpuPass::Stages,
         GpuPass::Memory,
         GpuPass::Slots,
+        GpuPass::Soft,
         GpuPass::Prepare,
         GpuPass::Post,
         GpuPass::LedOut,
@@ -239,6 +245,7 @@ impl GpuPass {
             GpuPass::Stages => "stages",
             GpuPass::Memory => "memory",
             GpuPass::Slots => "slots",
+            GpuPass::Soft => "soft",
             GpuPass::Prepare => "prepare",
             GpuPass::Post => "post",
             GpuPass::LedOut => "led_out",

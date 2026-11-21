@@ -11,23 +11,12 @@
 // Flash safety: snaps are capped at 5 per second on the beat grid (the strobeGate rule);
 // the kick is a travelling ring, never a whole-field jolt.
 
+#import hash
+#import space
+
 const TAU: f32 = 6.2831853;
 const MAX_STEPS_PER_S: f32 = 5.0;
 
-fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v = v ^ (v >> vec3<u32>(16u));
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
-fn h3(a: u32, b: u32, c: u32) -> vec3<f32> {
-    return vec3<f32>(pcg3d(vec3<u32>(a, b, c))) * 2.3283064e-10;
-}
-fn rot2(q: vec2<f32>, a: f32) -> vec2<f32> {
-    let c = cos(a); let s = sin(a);
-    return vec2<f32>(q.x * c - q.y * s, q.x * s + q.y * c);
-}
 // A grating's phase in cycles at pixel offset q (px) from its centre.
 fn grating(q: vec2<f32>, kind: u32, period: f32, ang: f32) -> f32 {
     if (kind == 0u) {

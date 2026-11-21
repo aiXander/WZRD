@@ -11,45 +11,10 @@
 // white (the print slips on the wall's features); Tint swaps the two inks
 // by the map, so the wall's shapes print in the other colour.
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
-
-// A flipped clip's box has its min edge past its max edge.
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
-fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
-// Neighbour reads clamp into the box, or its edge pulls in a dark seam.
-fn tap(uv: vec2<f32>) -> vec4<f32> { return fx_in(clamp(uv, box_lo(), box_hi())); }
-
-// x^c / (x^c + (1-x)^c): contrast that keeps 0 at 0 and 1 at 1. The pre-lift puts
-// the pivot at 0.38, not 0.5: footage sits low and would otherwise crush.
-fn scurve(x0: f32, c: f32) -> f32 {
-    let x = pow(clamp(x0, 0.0, 1.0), 0.72);
-    let p = pow(x, c);
-    let q = pow(1.0 - x, c);
-    return p / max(p + q, 1e-4);
-}
-
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
-fn hash22(cell: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(pcg2d(vec2<u32>(vec2<i32>(cell)))) * 2.3283064e-10;
-}
-
-// Mask and Reveal, the shared map modes; 1 for this effect's own modes.
-fn map_gate(mode: u32, f: f32, amount: f32) -> f32 {
-    if (mode == 0u) { return mix(1.0, f, amount); }
-    if (mode == 1u) { return smoothstep(amount - 0.1, amount, f); }
-    return 1.0;
-}
+#import clip
+#import color
+#import hash
+#import maps
 
 // The two plates' tones (warm, cool) at offset `o` either way.
 fn plates(uv: vec2<f32>, o: vec2<f32>, blacks: f32, contrast: f32) -> vec2<f32> {

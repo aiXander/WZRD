@@ -1,14 +1,14 @@
 {
   "audio": "threshold (audio.high, range ~[0.2, 0.06]) or glow",
-  "brief": "Edge: fine edge light over the clip, edges alone on black at full strength",
-  "description": "Edge detection of the clip. The strength slider runs from the picture to pure edges: up to 50% the edges are added as light on top of the untouched clip, from 50% to 100% the clip fades out from under them, so 100% is the edges alone on black (50% = clip plus full edges). Six methods: Fine (the default: thin anti-aliased lines whose brightness follows the edge's contrast, so texture draws faintly and outlines brightly), Soft (Sobel gradient bands), Contour (Laplacian zero crossings: closed, loopy contours), Ink (DoG line art: where the picture is darker or brighter than around it), Bold (dilate minus erode: fat hard-sided outlines), Canny (hard one-line outlines, weak edges kept only where they link to strong ones). threshold = sensitivity (lower shows more detail), blur = the detail size, width and thin shape the line, glow adds a halo, decay averages over time (0 = crisp; raise it against boil, high = edge trails). Colour by the clip, a tint, edge direction (rainbow outlines), strength, or plain White (black-and-white line art at full strength). gain scales the edge light. Edge, edges, outline, line drawing, contour, sketch, wireframe, edge detect, canny, sobel, sharpen, detail. Memory effect: Clear resets it. Surface map (acts on the edges only): Mask or Reveal by a wall map, Trace (the wall's own lines light wherever the clip is lit).",
+  "brief": "Edge: Sobel edge light (Resolume's Edge Detection look), black-and-white edges alone at full strength; Fine lines, Canny and more",
+  "description": "Edge detection of the clip. The default is Resolume's Edge Detection as Xander runs it (Sobel, multiplier 0.2, white, 67% Alpha): Soft, threshold 0.4, White, gain 0.45 (Resolume mixes in gamma, WZRD in linear light, so its 67% is 0.45 here), and at full strength the edges alone on black (raise clip to keep some of the picture under them). The strength slider runs from the picture to the edges: up to 50% the edges are added as light on top of the untouched clip, from 50% to 100% the clip fades down from under them to `clip` (0 = edges alone on black). Six methods: Fine (thin anti-aliased lines whose brightness follows the edge's contrast, so texture draws faintly and outlines brightly; try threshold ~0.05), Soft (the default: Sobel gradient bands), Contour (Laplacian zero crossings: closed, loopy contours), Ink (DoG line art: where the picture is darker or brighter than around it), Bold (dilate minus erode: fat hard-sided outlines), Canny (hard one-line outlines, weak edges kept only where they link to strong ones). threshold = sensitivity (lower shows more detail), blur = the detail size, width and thin shape the line, glow adds a halo, decay averages over time (0 = crisp; raise it against boil, high = edge trails). Colour by the clip, a tint, edge direction (rainbow outlines), strength, or plain White (black-and-white line art at full strength). gain scales the edge light. Edge, edges, outline, line drawing, contour, sketch, wireframe, edge detect, canny, sobel, sharpen, detail. Memory effect: Clear resets it. Surface map (acts on the edges only): Mask or Reveal by a wall map, Trace (the wall's own lines light wherever the clip is lit).",
   "inputs": [
     {
       "name": "image",
       "type": "image"
     },
     {
-      "default": 0,
+      "default": 1,
       "max": 5,
       "min": 0,
       "name": "method",
@@ -27,7 +27,7 @@
       }
     },
     {
-      "default": 0.05127654896010226,
+      "default": 0.4,
       "max": 0.6,
       "min": 0.01,
       "name": "threshold",
@@ -38,7 +38,7 @@
       }
     },
     {
-      "default": 0.684629687747336,
+      "default": 0.05,
       "max": 1,
       "min": 0.05,
       "name": "low",
@@ -215,7 +215,7 @@
       "widget": "hidden"
     },
     {
-      "default": 0.1798125,
+      "default": 0,
       "max": 1,
       "min": 0,
       "name": "glow",
@@ -232,10 +232,18 @@
       "widget": "hidden"
     },
     {
-      "default": 1,
+      "default": 0.45,
       "max": 2,
       "min": 0,
       "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "clip",
       "step": 0.01,
       "type": "float"
     },

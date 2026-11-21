@@ -242,9 +242,9 @@ async def pika_h3_image_to_video(
         aspect_ratio: "16:9", "21:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16" or "9:21". Default: the one nearest the first given keyframe's aspect. Keyframes are resized and center-cropped to it.
         seed: Generation seed; another seed gives another take of the same call.
         rewrite: Let Pika rewrite the prompt first. Off by default: the rewrite makes it cinematic and can add camera moves, which a projection clip must not have.
-        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against the open show).
+        region: The region id or "group:<id>" this output is for: recorded with the render, so the app files it under that target.
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
-        playable: Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.
+        playable: Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the reply).
     """
     if not 3 <= int(duration) <= 15:
         raise ToolError("duration must be 3-15 seconds")

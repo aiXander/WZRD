@@ -1,0 +1,121 @@
+{
+  "audio": "kick (a low-band hit sends a ring out from the presence that pushes the drops and flares the rainbow; 0 = none)",
+  "brief": "Glassy liquid drops stream from a dark presence, rims split to rainbow",
+  "description": "Generator: ferrofluid seen through a prism. A dark head-and-shoulders presence sits at the centre and liquid chrome drops march out from it along mirrored spokes, each drop dark liquid glass with a bright rim and one soft highlight, its edge a continuous spectrum (red through yellow on the outer side, cyan through violet on the inner), over a deep blue aura. Some spokes fuse into tapering tendrils and part again; the left half mirrors the right, so the whole reads as a creature or a mask. spokes: how many arms (4 = a few huge petals, 40 = a dense field of beads; the drops keep their shape). flow: how fast the drops travel outward (0 = frozen). melt: 0 = separate crisp drops on straight spokes, 1 = wobbling arms fused into tendrils. prism: the width of the rainbow split (0 = plain silver pearl). body: the size of the dark presence (0 = the drops leave a single point). kick: how hard a low-band hit pushes a ring of drops outward and flares their rainbow. hue (hidden): the aura and the tint of the silver. frame: Canvas = one presence at the centre of the whole wall, Region = one per region, at its own centre. Ferrofluid, liquid metal, chrome, mercury, pearl, iridescent, dispersion, chromatic aberration, rorschach, mask, mandala, radial, being.",
+  "inputs": [
+    {
+      "default": 14,
+      "max": 40,
+      "min": 4,
+      "name": "spokes",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "flow",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "melt",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "prism",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "body",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4.3,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "frame",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Canvas",
+          "Region"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

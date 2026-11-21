@@ -17,6 +17,10 @@
 // Surface-map trio (f_param 18–20): Mask, Reveal, Warp (the columns bend along the map's
 // slope), Drive (the map sets column density: the rain gathers on the feature).
 
+#import color
+#import hash
+#import light
+
 // Kana [0, 26)  Digits [26, 36)  Letters [36, 62)  Kanji [62, 90); bit (x + 5 y), x right, y down.
 const GLYPHS = array<u32, 90>(
     2241055u, 4364424u, 6572004u, 32641183u, 9778152u, 10046434u, 5215204u, 6563422u, 6564842u,
@@ -39,13 +43,6 @@ const M_REVEAL: u32 = 1u;
 const M_WARP: u32 = 2u;
 const M_DRIVE: u32 = 3u;
 
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
 // A cheap 32-bit mix (Wellons' lowbias32) for hashes derived from a pcg2d one.
 fn mix32(x0: u32) -> u32 {
     var x = x0;
@@ -55,24 +52,6 @@ fn mix32(x0: u32) -> u32 {
     return x;
 }
 fn unit(x: u32) -> f32 { return f32(x >> 8u) * (1.0 / 16777216.0); }
-fn oklch(l: f32, c: f32, h: f32) -> vec3<f32> {
-    let a = c * cos(h); let b = c * sin(h);
-    let x = l + 0.3963377774 * a + 0.2158037573 * b;
-    let y = l - 0.1055613458 * a - 0.0638541728 * b;
-    let z = l - 0.0894841775 * a - 1.2914855480 * b;
-    let m = vec3<f32>(x * x * x, y * y * y, z * z * z);
-    return max(vec3<f32>(
-         4.0767416621 * m.x - 3.3077115913 * m.y + 0.2309699292 * m.z,
-        -1.2684380046 * m.x + 2.6097574011 * m.y - 0.3413193965 * m.z,
-        -0.0041960863 * m.x - 0.7034186147 * m.y + 1.7076147010 * m.z), vec3<f32>(0.0));
-}
-fn dither(col: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let frame = floor(state.time * 60.0) % 1024.0;
-    let px = floor(uv * state.resolution.xy) + 5.588238 * frame;
-    let n = 2.0 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715)))) - 1.0;
-    let tri = sign(n) * (1.0 - sqrt(1.0 - abs(n)));
-    return max(col + tri * 2.2 * sqrt(col) / 255.0, vec3<f32>(0.0));
-}
 
 // A glyph index for charset `cs` from two randoms.
 fn pick_glyph(cs: u32, h: vec2<f32>) -> u32 {

@@ -1,0 +1,112 @@
+{
+  "audio": "kick (bass deepens the glass; each beat with bass, and each low hit, sends a wide swell out from the centre that pushes the form outward as it passes; 0 = none)",
+  "brief": "A glowing form sliced into hot-rimmed lobes by liquid reeded glass",
+  "description": "Generator: one soft form of light seen through a moving sheet of liquid reeded glass. The form is two stacked ovals fused into one silhouette, slowly trading size. The glass is one sheet over the wall: travelling ribs that wobble, pinch and cross, upright reeds over the top of the form and flat water ripples over its bottom. Each rib is a dark, transparent lobe of glass with a thin hot rim that splits into a spectrum, one or two white glints that slide as it moves, and a soft bloom; the lobes only show where the refracted silhouette lies behind them, and its own edge carries a bright limb. lobes: how many ribs cross the wall (1 = a few huge lobes, 6 = many). speed: how fast the ribs travel and the glass wanders (0 = frozen). bend: how hard the glass refracts the form (0 = the silhouette intact, filled with lobes; 1 = sliced and fingered; 2 = shattered into pieces thrown outward). reed: where upright reeds give way to flat ripples (0 = all flat ripples, like a reflection on slow water; 0.5 = reeds over the top half, ripples below; 1 = all upright reeds). hue: the colour of the glow, round the wheel; the rims fan out into the hues on either side. kick: how much the music moves the glass. frame: Canvas = one form over the whole wall, Region = one per region, in its own box. Liquid glass, reeded glass, fluted, rippled window, rain on glass, water reflection, refraction, lens, dispersion, chromatic, specular, chrome, lobes, blobs, silver, being.",
+  "inputs": [
+    {
+      "default": 4,
+      "max": 6,
+      "min": 1,
+      "name": "lobes",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "bend",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "reed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 6,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "frame",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Canvas",
+          "Region"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

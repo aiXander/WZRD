@@ -13,47 +13,16 @@
 // along the wall's lines on `lineart_xdog`). Both act on the graded light as
 // a factor, so the grade itself runs exactly as without the map.
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
+#import clip
+#import color
+#import hash
+#import maps
 
-// A flipped clip's box has its min edge past its max edge.
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
-fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
-// Neighbour reads clamp into the box, or its edge pulls in a dark seam.
-fn tap(uv: vec2<f32>) -> vec4<f32> { return fx_in(clamp(uv, box_lo(), box_hi())); }
-
-const TAU: f32 = 6.2831853;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
-// x^c / (x^c + (1-x)^c): contrast that keeps 0 at 0 and 1 at 1. The pre-lift puts
-// the pivot at 0.38, not 0.5: footage sits low and would otherwise crush.
-fn scurve(x0: f32, c: f32) -> f32 {
-    let x = pow(clamp(x0, 0.0, 1.0), 0.72);
-    let p = pow(x, c);
-    let q = pow(1.0 - x, c);
-    return p / max(p + q, 1e-4);
-}
-
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
-fn hash22(cell: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(pcg2d(vec2<u32>(vec2<i32>(cell)))) * 2.3283064e-10;
-}
-
-// Mask and Reveal, the shared map modes; 1 for this effect's own modes.
-fn map_gate(mode: u32, f: f32, amount: f32) -> f32 {
-    if (mode == 0u) { return mix(1.0, f, amount); }
-    if (mode == 1u) { return smoothstep(amount - 0.1, amount, f); }
-    return 1.0;
+// Halation's source: only what's bright spills. `sample_image_blur` reads it blurred.
+fn blur_source(uv: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(max(dot(tap(uv).rgb, LUMA) - 0.45, 0.0));
 }
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
@@ -83,16 +52,10 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     var lin = col * col;
 
     if (halation > 0.0) {
-        // 12 taps on a golden-angle spiral: only what's bright spills.
-        let r = 26.0 / max(state.resolution.xy, vec2<f32>(1.0));
-        var spill = 0.0;
-        for (var i = 0; i < 12; i = i + 1) {
-            let k = f32(i) + 0.5;
-            let a = k * 2.3999632;
-            let t = tap(uv + vec2<f32>(cos(a), sin(a)) * r * sqrt(k / 12.0));
-            spill += max(dot(t.rgb, LUMA) - 0.45, 0.0);
-        }
-        lin += vec3<f32>(1.0, 0.28, 0.08) * spill / 12.0 * halation * 1.6;
+        // The bright light within about 26 px (a disc that wide has sigma 13 px, and
+        // the blur's sigma is 0.75 × its size).
+        let spill = sample_image_blur(uv, 17.0 / max(state.resolution.y, 1.0)).r;
+        lin += vec3<f32>(1.0, 0.28, 0.08) * spill * halation * 1.6;
     }
 
     if (grain > 0.0) {

@@ -1,0 +1,5 @@
+{
+  "name": "softBloom",
+  "description": "Bench only: a clip plus two blurred reads of it (`sample_image_blur`).",
+  "inputs": [{"name": "image", "type": "image"}, {"name": "glow", "type": "float", "default": 0.4, "min": 0, "max": 1}]
+}

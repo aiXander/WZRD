@@ -1,0 +1,10 @@
+{
+  "description": "Blurred reads: a 1080p HAP clip on every region through an effect that adds `sample_image_blur` (one soft image for the layer: a scissored copy per region + 7 mip passes, GPU pass `soft`), a canvas-sized memory spreading by `sample_feedback_blur` (its mips remade after the update, inside GPU pass `memory`), and a master effect blurring the composite (its soft image, inside GPU pass `post`).",
+  "scene": "../scenes/soft/soft-reads.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "gate": {
+    "steady": true,
+    "media": "clips"
+  }
+}

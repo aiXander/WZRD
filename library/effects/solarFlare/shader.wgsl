@@ -18,42 +18,12 @@
 // Surface (f_param 18–20, the map trio): Mask / Reveal / Warp (the rays bend along the
 // map's slope) / Drive (the map sets the ray length locally).
 
-const TAU: f32 = 6.2831853;
+#import color
+#import hash
+#import light
+#import noise
 
-fn pcg2d(v0: vec2<u32>) -> vec2<u32> {
-    var v = v0 * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u));
-    v.x += v.y * 1664525u; v.y += v.x * 1664525u;
-    return v ^ (v >> vec2<u32>(16u));
-}
-fn hash22(cell: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(pcg2d(vec2<u32>(vec2<i32>(cell)))) * 2.3283064e-10;
-}
-fn vnoise(p: vec2<f32>) -> f32 {
-    let i = floor(p); let f = p - i;
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash22(i).x, hash22(i + vec2<f32>(1.0, 0.0)).x, u.x),
-               mix(hash22(i + vec2<f32>(0.0, 1.0)).x, hash22(i + vec2<f32>(1.0, 1.0)).x, u.x), u.y);
-}
-fn oklch(l: f32, c: f32, h: f32) -> vec3<f32> {
-    let a = c * cos(h); let b = c * sin(h);
-    let x = l + 0.3963377774 * a + 0.2158037573 * b;
-    let y = l - 0.1055613458 * a - 0.0638541728 * b;
-    let z = l - 0.0894841775 * a - 1.2914855480 * b;
-    let m = vec3<f32>(x * x * x, y * y * y, z * z * z);
-    return max(vec3<f32>(
-         4.0767416621 * m.x - 3.3077115913 * m.y + 0.2309699292 * m.z,
-        -1.2684380046 * m.x + 2.6097574011 * m.y - 0.3413193965 * m.z,
-        -0.0041960863 * m.x - 0.7034186147 * m.y + 1.7076147010 * m.z), vec3<f32>(0.0));
-}
-fn dither(col: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let frame = floor(state.time * 60.0) % 1024.0;
-    let px = floor(uv * state.resolution.xy) + 5.588238 * frame;
-    let n = 2.0 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715)))) - 1.0;
-    let tri = sign(n) * (1.0 - sqrt(1.0 - abs(n)));
-    return max(col + tri * 2.2 * sqrt(col) / 255.0, vec3<f32>(0.0));
-}
+const TAU: f32 = 6.2831853;
 
 // The original's octave rotation (×2, detuned to 2.02 so peaks never line up).
 const M2 = mat2x2<f32>(1.616, 1.212, -1.212, 1.616);

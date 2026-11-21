@@ -17,28 +17,13 @@
 // Surface trio (f_param 15–17): Mask / Reveal / Warp (the domain pushed along the map's
 // slope) / Delay (the map offsets the flow's phase, so motion travels across it).
 
+#import color
+#import light
+
 const TAU: f32 = 6.2831853;
 const PI: f32 = 3.1415927;
 const MAX_ITER: i32 = 12;
 
-fn oklch(l: f32, c: f32, h: f32) -> vec3<f32> {
-    let a = c * cos(h); let b = c * sin(h);
-    let x = l + 0.3963377774 * a + 0.2158037573 * b;
-    let y = l - 0.1055613458 * a - 0.0638541728 * b;
-    let z = l - 0.0894841775 * a - 1.2914855480 * b;
-    let m = vec3<f32>(x * x * x, y * y * y, z * z * z);
-    return max(vec3<f32>(
-         4.0767416621 * m.x - 3.3077115913 * m.y + 0.2309699292 * m.z,
-        -1.2684380046 * m.x + 2.6097574011 * m.y - 0.3413193965 * m.z,
-        -0.0041960863 * m.x - 0.7034186147 * m.y + 1.7076147010 * m.z), vec3<f32>(0.0));
-}
-fn dither(col: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let frame = floor(state.time * 60.0) % 1024.0;
-    let px = floor(uv * state.resolution.xy) + 5.588238 * frame;
-    let n = 2.0 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715)))) - 1.0;
-    let tri = sign(n) * (1.0 - sqrt(1.0 - abs(n)));
-    return max(col + tri * 2.2 * sqrt(col) / 255.0, vec3<f32>(0.0));
-}
 fn bmod(x: f32, n: f32) -> f32 { return x - n * floor(x / n); }
 fn hash11(x: f32) -> f32 {
     var v = u32(i32(x) + 1000000) * 747796405u + 2891336453u;

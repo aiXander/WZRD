@@ -1501,30 +1501,35 @@ pub fn validate_and_parse(body: &str) -> (WgslDiagnostics, Option<std::sync::Arc
             }
         }
         Err((e, composed)) => {
-            let diag = parse_error_to_diag(&e, &composed, crate::gpu::prelude_newlines());
+            let diag = parse_error_to_diag(&e, &composed, body);
             (WgslDiagnostics { ok: false, diagnostics: vec![diag] }, None)
         }
     }
 }
 
-fn parse_error_to_diag(
-    e: &naga::front::wgsl::ParseError,
-    composed: &str,
-    prelude_lines: u32,
-) -> WgslDiagnostic {
+fn parse_error_to_diag(e: &naga::front::wgsl::ParseError, composed: &str, body: &str) -> WgslDiagnostic {
+    use crate::gpu::LineOrigin;
     let labels: Vec<_> = e.labels().collect();
     if let Some((span, _msg)) = labels.first() {
         let loc = span.location(composed);
-        // The +1 accounts for the '\n' we add between prelude and body.
-        let line_in_user = loc.line_number.saturating_sub(prelude_lines + 1);
-        let col = loc.line_position;
+        let origin = crate::gpu::line_origin(body, loc.line_number);
+        // An error inside an imported module points at the line that imports it
+        // (the message says which module, and where in it).
+        let (line, col) = match origin {
+            LineOrigin::Body(line) => (line, loc.line_position),
+            LineOrigin::Module(name, _) => {
+                let at = body.lines().position(|l| l.trim_start().starts_with("#import") && l.contains(name));
+                (at.map_or(1, |i| i as u32 + 1), 1)
+            }
+            LineOrigin::Engine => (1, loc.line_position),
+        };
         return WgslDiagnostic {
             severity: "error".into(),
-            line: line_in_user.max(1),
+            line,
             column: col,
-            end_line: line_in_user.max(1),
+            end_line: line,
             end_column: col + 1,
-            message: e.message().to_string(),
+            message: crate::gpu::explain_error(body, origin, e.message()),
         };
     }
     WgslDiagnostic {
@@ -1596,6 +1601,27 @@ pub mod parking_lot_lite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What an author sees when a shader with `#import` lines fails: the error stays
+    /// on their own line (modules land after the body, so imports move nothing), a
+    /// line naming no module says which names exist, and a name the shader shares
+    /// with a module it imports points at the import and names the module.
+    #[test]
+    fn import_errors_land_on_the_authors_lines() {
+        let effect = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(vnoise(uv) * mask); }";
+        assert!(validate_wgsl(&format!("// a comment\n#import noise\n{effect}")).ok, "a module's own import comes along");
+
+        let typo = validate_wgsl(&format!("#import noise\n\n{effect}\nfn broken( {{\n"));
+        assert_eq!(typo.diagnostics[0].line, 4, "{:?}", typo.diagnostics);
+
+        let unknown = validate_wgsl(&format!("{effect}\n#import noize\n"));
+        let d = &unknown.diagnostics[0];
+        assert!(!unknown.ok && d.line == 2 && d.message.contains("noize") && d.message.contains("noise, sdf"), "{d:?}");
+
+        let clash = validate_wgsl(&format!("fn pcg(v: u32) -> u32 {{ return v; }}\n#import noise\n{effect}"));
+        let d = &clash.diagnostics[0];
+        assert!(!clash.ok && d.message.contains("pcg") && d.message.contains("module `hash`"), "{d:?}");
+    }
 
     /// The wire shape the hub and the UI build against: every group carries its
     /// box, tags are gone (folded into groups), an empty group isn't served.

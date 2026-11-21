@@ -1,0 +1,129 @@
+{
+  "audio": "react (every kick sends a wave through the film from a wandering point: where it passes the black pools swell, the colour bands are shoved outward and run hot orange-gold, then fall back; bass thins the film and lifts the light; mids push the creeping bands; highs stir the grain; 0 = none)",
+  "brief": "Oil-film colour bands flowing round drifting black pools, grainy",
+  "description": "Generator: an iridescent film across the whole wall, like oil on water, a soap film about to break or a 1960s liquid light show, with heavy film grain. The film has a slowly flowing thickness. Where it is thinnest it is black (several pools of real black that drift, stretch into tongues, join and split), and from each pool's shore the light runs through bands of colour: a deep ember red, orange, salmon, pink, lilac and a deep royal blue on the thick ground. The bands creep away from the pools, they are wide on one side of the wall and tight on the other, a soft sheen of light wanders over the film so parts of the wall dissolve into black and return, a slow tide opens and closes the pools, and the palette drifts warmer and cooler. size = how big the pools and bands are (0.6 many small pools, 2.4 one huge slow gradient). speed = how fast the film flows. pools = how much of the film is black: 0 a nearly unbroken film with a few holes, 0.5 half and half, 1 islands of colour in the dark. drain = gravity: 0 pools anywhere, 1 the film drains like a standing soap film, black at the top of the frame and the bands lying in wavy strata below. hue = the colour of the warm body next to the shore (orange by default; the other bands follow it round the wheel). spectrum = how far the colour travels across the bands: 0 one ember hue, 1 ember to royal blue, 2 a full oil-slick rainbow. react = how much the music moves it (compressed, so it answers a quiet signal too). frame = Canvas: one film across the whole wall, cut by the regions; Region: each region its own film, draining to its own top. Thin film, oil slick, soap film, iridescent, liquid light show, lava, thermal, contour, bands, pools, flow, gradient, grain, ambient, abstract, orange, pink, blue.",
+  "inputs": [
+    {
+      "default": 1.3,
+      "max": 2.4,
+      "min": 0.6,
+      "name": "size",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "integrate": true,
+      "max": 3,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "pools",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "drain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "spectrum",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "frame",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Region",
+          "Canvas"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

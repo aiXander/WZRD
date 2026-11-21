@@ -1,0 +1,121 @@
+{
+  "audio": "react (bass opens the horizon and swells the glow, kicks flare the rim crescents, highs lift the pillars; 0 = none)",
+  "brief": "Two glowing bowls of light meeting at a dark horizon, like an eclipse",
+  "description": "Generator: an eclipse-like pair of shallow glowing bowls, one hanging above a soft dark horizon and its mirror rising below it. Each bowl is a lit volume: a huge soft glow blooms out of its opening, wider than the bowl and fading over half the frame; only the bowl's lower arc is crisp; two crescents hug the rim near its tips and burn brightest; outside the rim a soft shadow wedge thins the light down to the horizon. The gap at the horizon breathes, the crescents wander along the rims, light leans slowly from side to side and from the upper bowl to the lower, a slow mist drifts through the glow. It sits once in the middle of the canvas (frame = Canvas) or fits itself to each region it plays on (frame = Region). size = bowl width, from a small lens to a basin wider than the frame. speed = how fast it breathes. pillars = thin vertical lines of light half a bowl-width apart, hot at the arc with wide halos: 0 none, towards 1 white-hot and tall, and the arc steps in height between the panels they divide, like cut glass. hue = base colour (amber by default). iris = thin-film colour: 0 one warm ember hue, towards 1 the hue runs with brightness (blue skirts, violet and pink body, amber heart), an iridescent ring. react = how much the music moves it. grain = fine film grain in the light. Calm, slow, ambient, warm, amber, orange, eclipse, horizon, sun, sunrise, dome, bowl, basin, lens, corona, halo, pillars, iridescent.",
+  "inputs": [
+    {
+      "default": 1.3461425827100515,
+      "max": 2,
+      "min": 0.3,
+      "name": "size",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "integrate": true,
+      "max": 8,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "pillars",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 6.116793564493384,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.664306640625,
+      "max": 1,
+      "min": 0,
+      "name": "iris",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 2,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "frame",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Region",
+          "Canvas"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

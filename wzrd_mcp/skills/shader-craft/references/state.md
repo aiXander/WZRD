@@ -1,10 +1,18 @@
-# State: memory, simulations, slots, bakes
+# State: memory, simulations, slots, bakes, blurred reads
 
-For an effect that keeps something between frames or computes something once. Which of
-these a piece needs is the skill body's "Choosing the mechanism"; this file is how to
-write each. Every block here compiles on the engine (pasted into an effect with its
-helpers). How the `upsert_effect` reply judges a memory effect (the film: `steady`,
+For a shader that keeps something between frames, computes something once, or reads
+more of the picture than one pixel. Which
+mechanism fits which need is the skill body's "More than a frame"; this file is each
+one's contract, with one worked example to show the calls. The examples are the smallest
+thing that runs, not looks to start from. Every block compiles on the engine as it
+stands. How the `upsert_effect` reply judges a memory effect (the film: `steady`,
 `grows`, `dies`, `blew up`) is in skill `live-engine`.
+
+- [Keeping a picture between frames: fn update](#keeping-a-picture-between-frames-fn-update)
+- [Simulations: steps and scale](#simulations-steps-and-scale)
+- [Small state: fn tick and slots](#small-state-fn-tick-and-slots)
+- [Baking the wall once: fn prepare](#baking-the-wall-once-fn-prepare)
+- [A blur of any size: blurred reads](#a-blur-of-any-size-blurred-reads)
 
 ## Keeping a picture between frames: fn update
 
@@ -28,10 +36,12 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 }
 ```
 
-- **Keep only what persists.** Memory is apart from the output: write the trail, not the
-  clip, or the lit wall smears with every drift.
-- **Add new light with `max`, not `+`.** The memory then stays bounded at any decay and the
-  film says `steady`; `+` grows until the clamp.
+- **Memory is apart from the output.** What `update` returns is what persists: return the
+  trail alone and `effect()` adds the clip on top; return clip + trail and the clip itself
+  smears with every drift.
+- **`max` keeps the memory bounded** at any decay, and the film says `steady`. `+`
+  accumulates: it needs a decay or a normalisation that balances what it adds, or it grows
+  until the clamp.
 - **`decay` is the convention (every memory effect has one, 0..1):** retention per second =
   decay⁴, through `decay_factor` above. Everything per frame scales by `state.dt` (it is 0
   while paused, and then no update runs).
@@ -188,9 +198,10 @@ once per layer box and wall, and `sample_prepared(uv, blur)` reads the result in
 `effect()` (and `update()`), one tap per pixel (`blur` as in the surface reads; 0
 outside the layer's box and before the bake lands).
 
-**The rule: bake the field, decide in `effect()`.** The bake holds what the wall
-dictates (which cell a pixel is in, how deep inside it, the line strength there);
-which cells light, when, how bright and in what colour stay live in `effect()`.
+**The bake holds the field; `effect()` decides.** A bake can only see the wall (below),
+so it holds what the wall dictates (which cell a pixel is in, how deep inside it, the
+line strength there); which cells light, when, how bright and in what colour stay live
+in `effect()`.
 
 ```wgsl
 // The distance to the wall's nearest drawn line, searched once over 9×9 blurred taps
@@ -244,3 +255,63 @@ piece: Voronoi cells snapped to the wall's edges in `prepare`, lit on the beat i
   one mipped `Rgba16Float` over the box, shared (≈ 11 MB for a 1376×768 canvas box).
 - `prepare` and `sample_prepared` are reserved names; `sample_prepared` without a
   `prepare` fails to load.
+
+## A blur of any size: blurred reads
+
+`sample_image_blur(uv, blur)` is `sample_image(uv)` blurred: the same picture (the clip
+in its box, the stage before, the composite for a master effect), premultiplied.
+`blur` is a feature size in canvas heights, as on the surface reads; the blur is close
+to a Gaussian of sigma 0.75 × `blur` and tops out at 128 pixels. Any size costs the same
+eight taps, and a size sweeps without steps, so a dial or the music can ride it.
+
+Define `fn blur_source(uv: vec2<f32>) -> vec4<f32>` beside `effect()` and the read blurs
+what that returns instead. It can call anything `effect()` can (the clip, dials, time,
+audio, the wall), so it is how a blur gets a threshold, an edge detector or a generator's
+own shapes in front of it:
+
+```wgsl
+// Bloom: only the clip's light over a threshold glows, at two sizes.
+fn blur_source(uv: vec2<f32>) -> vec4<f32> {
+    let c = sample_image(uv);
+    let over = max(dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) - f_param(0u), 0.0);
+    return vec4<f32>(c.rgb * over, over);
+}
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    if (mask <= 0.0) { return vec4<f32>(0.0); }
+    let c = sample_image(uv);
+    let glow = sample_image_blur(uv, 0.01).rgb + sample_image_blur(uv, 0.05).rgb;
+    let col = c.rgb + glow * f_param(1u);
+    return vec4<f32>(col, max(c.a, max(col.r, max(col.g, col.b)))) * mask;
+}
+```
+
+- **Cost.** A layer whose shader text calls `sample_image_blur` gets a soft image: the
+  engine draws the picture and its mips once a frame, ≈ 0.4 ms at 1080p on the M2, then
+  each read is ≈ 0.1 ms. For comparison a sharp tap far from the pixel is ≈ 0.06 ms, a
+  15-tap disc ≈ 0.95 ms.
+- **A dial that turns the blur off.** The engine can't see which branch a shader takes,
+  so an `if (glow > 0.0)` around the read saves the read but not the 0.4 ms. Mark the
+  dial in the descriptor, `{"name": "glow", "type": "float", …, "gates_blur": true}`, and
+  the engine skips the soft image while that dial is 0 (several marked dials: while all
+  are 0), by its scene value, a driver or the operator's knob alike. The read then
+  returns an old or empty picture, so scale it by the dial, as the bloom above does
+  with `f_param(1u)`. The mark on a shader without `sample_image_blur` is a load error.
+- **What it is a blur of.** Without `blur_source`: the image, transparent outside its
+  box. With one: its return, drawn over the image's box, or over the region when the
+  layer has no image (a canvas layer: the whole frame), so a generator can glow its own
+  shapes. `blur` 0 reads the picture sharp at canvas resolution. Inside `blur_source`
+  the read is plain `sample_image`.
+- **Light that leaves the region.** A glow reaches past the shape it comes from; the
+  mask cuts it at the region's edge like any other light. `"bounds": "canvas"` lets it
+  spill.
+- **Several regions.** Each region's picture is drawn into the one soft image in its
+  own box; where the boxes overlap the later region's is what both read.
+- **`sample_feedback_blur(uv, blur)`** is `sample_feedback` blurred, with the same size
+  rule and taps. Inside `update` it is last frame's memory, inside `effect` this
+  frame's. A memory whose shader calls it keeps mips (a third more memory, a few small
+  passes per update step). It turns a spread into one read: `max(new_light,
+  sample_feedback_blur(uv, 0.01) * decay)` in `update` is light that bleeds outward
+  every frame. The memory holds still while the transport is paused, so its blur does too.
+- **The pre-flight probe does not count the soft image or the memory's mips**: add
+  ≈ 0.4 ms to its `predicted_p95_ms` for a blurred layer.
+- `blur_source`, `sample_image_blur` and `sample_feedback_blur` are reserved names.

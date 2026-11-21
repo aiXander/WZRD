@@ -28,34 +28,10 @@
 // the map's brightest cells first); Ink picks the glyph by the map's tone
 // while the clip still lights it: the wall's own picture written in type.
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
-
-// A flipped clip's box has its min edge past its max edge.
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
-fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
-// Neighbour reads clamp into the box, or its edge pulls in a dark seam.
-fn tap(uv: vec2<f32>) -> vec4<f32> { return fx_in(clamp(uv, box_lo(), box_hi())); }
+#import clip
+#import color
 
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
-
-// x^c / (x^c + (1-x)^c): contrast that keeps 0 at 0 and 1 at 1. The pre-lift puts
-// the pivot at 0.38, not 0.5: footage sits low and would otherwise crush.
-fn scurve(x0: f32, c: f32) -> f32 {
-    let x = pow(clamp(x0, 0.0, 1.0), 0.72);
-    let p = pow(x, c);
-    let q = pow(1.0 - x, c);
-    return p / max(p + q, 1e-4);
-}
-
-// The colour at full brightness, so a dark pixel can still light a line.
-fn hue_of(rgb: vec3<f32>) -> vec3<f32> {
-    return rgb / max(max(rgb.r, max(rgb.g, rgb.b)), 1e-3);
-}
 
 fn hash31(p0: vec3<f32>) -> f32 {
     var p = fract(p0 * vec3<f32>(0.1031, 0.1030, 0.0973));

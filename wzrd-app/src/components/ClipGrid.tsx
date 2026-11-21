@@ -441,8 +441,10 @@ function DeckTabs() {
     const t = setTimeout(() => setArmed(null), 2500);
     return () => clearTimeout(t);
   }, [armed]);
+  // shrink-0 on every child: with many decks the row scrolls instead of squeezing a tab
+  // (or the rename field) to nothing. data-drag-scroll-x: a drag near either end scrolls it.
   return (
-    <div className="thin-x flex items-center gap-1 px-2 py-1 border-b border-line shrink-0 overflow-x-auto">
+    <div data-drag-scroll-x={0} className="thin-x flex items-center gap-1 px-2 py-1 border-b border-line shrink-0 overflow-x-auto">
       {doc.decks.map((d, i) => {
         const active = d.name === doc.active;
         return editing === d.name ? (
@@ -453,7 +455,7 @@ function DeckTabs() {
               if (v) renameDeck(d.name, v);
               setEditing(null);
             }}
-            className="h-6 w-24 px-1.5 text-[11px] bg-bg"
+            className="h-6 w-32 shrink-0 px-1.5 text-[11px] bg-bg"
           />
         ) : (
           <DeckTab

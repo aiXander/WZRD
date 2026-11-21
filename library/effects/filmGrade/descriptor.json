@@ -9,7 +9,7 @@
     {"name": "contrast", "type": "float", "default": 1.35, "min": 0.5, "max": 4, "step": 0.01},
     {"name": "saturation", "type": "float", "default": 0.9, "min": 0, "max": 2, "step": 0.01, "widget": "hidden"},
     {"name": "split", "type": "float", "default": 0.4, "min": 0, "max": 1, "step": 0.01},
-    {"name": "halation", "type": "float", "default": 0.35, "min": 0, "max": 2, "step": 0.01},
+    {"name": "halation", "type": "float", "default": 0.35, "min": 0, "max": 2, "step": 0.01, "gates_blur": true},
     {"name": "grain", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01, "widget": "hidden"},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
     {"name": "shadows", "type": "color", "default": "#2f7f96"},

@@ -63,6 +63,12 @@ impl PassPlan {
     /// `follow` (the draft's edits): only a layer that now plays what that plan
     /// (the wall) plays fades, a fire or an auto-play step mirrored onto the draft,
     /// so PREVIEW shows the wall's transition; any other change cuts (a cue).
+    ///
+    /// `overrides`: the leg's pins as `prev` played them (a load's own pins land after
+    /// this). What retires plays out under a copy of them: an FX-stack edit moves an
+    /// effect's pins to its new id and clears the old one, so under the live table a
+    /// stage that left would play out at full strength, whatever the operator had it at.
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_clip_fades(
         &mut self,
         gpu: &mut GpuContext,
@@ -72,9 +78,25 @@ impl PassPlan {
         prev: &mut PassPlan,
         spec: ClipFadeSpec,
         follow: Option<&PassPlan>,
+        overrides: &ParamOverrides,
     ) {
         let cut = ClipFadeSpec { seconds: 0.0, ..spec };
         let mut retargeted: Vec<String> = Vec::new();
+        // A layer that lost stages and whose own effect changed (the FX stack's last
+        // effect removed: the stage before it now runs as the layer) can't fade at its
+        // input: the effect that reads it may be the one that left the stage. It fades
+        // like a layer whose regions moved: the old version out, the new one in.
+        let reshaped: Vec<String> = self
+            .scene
+            .layers
+            .iter()
+            .filter(|now| {
+                prev.scene.layers.iter().find(|l| l.id == now.id).is_some_and(|old| {
+                    old.effect != now.effect && old.stages.iter().any(|s| !now.stages.iter().any(|n| n.id == s.id))
+                })
+            })
+            .map(|l| l.id.clone())
+            .collect();
         for (id, is_stage) in self.fading_layers() {
             let is_new = !prev.layer_passes.iter().any(|p| p.layer_id == id);
             if is_stage && is_new {
@@ -83,7 +105,7 @@ impl PassPlan {
             let spec = if follow.is_none_or(|wall| self.plays_like(wall, &id)) { spec } else { cut };
             // New regions for a layer that stays: it enters like a new one, and
             // its old version plays out below.
-            let moved = !is_stage && !is_new && self.lit_regions(&id) != prev.lit_regions(&id);
+            let moved = !is_stage && !is_new && (self.lit_regions(&id) != prev.lit_regions(&id) || reshaped.contains(&id));
             if moved && spec.seconds > 0.0 {
                 retargeted.push(id.clone());
             }
@@ -183,26 +205,34 @@ impl PassPlan {
             })
             .cloned()
             .collect();
-        // A layer that stays but left its stages fades from their output (the fade
-        // above), so they keep rendering for its length.
-        let stage_ids = |l: &LayerSpec| l.stages.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        // A layer that stays but left stages fades from their output (the fade above),
+        // so they keep rendering for its length: the old chain up to the last stage
+        // that left, never a stage the new chain still runs after it (that one draws
+        // into the same output and memory here). Nothing left (a stage added, the
+        // chain reordered): nothing retires, the fade reads outputs that carried over.
         let left_stages: Vec<LayerSpec> = prev
             .scene
             .layers
             .iter()
-            .filter(|l| {
-                !l.stages.is_empty()
-                    && drew(&l.id)
-                    && follows(&l.id)
-                    && !retargeted.contains(&l.id)
-                    && self.scene.layers.iter().any(|n| n.id == l.id && stage_ids(n) != stage_ids(l))
+            .filter(|l| drew(&l.id) && follows(&l.id) && !retargeted.contains(&l.id))
+            .filter_map(|l| {
+                let now = self.scene.layers.iter().find(|n| n.id == l.id)?;
+                let last_gone = l.stages.iter().rposition(|s| !now.stages.iter().any(|n| n.id == s.id))?;
+                let mut old = l.clone();
+                old.stages.truncate(last_gone + 1);
+                Some(old)
             })
-            .cloned()
             .collect();
+        let mut held: Option<Arc<ParamOverrides>> = None;
         for (layers, stages_only) in [(removed, false), (left_stages, true)] {
             if layers.is_empty() {
                 continue;
             }
+            let held = held.get_or_insert_with(|| {
+                let copy = ParamOverrides::new();
+                copy.copy_from(overrides);
+                copy
+            });
             // The master effects stay on the plan that replaces this one: what plays
             // out is drawn into its composite, under its post chain.
             let scene = SceneFile { layers, post: Vec::new(), ..prev.scene.clone() };
@@ -212,7 +242,7 @@ impl PassPlan {
                     plan.own_state_apart_from(gpu, self);
                     self.retiring.push(RetiringLayers {
                         plan: Box::new(plan),
-                        overrides: None,
+                        overrides: Some(held.clone()),
                         seconds: spec.seconds,
                         mode: spec.mode,
                         started: None,

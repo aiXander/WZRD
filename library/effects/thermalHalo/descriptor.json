@@ -1,0 +1,121 @@
+{
+  "audio": "react (bass opens the core and lifts the light; every kick bleeds ember into the core's edge, pushes the colour bands outward and launches a ridge of light that rides out through the halo; mids swing the thick side; highs stir the grain; 0 = none)",
+  "brief": "A grainy thermal halo round a black core, colour bands sliding outward",
+  "description": "Generator: a soft, heavily grained halo of light round a black core, like a thermal picture of something very hot or the colours of a thin film. From the core's edge outward the light runs through bands of colour (a held ember red, orange, salmon, pink, lilac, a deep royal blue) and the blue dissolves over a long tail into black, with no outer edge. The core is the hottest part of a wandering heat field: it breathes, stretches into a slit, pinches in two and merges again, and its edge is a little ragged. The halo is thick on one side of the core and thin on the other, the thick side turns slowly round it, the bands creep outward and the whole palette drifts warmer and cooler. It fits itself to each region it plays on, stretched along the region's long side (frame = Region), or sits once across the canvas (frame = Canvas), and fades out before the frame's edge. size = how big the halo is in its frame. speed = how fast everything moves. wander = how restless the shape is: 0 a calm tilted oval ring, 0.5 a living, lumpy ring, 1 an amoeba that tears into separate cores. hue = the colour of the inner edge (orange by default; the other bands follow it round the wheel). spectrum = how far the colour travels across the halo: 0 one ember hue, 1 orange to royal blue, 2 on through teal and green. react = how much the music moves it (compressed, so it answers a quiet signal too). grain = film grain in the light. Aura, halo, ring, corona, eclipse, thermal, heat, infrared, thin film, iridescent, gradient, glow, grain, soft, ambient, abstract, orange, pink, blue.",
+  "inputs": [
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0.4,
+      "name": "size",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "integrate": true,
+      "max": 3,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "wander",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "spectrum",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "frame",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Region",
+          "Canvas"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

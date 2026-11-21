@@ -250,9 +250,7 @@ async def nano_banana(
     No image_urls = text-to-image. With image_urls, each reference is labelled
     image_1, image_2, … in list order and the prompt addresses them by those
     names, e.g. "Place the character from image_2 on the wall in image_1".
-    Before writing a prompt, load skill `image-prompting` (background lock,
-    reference handling, additive-light rules, cast light on the structure,
-    anti-slop formula, templates).
+    Load skill `image-prompting` before writing a prompt.
 
     Args:
         prompt: The image to make; name references as image_1, image_2, … (see above).
@@ -264,7 +262,7 @@ async def nano_banana(
         enable_web_search: Use Google Search grounding for current events or real-world references.
         seed: Random seed (0-2147483647). It nudges the composition but does not reproduce an image exactly.
         thinking_level: How much the model reasons before drawing. "minimal" (~30% faster, fine for simple edits), "medium" (default), or "high".
-        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against the open show).
+        region: The region id or "group:<id>" this output is for: recorded with the render, so the app files it under that target.
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
     """
     image_urls = image_urls or []

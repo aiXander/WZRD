@@ -10,18 +10,8 @@
 // slides the band edges by the map, so the band contours bend round the
 // wall's shapes (concentric inside each region on `regions_distance`).
 
-// The one place this effect reads its clip. Post-gig chain re-cut: swap
-// `sample_image` for `sample_prev` here and nowhere else.
-fn fx_in(uv: vec2<f32>) -> vec4<f32> {
-    return sample_image(uv);
-}
-
-// Mask and Reveal, the shared map modes; 1 for this effect's own modes.
-fn map_gate(mode: u32, f: f32, amount: f32) -> f32 {
-    if (mode == 0u) { return mix(1.0, f, amount); }
-    if (mode == 1u) { return smoothstep(amount - 0.1, amount, f); }
-    return 1.0;
-}
+#import clip
+#import maps
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let levels = max(round(f_param(0u)), 2.0);

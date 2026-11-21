@@ -881,7 +881,7 @@ impl Core {
             Ok(mut plan) => {
                 if let Some(prev) = &mut self.plan {
                     let dir = scene_dir(&self.scene_path);
-                    plan.begin_clip_fades(gpu, &self.pack, &self.registry, dir, prev, self.clip_fade.spec(), None);
+                    plan.begin_clip_fades(gpu, &self.pack, &self.registry, dir, prev, self.clip_fade.spec(), None, &self.overrides);
                 }
                 log::info!("scene plan built ({} layer passes)", plan.layer_passes.len());
                 let warnings = plan_warnings(&plan);

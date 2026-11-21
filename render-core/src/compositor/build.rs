@@ -120,6 +120,7 @@ impl PassPlan {
         let mut memories: Vec<LayerMemory> = Vec::new();
         let mut slot_sets: Vec<LayerSlots> = Vec::new();
         let mut bakes: Vec<LayerBake> = Vec::new();
+        let mut softs: Vec<LayerSoft> = Vec::new();
         let mut images: Vec<LayerImage> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
 
@@ -290,15 +291,13 @@ impl PassPlan {
                 Some(i) => Some((i, ImagePlace::canvas_stretch(), ImageEncoding::Premultiplied, canvas)),
                 None => feed_image.or(image),
             };
-            // Where a stage renders: handed on from the plan it replaces, so an edit
-            // reallocates nothing.
+            // Where a stage renders: handed on from the plan it replaces by the stage's
+            // id alone (unique in a scene), whoever reads it now, so an edit reallocates
+            // nothing and a fade's outgoing picture is the one the stage keeps drawing.
             let stage_output = entry.feeds.as_ref().map(|reader| {
                 let path = PathBuf::from(format!("stage:{}", layer.id));
                 let prev = match carry {
-                    Carry::Replace(p) => p
-                        .images
-                        .iter()
-                        .find(|i| i.layer_id == *reader && i.path == path && i.source().size() == canvas),
+                    Carry::Replace(p) => p.images.iter().find(|i| i.path == path && i.source().size() == canvas),
                     _ => None,
                 };
                 let source = prev.map_or_else(
@@ -351,6 +350,7 @@ impl PassPlan {
                         layer_id: layer.id.clone(),
                         effect: resolved.def.name.clone(),
                         shape,
+                        mips: resolved.def.soft.memory,
                         rect,
                         canvas,
                         box_uv: memory::rect_uv(rect, canvas),
@@ -394,7 +394,18 @@ impl PassPlan {
                 });
                 slot_sets.len() - 1
             });
-            // Slots (and a carried memory) bind once the plan is built (`rebind`).
+            // The layer's soft image (`sample_image_blur`): this plan's own, so a plan
+            // it retires keeps drawing from the one it has.
+            let soft_index = (resolved.def.soft.image && (image.is_some() || resolved.def.soft.source)).then(|| {
+                let scalars = resolved.def.inputs.iter().filter_map(|i| match i {
+                    crate::effects::InputSlot::Scalar { meta, .. } => Some(meta.gates_blur),
+                    _ => None,
+                });
+                let gates = scalars.enumerate().filter_map(|(i, gate)| gate.then_some(i)).collect();
+                softs.push(LayerSoft { soft: crate::mips::SoftImage::new(gpu, &layer.id), drawn: false, gates });
+                softs.len() - 1
+            });
+            // Slots, a soft image (and a carried memory) bind once the plan is built (`rebind`).
             let pass_textures = PassTextures::default();
             // P1–P3: the layer's bake covers the same box, once for the whole target (its
             // identity, its distance field), shared through the engine's bakes. The very
@@ -558,6 +569,8 @@ impl PassPlan {
                     memory_read: None,
                     slots: slots_index,
                     slots_alt: None,
+                    soft: soft_index,
+                    soften: None,
                     slot,
                     bind_group,
                 });
@@ -587,6 +600,7 @@ impl PassPlan {
             memories,
             slot_sets,
             bakes,
+            softs,
             dt: 0.0,
             diagnose_memory: carry.plan().is_some_and(|p| p.diagnose_memory),
             picks,
@@ -624,7 +638,7 @@ impl PassPlan {
         }
         for k in 0..plan.layer_passes.len() {
             let pass = &plan.layer_passes[k];
-            if pass.slots.is_some() || pass.memory.is_some_and(|m| plan.memories[m].memory.is_some()) {
+            if pass.slots.is_some() || pass.soft.is_some() || pass.memory.is_some_and(|m| plan.memories[m].memory.is_some()) {
                 plan.rebind(gpu, k);
             }
         }

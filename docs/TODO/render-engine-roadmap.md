@@ -67,38 +67,20 @@ via the `ParamOverrides` table consulted in `tick()` (keyed (binding id, param
 name), outside the plan → survives rebuilds; `null` clears). scene.json is
 never written implicitly. Audio conditioning stays server-side.
 
-**Still open — shared WGSL utilities via `#import` (specced 2026-07-22;
-fast-follow immediately after §5.10, which multiplies the duplication — an
-authoring agent re-implements `permute()`/`hsv2rgb()` in every effect it
-writes).** WGSL has no native include; the fix is a small text preprocessor
-in the single compile entry point (`gpu::compose_shader` /
-`build_effect_pipeline` — still a one-layer change):
+**Shared WGSL modules (`#import`): shipped, built-ins only.** `#import <name>` on a line
+of its own pulls in an engine module (`render-core/src/shaders/modules/`), appended after
+the body so its line numbers hold; errors map back to the author's lines. The library's
+effects import them. Done — see [reference/render-engine.md](../reference/render-engine.md)
+§2.4 "Shared modules".
 
-- **Syntax:** a line `#import <module>` (e.g. `#import noise`), processed
-  before `naga` ever sees the source. Recursive (lib modules may import
-  each other), cycle-rejected, deduped — each module inlined at most once
-  per composed shader.
-- **Resolution order:** project-local `<effects_dir>/_lib/<module>.wgsl`
-  first, then engine-shipped built-ins
-  (`render-core/shaders/lib/<module>.wgsl`, embedded via `include_str!`) —
-  projects can shadow built-ins. Unknown module = prescriptive compile
-  error listing the available modules.
-- **Line remapping must survive:** the composer already remaps naga
-  diagnostics past the prelude; extend the flat offset to a real source
-  map so an error reports `_lib/noise.wgsl:12`, and `wgsl.validate` (and
-  the §5.10 `validate_wgsl` tool) inherit it.
-- **Cache + probe correctness fall out for free:** the §2.6
-  content-hashed pipeline keys hash the **post-preprocess** source —
-  editing a lib module changes every dependent effect's key, so dependents
-  re-enter the cache as new pipelines (and get probed) while live keeps
-  drawing the old ones. The watcher adds `_lib/` to its watch set; a lib
-  change marks all user effects dirty (the mtime rescan in `effects.rs`
-  already exists).
-- **MCP exposure (§5.10 landed — wire in when this ships):** lib modules
-  live in the `effects` facet, ids namespaced `_lib/<module>`;
-  `upsert_effect({name: "_lib/noise", wgsl})` writes a module (no
-  descriptor, no probe of its own — dependents re-probe via the key
-  change).
+**Still open:**
+- **Project-local modules:** `<effects_dir>/_lib/<module>.wgsl`, resolved before the
+  built-ins so a show can shadow one. Needs the resolver to take the effects dir, the
+  watcher to watch `_lib/` and mark every user effect dirty, and the pipeline key to hash
+  the resolved source (the built-ins are fixed per binary, so today's key needs nothing).
+- **MCP exposure:** modules in the `effects` facet as `_lib/<module>`;
+  `upsert_effect({name: "_lib/noise", wgsl})` writes one (no descriptor, no probe of its
+  own). Only useful once project-local modules exist.
 
 ### 5.6 Design/Live legs + Promote/Pull (the two-deck architecture) — LANDED (2026-07-12)
 
@@ -189,7 +171,7 @@ live operator controls as tools and **no agent `promote`, ever**; no
 agent-decided persistence; rejected shapes listed in §2.7.
 
 Still open (small): `get_scene_context`'s `layers` digest could fold in the
-§5.5 `_lib` modules once the `#import` preprocessor lands (`_lib/<module>`
+§5.5 `_lib` modules once project-local modules exist (`_lib/<module>`
 ids in the `effects` facet — see §5.5).
 
 ### 5.11 Reliability hardening (spec §9: "trust it to stay up")

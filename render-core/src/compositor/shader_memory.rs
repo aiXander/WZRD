@@ -50,10 +50,17 @@ impl Integrator {
 }
 
 impl LayerMemory {
+    /// Render passes the mips take after each update step (`sample_feedback_blur`).
+    pub(super) fn mip_passes(&self) -> usize {
+        let (w, h) = memory::memory_size(self.rect, self.shape.divisor());
+        if self.mips { crate::mips::frame_mip_levels(w, h) as usize - 1 } else { 0 }
+    }
+
     pub(super) fn same_memory(&self, other: &LayerMemory) -> bool {
         self.layer_id == other.layer_id
             && self.effect == other.effect
             && self.shape == other.shape
+            && self.mips == other.mips
             && self.rect == other.rect
             && self.canvas == other.canvas
     }
@@ -181,7 +188,7 @@ impl PassPlan {
         }
         let lm = &mut self.memories[m];
         let size = memory::memory_size(lm.rect, lm.shape.divisor());
-        let mem: SharedMemory = Arc::new(Mutex::new(Memory::new(gpu, size, &lm.layer_id)));
+        let mem: SharedMemory = Arc::new(Mutex::new(Memory::new(gpu, size, &lm.layer_id, lm.mips)));
         lm.memory = Some(Arc::clone(&mem));
         lm.bound_front = 0;
         self.rebind_memory(gpu, m);
@@ -353,6 +360,7 @@ impl PassPlan {
             );
             dst.age = src.age;
             dst.pending_clear = src.pending_clear;
+            dst.mips_stale = true;
         }
         // K12: slots copy K10's rule unchanged.
         for ls in &self.slot_sets {
@@ -388,7 +396,8 @@ impl PassPlan {
         for m in 0..self.memories.len() {
             let Some(source) = self.memories[m].memory.clone().filter(|mem| shared_memory(mem)) else { continue };
             let src = memory::lock(&source);
-            let mut own = Memory::new(gpu, src.size(), &self.memories[m].layer_id);
+            let mut own = Memory::new(gpu, src.size(), &self.memories[m].layer_id, src.has_mips());
+            own.mips_stale = true;
             let (w, h) = src.size();
             encoder
                 .get_or_insert_with(|| gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("memory copy (retiring)") }))
@@ -443,10 +452,11 @@ impl PassPlan {
         Some(self.slot_sets.iter().find(|s| s.layer_id == layer)?.slots.read_back(gpu))
     }
 
-    /// Perf-monitor's GPU-MB inventory: this plan's memory (and slot) textures.
+    /// Perf-monitor's GPU-MB inventory: this plan's memory, slot and soft-image textures.
     pub fn memory_gpu_bytes(&self) -> u64 {
         let own: u64 = self.memories.iter().filter_map(|m| m.memory.as_ref()).map(|m| memory::lock(m).gpu_bytes()).sum::<u64>()
-            + self.slot_sets.iter().map(|s| s.slots.gpu_bytes()).sum::<u64>();
+            + self.slot_sets.iter().map(|s| s.slots.gpu_bytes()).sum::<u64>()
+            + self.softs.iter().map(|s| s.soft.gpu_bytes()).sum::<u64>();
         own + self.retiring.iter().map(|r| r.plan.memory_gpu_bytes()).sum::<u64>()
     }
 

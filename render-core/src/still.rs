@@ -84,6 +84,10 @@ pub struct StillArgs {
     /// Skip the GPU-cost window after the stills (`gpu_ms` reads null).
     #[arg(long)]
     pub no_cost: bool,
+    /// The fake audio the scene hears: `low,mid,high` levels, 0..1 each. A band above 0
+    /// also gets onsets; `0,0,0` is silence. Default: every band at 1 (the worst case).
+    #[arg(long, value_delimiter = ',')]
+    pub audio: Option<Vec<f32>>,
 }
 
 /// Never faster: this may run beside a projector, and it shares that GPU.
@@ -300,9 +304,14 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
         ctx.wall_correction.set(strength);
     }
     report.wall_correction = ctx.wall_correction.get();
-    let pin = AudioPin { lmh: [1.0; 3], onset_hz: AUDIO_ONSET_HZ };
+    let lmh = match args.audio.as_deref() {
+        None => [1.0; 3],
+        Some(&[l, m, h]) => [l, m, h].map(|v| v.clamp(0.0, 1.0)),
+        Some(other) => anyhow::bail!("--audio takes three levels (low,mid,high), got {}", other.len()),
+    };
+    let pin = AudioPin { lmh, onset_hz: AUDIO_ONSET_HZ };
     let _osc = spawn_osc_pin(osc_addr, pin, Arc::new(AtomicBool::new(false)))?;
-    wait_for_audio(core);
+    wait_for_audio(core, lmh);
 
     let memory = !core.read_memories().is_empty();
     // Slots (K12) accumulate like a memory: simulated from 0 too (K11).
@@ -568,31 +577,30 @@ fn shader_errors(layer: &str, body: &str) -> Vec<StillError> {
         }
     };
     // The narrowest span in the body: validation errors also carry the whole function.
-    let location = spans
+    use crate::gpu::LineOrigin;
+    let origins: Vec<(usize, LineOrigin, u32)> = spans
         .iter()
         .filter(|span| span.is_defined())
         .filter_map(|span| {
             let at = span.location(&composed);
-            let line = body_line(at.line_number, body)?;
-            Some((span.to_range()?.len(), line, at.line_position))
+            Some((span.to_range()?.len(), crate::gpu::line_origin(body, at.line_number), at.line_position))
         })
-        .min()
-        .map(|(_, line, col)| (line, col));
-    let (line, col) = location.unzip();
-    let message = if location.is_none() {
-        format!("{message} (in the engine's wrapper around the shader: check `fn effect`'s signature)")
-    } else {
-        message
+        .collect();
+    let in_body = origins
+        .iter()
+        .filter_map(|&(len, origin, col)| match origin {
+            LineOrigin::Body(line) => Some((len, line, col)),
+            _ => None,
+        })
+        .min();
+    let in_module = origins.iter().map(|o| o.1).find(|o| matches!(o, LineOrigin::Module(..)));
+    let message = match (in_body, in_module) {
+        (Some((_, line, _)), _) => crate::gpu::explain_error(body, LineOrigin::Body(line), &message),
+        (None, Some(module)) => crate::gpu::explain_error(body, module, &message),
+        (None, None) => format!("{message} (in the engine's wrapper around the shader: check `fn effect`'s signature)"),
     };
+    let (line, col) = in_body.map(|(_, line, col)| (line, col)).unzip();
     vec![StillError { layer: Some(layer.to_string()), line, col, message }]
-}
-
-/// A line of the composed shader as a line of the body. `compose_shader` is prelude,
-/// `\n`, body, `\n`, main; `None` when it falls outside the body.
-fn body_line(composed_line: u32, body: &str) -> Option<u32> {
-    let prelude = crate::gpu::prelude_newlines();
-    let line = composed_line.checked_sub(prelude + 1).filter(|l| *l >= 1)?;
-    (line <= body.lines().count() as u32).then_some(line)
 }
 
 /// naga's validation errors say what's wrong only down their `source` chain.
@@ -639,9 +647,12 @@ fn shadow_compile(shaders: &[(String, String, std::sync::Arc<crate::gpu::EffectS
 }
 
 /// The pin's first packet. No audio is not the scene's fault, so this only logs.
-fn wait_for_audio(core: &Core) {
+fn wait_for_audio(core: &Core, lmh: [f32; 3]) {
     let deadline = Instant::now() + AUDIO_WAIT;
-    while core.audio_state().band(AudioBand::Low) < 0.5 {
+    let heard = |core: &Core| {
+        [AudioBand::Low, AudioBand::Mid, AudioBand::High].iter().zip(lmh).all(|(b, want)| (core.audio_state().band(*b) - want).abs() < 0.01)
+    };
+    while !heard(core) {
         if Instant::now() > deadline {
             log::warn!("no audio pin after {AUDIO_WAIT:?}: audio.* reads 0 in this run");
             return;

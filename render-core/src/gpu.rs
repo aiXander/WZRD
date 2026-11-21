@@ -30,7 +30,10 @@ mod effect_shader;
 mod preview;
 
 pub(crate) use effect_shader::build_effect_pipeline;
-pub use effect_shader::{compose_shader, parse_effect, prelude_newlines, EffectPipeline, EffectSource, ParsedEffect};
+pub use effect_shader::{
+    compose_shader, explain_error, lib_module_names, lib_sources, line_origin, parse_effect, prelude_newlines, EffectPipeline, EffectSource,
+    LineOrigin, ParsedEffect,
+};
 pub(crate) use preview::wall_luma;
 pub use preview::{
     Downscaler, FilePreviewUniforms, PreviewDraw, PreviewExtraUniforms, PreviewInput, PreviewTarget, THUMB_FORMAT,
@@ -53,8 +56,16 @@ const UPDATE_WGSL: &str = include_str!("shaders/effect_update.wgsl");
 const TICK_WGSL: &str = include_str!("shaders/effect_tick.wgsl");
 /// `fs_prepare`, appended only to an effect that defines `fn prepare(uv)` (shader-memory P1).
 const PREPARE_WGSL: &str = include_str!("shaders/effect_prepare.wgsl");
+/// `fs_soften` for an effect with its own `fn blur_source` (what `sample_image_blur` blurs).
+const BLUR_SOURCE_WGSL: &str = include_str!("shaders/effect_blur_source.wgsl");
 /// A bake's mip chain (`prepare.rs`).
 pub(crate) const PREPARE_MIPS_WGSL: &str = include_str!("shaders/prepare_mips.wgsl");
+/// `fs_soften`: a layer's `image` into its soft image (`sample_image_blur`, [`crate::mips::SoftImage`]).
+const SOFTEN_WGSL: &str = include_str!("shaders/effect_soften.wgsl");
+/// The blue-noise tile `blue_noise()` reads (binding 15): 64×64 RGBA8, four
+/// independent void-and-cluster channels (`scripts/blue_noise.py` makes it).
+const BLUE_NOISE: &[u8] = include_bytes!("shaders/blue_noise_64.rgba8");
+const BLUE_NOISE_SIZE: u32 = 64;
 const BUILTIN_BODY_WGSL: &str = include_str!("shaders/builtin_effects.wgsl");
 /// Shared by the final pass and the warp bake so the two can't drift on the
 /// dest-uv convention (a Y-flip mismatch renders as a mirrored warp).
@@ -236,6 +247,9 @@ pub const PREPARED_BOUND: u32 = 4;
 pub struct ImageRect {
     pub uv: [f32; 4],
     pub mode: u32,
+    /// Under a mirror mode: the copies' overlap as a fraction of the image (< 0.5),
+    /// carried in the fractional part of the meta's mode float.
+    pub blend: f32,
 }
 
 /// The rect is one copy of a mirror tiling along x: past its edges the image
@@ -245,18 +259,24 @@ pub const IMAGE_MIRROR_X: u32 = 2;
 pub const IMAGE_MIRROR_Y: u32 = 4;
 /// The image's axes are swapped inside the rect (a quarter turn, with a flip).
 pub const IMAGE_TRANSPOSE: u32 = 8;
+/// Along a mirror's x axis: each copy reads the image backwards (a flip under a
+/// mirror, whose symmetric pair an inverted rect can't flip).
+pub const IMAGE_READ_FLIP_X: u32 = 16;
+/// The same along y.
+pub const IMAGE_READ_FLIP_Y: u32 = 32;
 
 impl From<[f32; 4]> for ImageRect {
     fn from(uv: [f32; 4]) -> Self {
-        Self { uv, mode: 0 }
+        Self { uv, mode: 0, blend: 0.0 }
     }
 }
 
 fn bound_image_meta(rect: ImageRect, encoding: ImageEncoding) -> [f32; 4] {
     let [x0, y0, x1, y1] = rect.uv;
     [
-        // Bound (bit 0) + the read mode: small integers, exact in an f32.
-        (1 | rect.mode) as f32,
+        // Bound (bit 0) + the read mode: small integers, exact in an f32; a
+        // mirror's blend (< 1) rides in the fraction, which `u32()` drops.
+        (1 | rect.mode) as f32 + rect.blend,
         encoding.as_f32(),
         // Signed: a flipped box has its min edge past its max edge, and
         // `sample_image`'s local coordinate runs backwards over it.
@@ -871,6 +891,12 @@ pub struct GpuContext {
     pub dummy_image_view: wgpu::TextureView,
     /// Binding 10 without slots: 1×1 `Rgba32Float` zero (`slot(i)` reads 0).
     pub dummy_slots_view: wgpu::TextureView,
+    /// Binding 15: the blue-noise tile (`blue_noise`).
+    noise_view: wgpu::TextureView,
+    /// The halving pass every engine-made mip chain runs ([`crate::mips`]).
+    pub mips: crate::mips::MipPipeline,
+    /// `fs_soften`: a pass's `image` into its layer's soft image (`sample_image_blur`).
+    pub soften_pipeline: wgpu::RenderPipeline,
     /// Every layer's `fn prepare` bake (shader-memory P1–P3): once per process, beside
     /// the surface bundle, shared by both legs, feeds and retiring plans.
     pub bakes: crate::prepare::Bakes,
@@ -1064,6 +1090,8 @@ impl GpuContext {
         let surface = crate::surface::SurfaceGpu::new(&device, pack);
         let dummy_image_view = create_dummy_image(&device, &queue);
         let dummy_slots_view = create_dummy_slots(&device);
+        let noise_view = create_blue_noise(&device, &queue);
+        let mips = crate::mips::MipPipeline::new(&device);
         let white_mask_view = create_white_mask(&device, &queue);
         let region_union_view = create_region_union(&device, &queue, pack);
 
@@ -1083,6 +1111,7 @@ impl GpuContext {
         )
         .context("compiling built-in effect pipeline")?;
         pipeline_cache.insert(BUILTIN_PIPELINE_KEY.to_string(), builtin_pipeline);
+        let soften_pipeline = create_soften_pipeline(&device, &layer_pipeline_layout);
 
         let (final_bind_group_layout, final_pipeline) =
             create_final_pipeline(&device, surface_config.format);
@@ -1143,6 +1172,9 @@ impl GpuContext {
             image_sampler,
             dummy_image_view,
             dummy_slots_view,
+            noise_view,
+            mips,
+            soften_pipeline,
             white_mask_view,
             region_union_view,
             bakes,
@@ -1807,17 +1839,22 @@ pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::Bin
             texture_entry(11, D2Array, true),
             texture_entry(12, D2Array, true),
             texture_entry(13, D2Array, true),
+            // 14: the layer's soft image (`sample_image_blur`; the 1×1 dummy without one),
+            // 15: the blue-noise tile (`blue_noise`, shared)
+            texture_entry(14, D2, true),
+            texture_entry(15, D2, true),
         ],
     })
 }
 
 /// A pass's per-layer state textures (shader-memory): binding 8 its memory, 9 its
-/// bake, 10 its slots. `None` binds the matching 1×1 dummy.
+/// bake, 10 its slots, 14 its soft image. `None` binds the matching 1×1 dummy.
 #[derive(Clone, Copy, Default)]
 pub struct PassTextures<'a> {
     pub feedback: Option<&'a wgpu::TextureView>,
     pub prepared: Option<&'a wgpu::TextureView>,
     pub slots: Option<&'a wgpu::TextureView>,
+    pub soft: Option<&'a wgpu::TextureView>,
 }
 
 /// The layer bind group: shared mask atlas + frame state, the pass's own
@@ -1937,6 +1974,14 @@ fn bind_group_over(
                 binding: 13,
                 resource: wgpu::BindingResource::TextureView(gpu.surface.sdf_view()),
             },
+            wgpu::BindGroupEntry {
+                binding: 14,
+                resource: wgpu::BindingResource::TextureView(state.soft.unwrap_or(&gpu.dummy_image_view)),
+            },
+            wgpu::BindGroupEntry {
+                binding: 15,
+                resource: wgpu::BindingResource::TextureView(&gpu.noise_view),
+            },
         ],
     })
 }
@@ -1994,6 +2039,37 @@ fn create_region_union(device: &wgpu::Device, queue: &wgpu::Queue, pack: &Loaded
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     })
+}
+
+/// The blue-noise tile, as shipped.
+fn create_blue_noise(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let texture = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("blue noise tile"),
+            size: wgpu::Extent3d { width: BLUE_NOISE_SIZE, height: BLUE_NOISE_SIZE, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        BLUE_NOISE,
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// The soft image's writer: the prelude's `sample_image` behind `fs_soften`, into a
+/// soft image's level 0, replacing what was there.
+fn create_soften_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout) -> wgpu::RenderPipeline {
+    let stub = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(0.0); }";
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("soften shader"),
+        source: wgpu::ShaderSource::Wgsl(format!("{}\n{SOFTEN_WGSL}", compose_shader(stub)).into()),
+    });
+    fullscreen_pipeline(device, "soften pipeline", layout, &shader, "vs_main", "fs_soften", COMPOSITE_FORMAT, None)
 }
 
 /// Binding 10's stand-in: wgpu zero-initialises it, so `slot(i)` reads 0.
