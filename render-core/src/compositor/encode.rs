@@ -322,11 +322,11 @@ impl PassPlan {
         let clear = wgpu::LoadOp::Clear(self.clear_color);
         let mut pass = color_pass(encoder, "composite pass", target_view, clear, timestamp_writes);
         let layers = |p: &LayerPass| p.stage.is_none() && p.post.is_none();
-        self.draw_passes(gpu, &mut pass, layers);
+        self.draw_passes(gpu, &mut pass, true, layers);
         for r in self.retiring.iter().filter(|r| !r.plan.stages_only) {
             // `draw_passes` starts from the full-target scissor.
             pass.set_scissor_rect(0, 0, gpu.composite_width, gpu.composite_height);
-            r.plan.draw_passes(gpu, &mut pass, layers);
+            r.plan.draw_passes(gpu, &mut pass, true, layers);
         }
     }
 
@@ -418,10 +418,11 @@ impl PassPlan {
         }
     }
 
-    /// Draw the passes `keep` admits into an open composite pass.
-    fn draw_passes(&self, gpu: &GpuContext, pass: &mut wgpu::RenderPass<'_>, keep: impl Fn(&LayerPass) -> bool) {
+    /// Draw the passes `keep` admits into an open composite pass, each with its
+    /// layer's blend when `blend` (the composite), else adding (a thumbnail).
+    fn draw_passes(&self, gpu: &GpuContext, pass: &mut wgpu::RenderPass<'_>, blend: bool, keep: impl Fn(&LayerPass) -> bool) {
         // Avoid redundant pipeline switches when consecutive passes share one.
-        let mut bound: Option<&str> = None;
+        let mut bound: Option<(&str, BlendMode)> = None;
         // Region passes shade only their mask's box (§2.4 output bounds);
         // the render pass starts with the full-target scissor.
         let (cw, ch) = (gpu.composite_width, gpu.composite_height);
@@ -451,9 +452,10 @@ impl PassPlan {
                     continue;
                 }
             };
-            if bound != Some(lp.pipeline_key.as_str()) {
-                pass.set_pipeline(pipeline);
-                bound = Some(lp.pipeline_key.as_str());
+            let mode = if blend { lp.blend } else { BlendMode::Add };
+            if bound != Some((lp.pipeline_key.as_str(), mode)) {
+                pass.set_pipeline(pipeline.composite(&gpu.device, mode));
+                bound = Some((lp.pipeline_key.as_str(), mode));
             }
             if rect != scissor {
                 pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
@@ -590,7 +592,7 @@ impl PassPlan {
         {
             let clear = wgpu::LoadOp::Clear(self.clear_color);
             let mut pass = color_pass(&mut encoder, "layer thumbnail pass", &view, clear, None);
-            self.draw_passes(gpu, &mut pass, |p| p.layer_id == layer);
+            self.draw_passes(gpu, &mut pass, false, |p| p.layer_id == layer);
         }
         gpu.queue.submit(std::iter::once(encoder.finish()));
         Some((texture, [x0, y0, x1 - x0, y1 - y0]))

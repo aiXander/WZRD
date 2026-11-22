@@ -207,9 +207,12 @@ impl Masters {
 /// (`promote`) fade: one fade time for the whole desk. Engine-wide, not per leg
 /// and not scene content: the same click fades the same way whichever look is up.
 ///
-/// `mode` indexes the weights in `effect_prelude.wgsl`: 0 alpha, 1 add, 2 luma,
-/// 3 black (a dip through black, with a held black middle).
-/// Persisted in `session.json`, so new modes go at the end.
+/// `mode` indexes the fades in `effect_prelude.wgsl`: 0 alpha, 1 add, 2 luma,
+/// 3 black (a dip through black, with a held black middle), 4 lighten, 5 screen,
+/// 6 multiply. Add, lighten, screen and multiply pass through the layer blend of
+/// the same name (`scene.rs::BlendMode`), so the desk offers the layer blend
+/// modes here too; black stays for `feed.go` (the crowd conductor's turns) and
+/// old sessions. Persisted in `session.json`, so new modes go at the end.
 pub struct ClipFade {
     seconds: FadeSeconds,
     mode: AtomicU32,
@@ -226,7 +229,12 @@ impl ClipFadeSpec {
     /// The fade's mix at which an entering layer starts to show: a black dip
     /// holds it back until the old one is gone and the black has passed.
     pub fn shows_from(&self) -> f32 {
-        if self.mode == ClipFade::BLACK { 1.0 - ClipFade::DIP_EDGE } else { 0.0 }
+        match self.mode {
+            ClipFade::BLACK => 1.0 - ClipFade::DIP_EDGE,
+            // Through black too: an entering layer shows from the second half.
+            ClipFade::MULTIPLY => 0.5,
+            _ => 0.0,
+        }
     }
 }
 
@@ -257,9 +265,11 @@ impl FadeSeconds {
 impl ClipFade {
     pub const DEFAULT_SECONDS: f32 = FadeSeconds::DEFAULT;
     pub const MAX_SECONDS: f32 = FadeSeconds::MAX;
-    pub const MODES: u32 = 4;
+    pub const MODES: u32 = 7;
     /// The names `feed.go`'s `mode` takes, in index order.
-    pub const MODE_NAMES: [&'static str; 4] = ["alpha", "add", "luma", "black"];
+    pub const MODE_NAMES: [&'static str; 7] = ["alpha", "add", "luma", "black", "lighten", "screen", "multiply"];
+    /// `multiply`: `_FADE_MULTIPLY` in `effect_prelude.wgsl`.
+    pub const MULTIPLY: u32 = 6;
     /// `black`: out over the first `DIP_EDGE` of the mix, black, in over the last
     /// (`_DIP_EDGE` in `effect_prelude.wgsl`; keep the two equal).
     pub const BLACK: u32 = 3;

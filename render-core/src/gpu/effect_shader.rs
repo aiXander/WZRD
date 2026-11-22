@@ -3,6 +3,7 @@
 //! reader shares (`EffectSource`), and the render pipelines built from it.
 
 use super::*;
+use crate::scene::BlendMode;
 
 /// An effect's pipelines, from one shader module: `fs_main` into the composite,
 /// `fs_update` into its memory when the body defines `fn update(uv)` (shader-memory
@@ -10,7 +11,16 @@ use super::*;
 /// its bake when it defines `fn prepare(uv)` (P1). Derefs to the composite pipeline,
 /// so a draw reads like any pipeline.
 pub struct EffectPipeline {
+    /// `fs_main` blending `add`: every stage, master effect and thumbnail, and a
+    /// layer on the default blend.
     pub draw: wgpu::RenderPipeline,
+    /// `fs_main` under the other blend modes ([`Self::composite`]), built on first
+    /// need from the same module: only the blend state differs, so the OS shader
+    /// cache the first build filled makes each one about 0.5 ms (`warm.rs`).
+    blended: [std::sync::OnceLock<wgpu::RenderPipeline>; 4],
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    label: String,
     pub update: Option<wgpu::RenderPipeline>,
     pub tick: Option<wgpu::RenderPipeline>,
     /// `fs_prepare` into a bake (shader-memory P1), when the body defines `fn prepare`.
@@ -18,6 +28,49 @@ pub struct EffectPipeline {
     /// `fs_soften` into the layer's soft image, when the body defines `fn blur_source`
     /// (without one the engine's own `soften_pipeline` copies the layer's `image`).
     pub soften: Option<wgpu::RenderPipeline>,
+}
+
+impl EffectPipeline {
+    /// The composite pipeline for a layer blending `mode`.
+    pub fn composite(&self, device: &wgpu::Device, mode: BlendMode) -> &wgpu::RenderPipeline {
+        let i = match mode {
+            BlendMode::Add => return &self.draw,
+            BlendMode::Lighten => 0,
+            BlendMode::Screen => 1,
+            BlendMode::Multiply => 2,
+            // The same state: luma differs only in the alpha `fs_main` writes.
+            BlendMode::Alpha | BlendMode::Luma => 3,
+        };
+        self.blended[i].get_or_init(|| {
+            let name = format!("effect pipeline [{}] fs_main {mode:?}", self.label);
+            fullscreen_pipeline(device, &name, &self.layout, &self.shader, "vs_main", "fs_main", COMPOSITE_FORMAT, Some(blend_state(mode)))
+        })
+    }
+}
+
+/// A layer's blend as a fixed-function state over premultiplied RGBA (`src` is the
+/// effect's output times the layer fader, `α` its alpha). See [`BlendMode`].
+pub fn blend_state(mode: BlendMode) -> wgpu::BlendState {
+    use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as Op};
+    let add = |src_factor, dst_factor| C { src_factor, dst_factor, operation: Op::Add };
+    let over = add(F::One, F::OneMinusSrcAlpha);
+    let (color, alpha) = match mode {
+        // Additive blending: the load-bearing decision behind the whole
+        // "scene-aware additive projection-mapping" thesis (architecture review
+        // v1 #1). Dark pixels stay dark on the projector and stacked layers
+        // genuinely add light. The Rgba16Float composite (`COMPOSITE_FORMAT`)
+        // makes overdrive safe; the final sRGB swapchain write clamps to [0, 1].
+        BlendMode::Add => (add(F::One, F::One), add(F::One, F::One)),
+        // Min/Max ignore the factors, and WebGPU requires them to be One.
+        BlendMode::Lighten => {
+            let max = C { src_factor: F::One, dst_factor: F::One, operation: Op::Max };
+            (max, max)
+        }
+        BlendMode::Screen => (add(F::One, F::OneMinusSrc), over),
+        BlendMode::Multiply => (add(F::Dst, F::OneMinusSrcAlpha), add(F::Zero, F::One)),
+        BlendMode::Alpha | BlendMode::Luma => (over, over),
+    };
+    wgpu::BlendState { color, alpha }
 }
 
 impl std::ops::Deref for EffectPipeline {
@@ -192,19 +245,7 @@ pub(crate) fn build_effect_pipeline(
         let name = format!("effect pipeline [{label}] {entry}");
         fullscreen_pipeline(device, &name, pipeline_layout, &shader, vertex, entry, format, blend)
     };
-    // Additive blending — the load-bearing decision behind the whole
-    // "scene-aware additive projection-mapping" thesis (architecture review
-    // v1 #1). Effects return premultiplied RGBA — i.e. `vec4(rgb * a, a)` —
-    // and the GPU accumulates `dst += src` so dark pixels stay dark on the
-    // projector and stacked layers genuinely add light. The Rgba16Float
-    // composite (see `COMPOSITE_FORMAT`) makes overdrive safe; the final sRGB
-    // swapchain write clamps to [0, 1].
-    let additive = wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
-        dst_factor: wgpu::BlendFactor::One,
-        operation: wgpu::BlendOperation::Add,
-    };
-    let draw = pipeline("vs_main", "fs_main", COMPOSITE_FORMAT, Some(wgpu::BlendState { color: additive, alpha: additive }));
+    let draw = pipeline("vs_main", "fs_main", COMPOSITE_FORMAT, Some(blend_state(BlendMode::Add)));
     // The memory is replaced, never blended: what `update` returns is the picture.
     // `vs_update` carries the draw's instance index (steps still to run this frame, K13).
     let update = memory.then(|| pipeline("vs_update", "fs_update", MEMORY_FORMAT, None));
@@ -214,7 +255,17 @@ pub(crate) fn build_effect_pipeline(
     let prepare = parsed.prepare.then(|| pipeline("vs_main", "fs_prepare", PREPARED_FORMAT, None));
     // The soft image is replaced each frame, like a memory.
     let soften = parsed.blur_source.then(|| pipeline("vs_main", "fs_soften", COMPOSITE_FORMAT, None));
-    Ok(EffectPipeline { draw, update, tick, prepare, soften })
+    Ok(EffectPipeline {
+        draw,
+        blended: Default::default(),
+        shader,
+        layout: pipeline_layout.clone(),
+        label: label.to_string(),
+        update,
+        tick,
+        prepare,
+        soften,
+    })
 }
 
 /// The prelude every effect compiles against: the catalog's `MAP_*` constants,

@@ -50,7 +50,7 @@ use crate::memory::{self, Memory, SharedMemory, SharedSlots, Slots};
 use crate::prepare::{Bake, BakeKey};
 use crate::video::{ClipWindow, ImageSource};
 use crate::pack::LoadedPack;
-use crate::scene::{resolve_selector, LayerSpec, EffectRef, PickMode, SceneFile};
+use crate::scene::{resolve_selector, BlendMode, LayerSpec, EffectRef, PickMode, SceneFile};
 
 /// A single pass to draw per frame. Owns its per-layer uniform buffer +
 /// bind group; the pipeline lives in the gpu pipeline cache, keyed by
@@ -69,7 +69,14 @@ pub struct LayerPass {
     /// A `canvas` layer's pass: the whole frame through the white mask, not its
     /// stand-in member's slice (feather bakes leave it alone).
     canvas: bool,
+    /// The region's pack `z`: draw order among one layer's passes.
     pub z: i32,
+    /// The run entry this pass belongs to: layers draw in scene (row) order, which
+    /// a blend other than `add` makes visible.
+    rank: usize,
+    /// How the pass meets the composite under it (`add` for stages and master
+    /// effects, which draw into cleared targets).
+    pub blend: BlendMode,
     /// Resolved per-layer params. Re-evaluated each frame because some
     /// may be driver-bound (clock, audio).
     pub scalars: Vec<ScalarValue>,
@@ -989,6 +996,7 @@ impl PassPlan {
             );
             params.opacity = pass.opacity;
             params.bypass = if pass.bypass { 1.0 } else { pass.dry };
+            params.blend_alpha = pass.blend.alpha_code();
             for &(i, k) in &pass.integrated {
                 params.params_i[i / 4][i % 4] = self.integrators[k].shader_value();
             }

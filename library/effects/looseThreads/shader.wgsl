@@ -16,8 +16,8 @@
 // The search is 5 x 5 cells, one memory read each: the grid is sized so no snip, at the end
 // of its travel, reaches further than that.
 fn fx_in(uv: vec2<f32>) -> vec4<f32> { return sample_image(uv); }
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
+fn box_lo() -> vec2<f32> { return image_extent().xy; }
+fn box_hi() -> vec2<f32> { return image_extent().zw; }
 fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
 // the clip in a perceptual (square-root) space, edge-clamped
 fn src(uv: vec2<f32>) -> vec3<f32> {

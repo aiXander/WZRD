@@ -1,20 +1,19 @@
 {
-  "brief": "Bright parts shed rising embers, sparks or blinking fireflies",
-  "name": "fireflies",
-  "description": "Light sources shed embers, sparks and fireflies: particles born wherever the clip is bright rise as embers (Rise), wander and blink as fireflies (Hover) or both (Swarm), plus a halo round the light and a torch flicker on the light it casts. For glowing creatures, torches, fire, magic. Surface map: mask by a wall map, Spawn (the wall's lines and pale stone shed embers and fireflies of their own, no clip light needed), Density (particles thin out on the map's black, crowd its white).",
   "audio": "sparks (audio.onset high, range ~[0.5, 2.5]) or flicker (audio.mid, range ~[0.2, 1])",
+  "brief": "Bright parts shed rising embers, sparks or blinking fireflies",
+  "description": "Light sources shed embers, sparks and fireflies: particles born wherever the clip is bright rise as embers (Rise), wander and blink as fireflies (Hover) or both (Swarm), plus a halo round the light and a torch flicker on the light it casts. For glowing creatures, torches, fire, magic. Surface map: mask by a wall map, Spawn (the wall's lines and pale stone shed embers and fireflies of their own, no clip light needed), Density (particles thin out on the map's black, crowd its white).",
   "inputs": [
     {
       "name": "image",
       "type": "image"
     },
     {
-      "name": "mode",
-      "type": "float",
       "default": 0,
-      "min": 0,
       "max": 2,
+      "min": 0,
+      "name": "mode",
       "step": 1,
+      "type": "float",
       "ui": {
         "options": [
           "Rise",
@@ -24,129 +23,129 @@
       }
     },
     {
-      "name": "sparks",
-      "type": "float",
-      "default": 2.0,
-      "min": 0,
+      "default": 2.5087172564338234,
       "max": 3,
-      "step": 0.01
+      "min": 0,
+      "name": "sparks",
+      "step": 0.01,
+      "type": "float"
     },
     {
-      "name": "size",
-      "type": "float",
-      "default": 2.6,
-      "min": 0.5,
+      "default": 1.6693976907169117,
       "max": 6,
+      "min": 0.5,
+      "name": "size",
       "step": 0.1,
+      "type": "float",
       "unit": "px"
     },
     {
-      "name": "cell",
-      "type": "float",
-      "default": 14,
-      "min": 8,
+      "default": 9,
       "max": 80,
+      "min": 8,
+      "name": "cell",
       "step": 1,
-      "unit": "px",
-      "ui": {
-        "curve": 2
-      }
-    },
-    {
-      "name": "rise",
       "type": "float",
-      "default": 55,
-      "min": 0,
-      "max": 300,
-      "step": 1,
-      "unit": "px/s",
       "ui": {
         "curve": 2
       },
-      "integrate": true
+      "unit": "px"
     },
     {
-      "name": "life",
+      "default": 28,
+      "integrate": true,
+      "max": 300,
+      "min": 0,
+      "name": "rise",
+      "step": 1,
       "type": "float",
-      "default": 3.0,
-      "min": 0.3,
+      "ui": {
+        "curve": 2
+      },
+      "unit": "px/s"
+    },
+    {
+      "default": 3,
       "max": 8,
+      "min": 0.3,
+      "name": "life",
       "step": 0.1,
+      "type": "float",
       "unit": "s",
       "widget": "hidden"
     },
     {
-      "name": "threshold",
-      "type": "float",
-      "default": 0.45,
-      "min": 0,
+      "default": 0.26153923155267395,
       "max": 0.95,
-      "step": 0.01
-    },
-    {
-      "name": "halo",
-      "type": "float",
-      "default": 0.5,
       "min": 0,
-      "max": 3,
-      "step": 0.01
+      "name": "threshold",
+      "step": 0.01,
+      "type": "float"
     },
     {
-      "name": "radius",
-      "type": "float",
+      "default": 0.1728515625,
+      "max": 3,
+      "min": 0,
+      "name": "halo",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
       "default": 40,
-      "min": 4,
       "max": 160,
+      "min": 4,
+      "name": "radius",
       "step": 1,
-      "unit": "px",
-      "widget": "hidden",
+      "type": "float",
       "ui": {
         "curve": 2
-      }
+      },
+      "unit": "px",
+      "widget": "hidden"
     },
     {
-      "name": "flicker",
-      "type": "float",
-      "default": 0.5,
-      "min": 0,
+      "default": 0.5069651884191176,
       "max": 1,
-      "step": 0.01
+      "min": 0,
+      "name": "flicker",
+      "step": 0.01,
+      "type": "float"
     },
     {
-      "name": "base",
-      "type": "float",
       "default": 1,
-      "min": 0,
       "max": 1.5,
-      "step": 0.01
+      "min": 0,
+      "name": "base",
+      "step": 0.01,
+      "type": "float"
     },
     {
-      "name": "gain",
-      "type": "float",
       "default": 1,
-      "min": 0,
       "max": 2,
-      "step": 0.01
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
     },
     {
-      "name": "map",
-      "type": "float",
       "default": 2,
-      "min": 0,
       "max": 31,
+      "min": 0,
+      "name": "map",
       "step": 1,
+      "type": "float",
       "ui": {
         "picks": "map",
         "section": "Surface"
       }
     },
     {
-      "name": "map_mode",
-      "type": "float",
       "default": 0,
-      "min": 0,
       "max": 2,
+      "min": 0,
+      "name": "map_mode",
       "step": 1,
+      "type": "float",
       "ui": {
         "options": [
           "Mask",
@@ -156,26 +155,27 @@
       }
     },
     {
-      "name": "map_amount",
-      "type": "float",
       "default": 0,
-      "min": 0,
       "max": 1,
-      "step": 0.01
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
     },
     {
+      "default": "#ffb060",
       "name": "ember",
       "type": "color",
-      "default": "#ffb060",
       "ui": {
         "section": "Colour"
       }
     },
     {
+      "default": "#d8ff70",
       "name": "firefly",
       "type": "color",
-      "default": "#d8ff70",
       "widget": "hidden"
     }
-  ]
+  ],
+  "name": "fireflies"
 }

@@ -221,8 +221,10 @@ pub struct LayerParamsGpu {
     /// the mask) instead of calling `effect()`, so a bypassed stage hands its input on;
     /// between, it mixes that input back into the effect's output.
     pub bypass: f32,
+    /// The layer's blend's alpha handling, [`crate::scene::BlendMode::alpha_code`].
+    pub blend_alpha: f32,
     /// WGSL aligns the next field (an array of vec4) to 16 bytes.
-    pub _pad_bypass: [f32; 3],
+    pub _pad_bypass: [f32; 2],
     /// shader-memory D1: integrated dials, parallel to `params_f` (`i_param`).
     pub params_i: [[f32; 4]; MAX_SCALAR_PARAMS / 4],
     /// shader-memory K4: the uv rect the layer's memory covers (`sample_feedback`).
@@ -319,7 +321,8 @@ impl LayerParamsGpu {
             fade: [0.0; 4],
             sdf: [0.0; 4],
             bypass: 0.0,
-            _pad_bypass: [0.0; 3],
+            blend_alpha: 0.0,
+            _pad_bypass: [0.0; 2],
             params_i: [[0.0; 4]; MAX_SCALAR_PARAMS / 4],
             layer_box: [0.0, 0.0, 1.0, 1.0],
             memory_meta: [0; 4],

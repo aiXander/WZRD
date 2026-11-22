@@ -44,7 +44,7 @@ import {
 } from '../api/ipc';
 import { askConfirm } from '../ui/ConfirmDialog';
 import { brightnessKey, NO_BRIGHTNESS_KEYS, toggledOff, type BrightnessKey, type BrightnessKeys } from './brightness';
-import { addGenerator, dormantClips, followLayer, forgetDormantRow, layerName, markSeen, renameGroupRows, retireGroupRows, rowLayer, rowRef, setLayerLabel } from './decks';
+import { addGenerator, dormantClips, followDeck, followLayer, forgetDormantRow, layerName, markSeen, renameGroupRows, retireGroupRows, rowLayer, rowRef, setLayerLabel } from './decks';
 import { effectLabel } from './effectLibrary';
 import { newestEntryId, recordPin, recordSceneChange, resetHistory, setPinWriter, undo } from './history';
 import { commitDraftMutation, commitOnLeg, commitSceneMutation, commitSceneMutationNow, commitSceneMutationPerFrame, commitSceneNow, commitSceneText, editsTheWall, refreshLiveScene, settleCommits, settleDraft } from './sceneCommit';
@@ -72,6 +72,7 @@ import {
   targetGroup,
   targetName,
   toHex,
+  type BlendMode,
   type Layer,
   type Stage,
   targetOfSelect,
@@ -215,6 +216,7 @@ function playOnRow(slot: Playable, row: string) {
 export function fireSlot(slot: Playable, row: string, playing: boolean) {
   setAim('wall');
   const layer = rowLayer(row);
+  if (layer) void followDeck(layer);
   if (playing && layer) return retrigger(layer, slot);
   playOnRow(slot, row);
 }
@@ -238,6 +240,8 @@ function retrigger(layer: string, slot: Playable) {
  *  or CLEAR does. */
 export function cueSlot(slot: Playable, row: string, onDraft: boolean) {
   setAim('cue');
+  const layer = rowLayer(row);
+  if (layer) void followDeck(layer);
   if (onDraft) return aimRow(row);
   playOnRow(slot, row);
 }
@@ -454,7 +458,9 @@ export function legKey(json: string, pins?: OverrideTable): string {
   const s = parseScene(json);
   if (!s) return json;
   delete s.transport;
-  if (s.layers) s.layers = [...s.layers].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  // Order is invisible while every layer adds; a layer blending another way makes
+  // the row order part of the picture, so then a reorder arms TAKE.
+  if (s.layers?.every((b) => (b.blend ?? 'add') === 'add')) s.layers = [...s.layers].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const mix: OverrideTable = {};
   if (pins) {
     const rows = new Map(layersAndStages(s.layers ?? []).map((b) => [b.id, b]));
@@ -853,6 +859,15 @@ export function setLayerSelect(id: string, select: any) {
   const st = useStore.getState();
   st.setSelectedRegionId(null);
   st.setSelectedGroupId(null);
+}
+
+/** How a layer's light meets the layers above it in the deck (its header's blend
+ *  dropdown). On the wall it changes at once, like the target. */
+export function setLayerBlend(id: string, mode: BlendMode) {
+  editLayer(id, (b) => {
+    if (mode === 'add') delete b.blend;
+    else b.blend = mode;
+  });
 }
 
 /** An effect card dropped on a deck row: it goes on the end of that layer's chain,
@@ -1304,9 +1319,10 @@ export function duplicateLayer(id: string) {
 
 /** A row dragged to a new place in the deck (`components/rowDrag.ts`): the layer moves
  *  before `before` (null = last) in the draft's order, which is the rows' order. Draft
- *  only, whatever the aim: light adds up, so order changes nothing on the wall, and
- *  `legKey` ignores it, so it never arms TAKE (the wall takes the draft's order at the
- *  next TAKE). One undo step ("Reordered layers"). */
+ *  only, whatever the aim (the wall takes the draft's order at the next TAKE). While
+ *  every layer adds, order changes nothing on the wall and `legKey` ignores it; once
+ *  one blends another way (`setLayerBlend`), a reorder arms TAKE. One undo step
+ *  ("Reordered layers"). */
 export function moveLayer(id: string, before: string | null) {
   if (id === before) return;
   commitDraftMutation((s) => {

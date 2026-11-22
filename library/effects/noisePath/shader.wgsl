@@ -406,10 +406,11 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let bs = cam_blur * scr_m;
 
     // RGB split: red and blue read the picture scaled out / in round the centre, fading
-    // out toward the region box's edge.
+    // out toward the region box's edge. The beat opens it (`split` × the punch); `rgb_split`
+    // (f_param 20) holds a steady split open on top, between hits too.
     let ub = abs((uv - b.xy) / max(b.zw - b.xy, vec2<f32>(1e-4)) - vec2<f32>(0.5));
     let vig = 1.0 - smoothstep(0.41, 0.5, max(ub.x, ub.y));
-    let off = (x - scr_c) * (0.18 * split * amp * vig);
+    let off = (x - scr_c) * (0.18 * (split * amp + f_param(20u)) * vig);
     let xr = x + off;
     let xb = x - off;
     let split_on = length(off) > 0.25;

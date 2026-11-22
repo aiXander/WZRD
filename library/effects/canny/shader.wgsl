@@ -16,8 +16,8 @@
 //              its contrast, so texture draws faintly and outlines brightly and
 //              nothing pops at a threshold. `thin` < 1 lets the gradient band show
 //              round the ridge (softer, fuller).
-//     Soft     the default. Sobel: the gradient magnitude as soft bands, `low` →
-//              `threshold` a ramp.
+//     Soft     Sobel: the gradient magnitude as soft bands, `low` → `threshold`
+//              a ramp (Resolume's Edge Detection look).
 //     Contour  Marr–Hildreth: zero crossings of the DoG, gated by the gradient with
 //              hysteresis: closed, loopy contours.
 //     Ink      DoG line art: where the picture is darker (or brighter) than around it.
@@ -25,6 +25,8 @@
 //     Canny    Fine's ridge, but each line kept or dropped whole: a weak edge (over
 //              `low` × `threshold`) stays only when a walk along it, up to `link` px
 //              each way, reaches a strong one. Hard machine-vision lines.
+//     Flow     the default: flow-based XDoG (its own block below, and its own memory
+//              layout: the structure tensor + D). Clean hard lines on the main contours.
 // Strength (the engine's slider, `layer.bypass` = 1 − strength) runs in two halves
 // (`strength_ramp`): 0 → 50 % adds the edges onto the untouched picture (clip +
 // 2s·edges), 50 → 100 % fades the picture down from under them to `clip` (f_param
@@ -60,6 +62,7 @@ const METHOD_LAPLACIAN: u32 = 2u;
 const METHOD_DOG: u32 = 3u;
 const METHOD_MORPH: u32 = 4u;
 const METHOD_CANNY: u32 = 5u;
+const METHOD_FLOW: u32 = 6u;
 
 const C_CLIP: u32 = 0u;
 const C_TINT: u32 = 1u;
@@ -148,6 +151,7 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
             g = vec2<f32>(0.0);
         }
     }
+    if (method() == METHOD_FLOW) { return flow_update(uv, px, gxc, gyc); }
     // Normalised blurs (Σ weights = (2·(near + far))²).
     let sn = 2.0 * (S_NEAR + S_FAR);
     let wn = 2.0 * (W_NEAR + W_FAR);
@@ -162,6 +166,140 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
     g = mix(g, prev.xy, k);
     w = mix(w, prev.w, k);
     return vec4<f32>(g, length(g), w);
+}
+
+// ── Flow (method 6): flow-based XDoG, Kang et al. 2007 / Winnemöller et al. 2012 as
+// Kyprianidis runs it on the GPU. Memory = (Exx, Exy, Eyy, D):
+//   the colour structure tensor of this frame's gradient (Di Zenzo, so an edge between
+//   two equally bright colours counts), half carried over from last frame so the flow's
+//   direction is steady; and D, a 1-D difference of Gaussians of luma ACROSS the edge,
+//   along the normal of last frame's smoothed tensor (`blur` = how far it smooths).
+// effect() then averages D ALONG the edge (line integral convolution over `link` px,
+// following the smoothed tangent as it curves) and thresholds it. The two 1-D passes
+// make one long thin Gaussian laid along each edge: the band is σe (`blur`) wide and
+// a whole `link` long, so isolated texture specks and codec noise, which have no length,
+// average away and long contours stay unbroken.
+const FLOW_K: f32 = 1.6;          // the DoG's surround / centre σ ratio (Marr–Hildreth)
+const FLOW_SCALE: f32 = 40.0;     // D scaled so `threshold` 0.4, the default, draws a line
+const FLOW_HOLD: f32 = 0.85;      // how much of last frame's D a still edge keeps
+const FLOW_NOISE: f32 = 0.3;      // a change in D under this is noise (`threshold` units)
+const FLOW_SKIP: f32 = 0.3;       // effect() skips the walk under this share of `threshold`
+const FLOW_FLOOR: f32 = 0.004;    // sqrt(l + floor): a dark pixel's codec noise isn't magnified
+
+fn flow_luma(uv: vec2<f32>) -> f32 {
+    return sqrt(max(dot(tap(uv).rgb, LUMA), 0.0) + FLOW_FLOOR);
+}
+
+// The tensor's tangent: along the edge, perpendicular to its major eigenvector
+// (f, l1 − e), the gradient's direction.
+fn flow_tangent(t: vec3<f32>) -> vec2<f32> {
+    let e = t.x; let f = t.y; let g = t.z;
+    let l1 = 0.5 * (e + g + sqrt((e - g) * (e - g) + 4.0 * f * f));
+    var grad = vec2<f32>(f, l1 - e);
+    if (dot(grad, grad) < 1e-12) { grad = vec2<f32>(l1 - g, f); }
+    if (dot(grad, grad) < 1e-12) { return vec2<f32>(1.0, 0.0); }
+    grad = normalize(grad);
+    return vec2<f32>(-grad.y, grad.x);
+}
+
+// `blur` is the detail size: the DoG's centre σe. The flow is smoothed over a wider
+// σc so a line's direction comes from its surroundings, not its own pixels.
+fn flow_sigma() -> f32 { return max(clamp(f_param(4u), 0.5, 8.0), 0.7); }
+// The tensor smoothed over σc ≈ 2σe + 1 px: five bilinear taps (the centre and four
+// diagonals σc out), each already a 2×2 average, so no mip chain is needed.
+fn flow_tensor(uv: vec2<f32>) -> vec3<f32> {
+    let o = (2.0 * flow_sigma() + 1.0) * 0.7071 * feedback_texel();
+    return (2.0 * sample_feedback(uv).xyz
+        + sample_feedback(uv + o).xyz + sample_feedback(uv - o).xyz
+        + sample_feedback(uv + vec2<f32>(o.x, -o.y)).xyz
+        + sample_feedback(uv + vec2<f32>(-o.x, o.y)).xyz) / 6.0;
+}
+
+// `gxc`, `gyc`: update()'s colour gradient over its 4×4 grid (a 4-tap central
+// difference instead boils the line visibly more).
+fn flow_update(uv: vec2<f32>, px: vec2<f32>, gxc: vec3<f32>, gyc: vec3<f32>) -> vec4<f32> {
+    var ten = vec3<f32>(dot(gxc, gxc), dot(gxc, gyc), dot(gyc, gyc));
+    let prev = sample_feedback(uv);
+    let first = feedback_age() == 0u;
+    if (!first) { ten = mix(ten, prev.xyz, 0.5); }
+    // The normal to integrate across: last frame's smoothed tensor (a frame's lag only
+    // steers the direction), this frame's own on the first.
+    var st = ten;
+    if (!first) { st = flow_tensor(uv); }
+    let tg = flow_tangent(st);
+    let n = vec2<f32>(tg.y, -tg.x);
+    let se = flow_sigma();
+    let s2 = se * FLOW_K;
+    let reach = 2.0 * s2;
+    // 17 taps over ±2σ of the surround: fewer, spaced wider, undersample the centre
+    // Gaussian and alias codec noise into the line (measured: a third more boil).
+    let step = max(reach / 8.0, 0.5);
+    let steps = i32(ceil(reach / step));
+    var a = 0.0; var wa = 0.0; var b = 0.0; var wb = 0.0;
+    for (var i = -steps; i <= steps; i = i + 1) {
+        let o = f32(i) * step;
+        let l = flow_luma(uv + n * o * px);
+        let ga = exp(-0.5 * o * o / (se * se));
+        let gb = exp(-0.5 * o * o / (s2 * s2));
+        a += l * ga; wa += ga;
+        b += l * gb; wb += gb;
+    }
+    var d = (a / wa - b / wb) * FLOW_SCALE;
+    // Against boil without trails: a small change since last frame is noise and is
+    // mostly held, a large one is motion and passes at once. `decay` adds a plain
+    // time average on top (trails).
+    let hold = FLOW_HOLD * (1.0 - smoothstep(FLOW_NOISE, FLOW_NOISE * 4.0, abs(d - prev.w)));
+    var k = max(decay_factor(f_param(9u)), hold);
+    if (first) { k = 0.0; }
+    d = mix(d, prev.w, k);
+    return vec4<f32>(ten, d);
+}
+
+// D as the chosen polarity's line strength: Dark (the line on an edge's dark side),
+// Bright, or Both.
+fn flow_pol(d: f32) -> f32 {
+    let pol = u32(f_param(6u) + 0.5);
+    return select(select(-d, d, pol == 1u), abs(d), pol == 2u);
+}
+
+// The DoG averaged along the edge: a Gaussian over ±`link` px of the streamline,
+// following the smoothed tangent as it curves. One walk reads three parallel lines,
+// on the streamline (x) and `s` px to either side of it (y: −n, z: +n), so Flow's
+// thinning finds its ridge on averaged D too. Each sample goes through `flow_pol`.
+fn flow_lic(uv: vec2<f32>, t0: vec2<f32>, s: f32) -> vec3<f32> {
+    let px = feedback_texel();
+    let sm = max(clamp(f_param(3u), 0.0, 16.0) * 0.5, 0.5);
+    let reach = 2.0 * sm;
+    let step = max(reach / 4.0, 1.5);
+    let steps = i32(ceil(reach / step));
+    let n0 = vec2<f32>(t0.y, -t0.x) * s * px;
+    var sum = vec3<f32>(flow_pol(sample_feedback(uv).w),
+                        flow_pol(sample_feedback(uv - n0).w),
+                        flow_pol(sample_feedback(uv + n0).w));
+    var wsum = 1.0;
+    for (var side = 0; side < 2; side = side + 1) {
+        var p = uv;
+        var t = t0 * (f32(side) * 2.0 - 1.0);
+        for (var i = 1; i <= steps; i = i + 1) {
+            p = p + t * step * px;
+            let o = f32(i) * step;
+            let w = exp(-0.5 * o * o / (sm * sm));
+            // The normal keeps one orientation (t0's) on both sides of the walk.
+            let nn = vec2<f32>(t.y, -t.x) * (f32(side) * 2.0 - 1.0) * s * px;
+            sum += vec3<f32>(flow_pol(sample_feedback(p).w),
+                             flow_pol(sample_feedback(p - nn).w),
+                             flow_pol(sample_feedback(p + nn).w)) * w;
+            wsum += w;
+            // Follow the edge as it curves, by the smoothed tensor (the raw one makes the
+            // walk wander and the line boil), every other step: the flow is smooth.
+            if ((i & 1) == 0) {
+                var nt = flow_tangent(flow_tensor(p));
+                if (dot(nt, t) < 0.0) { nt = -nt; }
+                t = nt;
+            }
+        }
+    }
+    return sum / wsum;
 }
 
 // Hysteresis for a weak pixel: walk along the edge up to `link` px each way; the
@@ -291,6 +429,30 @@ fn edge_at(uv: vec2<f32>, f0: vec4<f32>, n: vec2<f32>, lo: f32, hi: f32) -> Edge
             if (shape > 0.0) { keep = hysteresis(uv, n, e, lo, hi); }
             out = Edge(keep * shape, e, shape);
         }
+        case 6u: {   // Flow: XDoG along the edge flow. `n` is the smoothed tensor's
+                     // normal here (effect() reads it), f0.w this pixel's D.
+            // `thin`: toward the band's centre line only, `width` px wide (a parabola
+            // through D across the edge finds it to a fraction of a pixel).
+            let thin = clamp(f_param(8u), 0.0, 1.0);
+            let s = clamp(flow_sigma() * 0.5, 1.0, 3.0);
+            let d = flow_lic(uv, vec2<f32>(-n.y, n.x), s);
+            let v = d.x;
+            // Hard but anti-aliased: D varies smoothly across the σe-wide band.
+            let band = smoothstep(hi * 0.6, hi, v);
+            var shape = 1.0;
+            if (thin > 0.0 && band > 0.0) {
+                let denom = d.y - 2.0 * v + d.z;
+                var cov = 0.0;
+                if (denom < -1e-5) {
+                    let delta = s * (d.y - d.z) / (2.0 * denom);
+                    if (abs(delta) <= s) {
+                        cov = (1.0 - smoothstep(hw - 0.5, hw + 0.5, abs(delta))) * min(width, 1.0);
+                    }
+                }
+                shape = mix(1.0, cov, thin);
+            }
+            out = Edge(band * shape, v, shape);
+        }
         default: {   // Fine: the same ridge, lit in proportion to the edge's contrast
             let thin = clamp(f_param(8u), 0.0, 1.0);
             let r = ridge(uv, n, m0, width);
@@ -350,12 +512,26 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let m0 = f0.z;
     let mth = method();
     // Nothing to draw: no edge, no halo (it starts at half of `low`), no clip.
-    let scalar = mth == METHOD_DOG || mth == METHOD_MORPH;
+    let flow = mth == METHOD_FLOW;
+    let scalar = mth == METHOD_DOG || mth == METHOD_MORPH || flow;
     if (!scalar && m0 < lo * 0.5 && !tracing) {
         return strength_ramp(vec4<f32>(0.0), picture, under);
     }
     let px = feedback_texel();
-    let n = f0.xy / max(m0, 1e-6);
+    var n = f0.xy / max(m0, 1e-6);
+    if (flow) {
+        // The smoothed tensor's normal (unsigned: a line's two sides are one direction).
+        let st = flow_tensor(uv);
+        // No structure anywhere near (the black most of a projected frame is): no line,
+        // and none of the walk along it.
+        // Nor where this pixel's own D is far under the line (`FLOW_SKIP` of it): the
+        // walk's average along the edge reaches the line only at a gap's ends then.
+        if ((st.x + st.z < 1e-6 || flow_pol(f0.w) < hi * FLOW_SKIP) && !tracing) {
+            return strength_ramp(vec4<f32>(0.0), picture, under);
+        }
+        let tg = flow_tangent(st);
+        n = vec2<f32>(tg.y, -tg.x);
+    }
 
     let ed = edge_at(uv, f0, n, lo, hi);
     let e = ed.e;

@@ -1,0 +1,264 @@
+{
+  "audio": "sheen (audio.high: the hats make the wet paint flash)",
+  "brief": "Living painting: new dabs are laid over old ones, none is repainted",
+  "description": "A painting that is never repainted, only painted over. Each dab, once laid, keeps its place and its colour; where the clip changes, new dabs are laid on top of the old ones, so the picture keeps evolving like a canvas being worked on. It starts from a bare wall and paints itself in. Dab: size = how wide the biggest dab is, aspect = how long against its width, vary = how many are smaller, scatter = how far each dab's angle strays from the form, steady = how much the clip must change under a spot before it is painted over (0 = every change is painted, 1 = only big ones: old paint stays long). angle = the direction the dabs are counted from (they follow the picture's forms). Picture: keep = how strictly a dab stays inside its own colour (edges stay crisp), floss = how many paint colours, variegate = how much each dab's shade strays (works on the whole canvas at once), saturation, blacks = how dark a spot must be to be scraped back to the bare wall. Light: relief = how thick the paint reads under the light, sheen = the wet highlight, turn = how fast the light circles. Life: pace = how fast the painting catches up with the clip (low = it trails behind), restless = dabs laid though nothing changed (0 = a still picture stops moving), decay = how long paint lasts (1 = for ever; lower = each dab thins and dissolves at its own speed, and a still part of the picture goes dark until it changes again). size, floss, saturation and the other dab dials act on the dabs laid from then on. Impasto, oil paint, brush strokes, living painting, paint over, evolving canvas, dissolve, Van Gogh.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 5.733679208169758,
+      "max": 40,
+      "min": 3,
+      "name": "size",
+      "step": 0.5,
+      "type": "float",
+      "ui": {
+        "curve": 2,
+        "section": "Dab"
+      },
+      "unit": "px"
+    },
+    {
+      "default": 4.090245863970589,
+      "max": 6,
+      "min": 1,
+      "name": "aspect",
+      "step": 0.1,
+      "type": "float"
+    },
+    {
+      "default": 0.49484432444852944,
+      "max": 1,
+      "min": 0,
+      "name": "vary",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.32087258731617646,
+      "max": 1,
+      "min": 0,
+      "name": "scatter",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "steady",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.41071633731617646,
+      "max": 1,
+      "min": 0,
+      "name": "angle",
+      "step": 0.01,
+      "type": "float",
+      "unit": "turns"
+    },
+    {
+      "default": 0.6436264935661765,
+      "max": 1,
+      "min": 0,
+      "name": "keep",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Picture"
+      }
+    },
+    {
+      "default": 0.3566750919117647,
+      "max": 1,
+      "min": 0,
+      "name": "floss",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6800000071525574,
+      "max": 1,
+      "min": 0,
+      "name": "variegate",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "saturation",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.13660386029411764,
+      "max": 1,
+      "min": 0,
+      "name": "blacks",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6282887178308824,
+      "max": 1,
+      "min": 0,
+      "name": "relief",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Light"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "sheen",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.0010000000474974513,
+      "integrate": {
+        "clock": "seconds"
+      },
+      "max": 1,
+      "min": -1,
+      "name": "turn",
+      "step": 0.01,
+      "type": "float",
+      "unit": "/s"
+    },
+    {
+      "default": 0.85,
+      "max": 1,
+      "min": 0,
+      "name": "pace",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Life"
+      }
+    },
+    {
+      "default": 0.15,
+      "max": 1,
+      "min": 0,
+      "name": "restless",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.0,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.2000000476837158,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.7364860983455882,
+      "max": 1,
+      "min": 0,
+      "name": "bristle",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "follow",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 151,
+      "max": 400,
+      "min": 30,
+      "name": "patches",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      },
+      "unit": "px",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "outline",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#000000",
+      "name": "outline_paint",
+      "type": "color",
+      "ui": {
+        "blend": {
+          "dial": "outline",
+          "off": 0
+        }
+      },
+      "widget": "hidden"
+    }
+  ],
+  "memory": {
+    "scale": 1,
+    "steps": 1
+  }
+}

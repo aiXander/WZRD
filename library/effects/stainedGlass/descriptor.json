@@ -1,6 +1,6 @@
 {
-  "brief": "Stained-glass panes coloured by the clip",
   "audio": "lead (audio.band high, range ~[1.5, 6])",
+  "brief": "Stained-glass panes coloured by the clip",
   "description": "Voronoi panes: each cell one flat colour from the clip, unlit lead lines between them, lit from the pane's middle. Few cells turn any mush into a graphic. Surface: the wall's map masks or reveals whole panes, or tints each pane's hue by it (every region its own glass).",
   "inputs": [
     {
@@ -8,7 +8,7 @@
       "type": "image"
     },
     {
-      "default": 38,
+      "default": 80,
       "max": 80,
       "min": 4,
       "name": "cells",
@@ -16,7 +16,7 @@
       "type": "float"
     },
     {
-      "default": 0.8999999761581421,
+      "default": 0.6748764935661765,
       "max": 1,
       "min": 0,
       "name": "jitter",
@@ -24,7 +24,7 @@
       "type": "float"
     },
     {
-      "default": 2,
+      "default": 0.8882123161764706,
       "max": 12,
       "min": 0,
       "name": "lead",
@@ -37,21 +37,21 @@
       "max": 1,
       "min": 0,
       "name": "glow",
-      "widget": "hidden",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 1.2999999523162842,
       "max": 2,
       "min": 0,
       "name": "saturation",
-      "widget": "hidden",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
-      "default": 0.25,
+      "default": 0,
       "integrate": {
         "clock": "seconds",
         "wrap": 628.3185307179587
@@ -63,7 +63,7 @@
       "type": "float"
     },
     {
-      "default": 0.8230436991869918,
+      "default": 0.823043704032898,
       "max": 2,
       "min": 0,
       "name": "gain",

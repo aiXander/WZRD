@@ -14,7 +14,20 @@ export type Layer = {
    *  chains): each renders offscreen into the next, and `effect` is the last stage,
    *  the only one that lights the wall. */
   stages?: Stage[];
+  /** How the layer's light meets the layers above it in the deck (drawn first);
+   *  absent = `add`. The engine's `scene.rs::BlendMode`. */
+  blend?: BlendMode;
 };
+export type BlendMode = 'add' | 'lighten' | 'screen' | 'multiply' | 'alpha' | 'luma';
+/** The blend modes, as the row header's dropdown offers them. */
+export const BLEND_MODES: { mode: BlendMode; title: string }[] = [
+  { mode: 'add', title: 'Light adds up where layers overlap (the default)' },
+  { mode: 'lighten', title: 'Overlaps never get brighter than the brightest layer: no blow-out to white' },
+  { mode: 'screen', title: 'Adds, but eases off toward white' },
+  { mode: 'multiply', title: 'Gates the layers above it in the deck: black hides them, white keeps them, a colour tints them' },
+  { mode: 'alpha', title: 'Covers the layers above it in the deck, its dark parts too, as far as its alpha reaches' },
+  { mode: 'luma', title: 'Luma is alpha: bright parts cover the layers above it in the deck, dark parts let them show through' },
+];
 /** One effect upstream of a layer's own. Its id shares the scene's layer ids, so its
  *  pins and dial telemetry are keyed like a layer's. */
 export type Stage = {

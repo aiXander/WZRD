@@ -14,6 +14,8 @@
 // - Dragging an edge resizes the pane on the far side of it from the fill
 //   pane; the fill pane absorbs (and never goes below its `min`). Double-
 //   click an edge = back to the default size.
+// - A pane given `folded` (a length) sits at that size while folded, with a
+//   plain gap for an edge; its owner keeps the fold state.
 // - Unlocked, each pane shows a ⠿ grip: drag it onto another pane of the
 //   same split to swap them. Panes are keyed by id, so a swap moves DOM
 //   nodes — nothing remounts (a native preview slot keeps its place in the
@@ -50,6 +52,9 @@ type PaneProps = {
   min?: number;
   /** Takes the remaining space. Exactly one per split. */
   fill?: boolean;
+  /** Folded: this CSS length replaces the pane's size (stored or default)
+   *  while set, and its edge doesn't resize. Unset = open. */
+  folded?: string;
   /** Name on the move grip while unlocked. */
   label?: string;
   className?: string;
@@ -174,8 +179,9 @@ export function Split({
     const p = byId.get(pid)!;
     if (i > 0) {
       const edge = i - 1;
+      const tId = order[fillIdx <= edge ? edge + 1 : edge];
       out.push(
-        locked ? (
+        locked || byId.get(tId)!.folded ? (
           <div key={`edge:${pid}`} className={row ? 'w-2 shrink-0' : 'h-2 shrink-0'} />
         ) : (
           <div
@@ -199,9 +205,9 @@ export function Split({
         )
       );
     }
-    const basis = p.fill ? '0px' : sizes[`${id}/${pid}`] != null ? `${sizes[`${id}/${pid}`]}px` : p.size ?? 'auto';
+    const basis = p.fill ? '0px' : p.folded ? p.folded : sizes[`${id}/${pid}`] != null ? `${sizes[`${id}/${pid}`]}px` : p.size ?? 'auto';
     const style: CSSProperties = { flex: `${p.fill ? 1 : 0} 1 ${basis}` };
-    if (p.min != null) style[row ? 'minWidth' : 'minHeight'] = p.min;
+    if (p.min != null && !p.folded) style[row ? 'minWidth' : 'minHeight'] = p.min;
     const isOver = drag?.over === pid;
     const isFrom = drag?.from === pid;
     out.push(

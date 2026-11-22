@@ -1,19 +1,105 @@
 {
-  "brief": "Watercolour: soft washes, pigment rims, paper grain",
-  "name": "acuarela",
-  "description": "Watercolour painting of the clip (Resolume's Acuarela): colour melts into soft washes that settle in a few flat layers, pigment gathers in a richer rim along every shape, edges wander like a loaded brush and paper grain breaks the fill. The grain stays put on the wall while the clip moves under it. Watercolour, watercolor, aquarelle, paint, wash, ink, paper, painterly. Surface map: mask or reveal by a wall map, or Grain (pigment settles on the map's white and thins off it: the wall's own lines and stone become the paper).",
   "audio": "wash (audio.band low, range ~[0.2, 0.8])",
+  "brief": "Watercolour: soft washes, pigment rims, paper grain",
+  "description": "Watercolour painting of the clip (Resolume's Acuarela): colour melts into soft washes that settle in a few flat layers, pigment gathers in a richer rim along every shape, edges wander like a loaded brush and paper grain breaks the fill. The grain stays put on the wall while the clip moves under it. Watercolour, watercolor, aquarelle, paint, wash, ink, paper, painterly. Surface map: mask or reveal by a wall map, or Grain (pigment settles on the map's white and thins off it: the wall's own lines and stone become the paper).",
   "inputs": [
-    {"name": "image", "type": "image"},
-    {"name": "wash", "type": "float", "default": 0.4, "min": 0, "max": 1, "step": 0.01},
-    {"name": "layers", "type": "float", "default": 4, "min": 0, "max": 8, "step": 1},
-    {"name": "edge", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01, "widget": "hidden"},
-    {"name": "wobble", "type": "float", "default": 0.4, "min": 0, "max": 1, "step": 0.01},
-    {"name": "grain", "type": "float", "default": 0.4, "min": 0, "max": 1, "step": 0.01},
-    {"name": "saturation", "type": "float", "default": 1.25, "min": 0, "max": 2, "step": 0.01, "widget": "hidden"},
-    {"name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01},
-    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
-    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Grain"]}},
-    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
-  ]
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "wash",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 3,
+      "max": 8,
+      "min": 0,
+      "name": "layers",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0.6000000238418579,
+      "max": 1,
+      "min": 0,
+      "name": "edge",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0.45467601102941174,
+      "max": 1,
+      "min": 0,
+      "name": "wobble",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.25,
+      "max": 2,
+      "min": 0,
+      "name": "saturation",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Grain"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ],
+  "name": "acuarela"
 }

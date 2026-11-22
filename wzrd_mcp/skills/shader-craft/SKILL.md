@@ -349,7 +349,7 @@ For an effect that processes a clip rather than making its own light:
   a small blur before it, or a comparison against a pattern that stays put (a screen, a
   line set, a grid), keeps the marks steady.
 - Footage sits low: an S-curve pivoting at 0.5 crushes it, one near 0.38 doesn't.
-- A displaced read clamps into `layer.image_box`, or the box edge pulls in dark seams.
+- A displaced read clamps into the picture (`clamp_box`, or `image_extent()` without `#import clip`), or the box edge pulls in dark seams. `layer.image_box` alone is one copy of a mirror fill, so a test against it blanks the other copies.
   Compare against `min`/`max` of the box corners, since a flipped clip's box runs
   backwards. `mask` stays at the output uv.
 - Look without the screen: `view_media(["effect:<id>"], clip=<a .mov or still>)`.
@@ -373,7 +373,7 @@ of your own needs another name. A module that imports another brings it along
 | `noise` | `vnoise(p)`, `vnoise3(p)` (value, 0..1); `snoise(p)` (simplex, about −1..1); `fbm(p, octaves)`; `curl_noise(p)` (a divergence-free flow, four simplex calls); `worley(p)` → (F1, F2) |
 | `color` | `oklch(l, c, h)` → linear RGB, `to_oklch(rgb)`; `hsv(h, s, v)`; `cos_palette(t, a, b, c, d)`; `lum(c)`; `hue_of(rgb)` (the colour at full value); `scurve(x, contrast)` |
 | `light` | `soft_clip(c)`, `knee(c)` (roll highlights off, hue kept); `out(col, mask)`, `finish(c, mask, gain)`, `finish_clip(c, mask, gain)` (premultiplied returns); `dither(col, uv)` (scaled by brightness: black stays 0); `bayer8(cell)` |
-| `clip` | `fx_in(uv)` (the clip, the one sampling site); `box_lo()`, `box_hi()`, `in_box(uv)`, `clamp_box(uv)` (the clip's box); `tap(uv)` (the clip with its edges held, for displaced and neighbour reads) |
+| `clip` | `fx_in(uv)` (the clip, the one sampling site); `box_lo()`, `box_hi()`, `in_box(uv)`, `clamp_box(uv)` (where the clip has picture: its box, or the whole canvas along an axis a mirror fill tiles, from the prelude's `image_extent()`); `tap(uv)` (the clip with its edges held, for displaced and neighbour reads) |
 | `space` | `aspect_uv(uv)` (square units, height = 1); `pixel()` (one pixel in those units); `region_uv(uv)` (0..1 over the region's box); `rot2(q, a)`; `polar(p, centre)` → (radius, angle 0..1) |
 | `sdf` | `sd_circle`, `sd_box`, `sd_round_box`, `sd_segment`, `sd_hexagon`, `sd_triangle`; `op_smooth_union`, `op_smooth_intersect`, `op_ring(d, w)`, `op_repeat(p, period)`; `aa_fill(d, px)`, `aa_stroke(d, w, px)` (one-pixel edges given the pixel size), `aa_fill_auto(d)`, `aa_stroke_auto(d, w)` (the same from `fwidth`, so call them before any early return); `sd_glow(d, radius)` (1 inside the shape, 1/e at `radius` outside; its tail never reaches 0) |
 | `time` | `seq_clock(rate, roll)` → (step index, seconds into the step, steps per second) for `rate` steps a beat; `beat_step(rate, seed)` (a whole number that changes `rate` times a beat, a hash key); `decay_factor(decay)` (a 0..1 dial as retention per frame, frame-rate independent) |
@@ -404,7 +404,7 @@ after every upsert. These were each checked:
 | `atan(y, x)`, `mod()`, `c ? a : b` | `atan2(y, x)`, `x - floor(x / m) * m`, `select(b, a, c)` (false value first) |
 | Indexing a `let` array by a variable | Declare it `var` |
 | Recursion | A loop |
-| A name the prelude owns (the surface reads, `MAP_*`, `wall_*`, `i_param`, `sample_prepared`, `sample_image_blur`, `sample_feedback_blur`, `blue_noise`, `slot`), a name an imported module defines, or a WGSL reserved word (`target` is one) | Another name |
+| A name the prelude owns (the surface reads, `MAP_*`, `wall_*`, `i_param`, `sample_prepared`, `sample_image_blur`, `image_extent`, `sample_feedback_blur`, `blue_noise`, `slot`), a name an imported module defines, or a WGSL reserved word (`target` is one) | Another name |
 
 Compiling but wrong:
 

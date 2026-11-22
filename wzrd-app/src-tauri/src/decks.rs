@@ -358,6 +358,7 @@ pub fn tile_thumbnail(state: State<AppState>, layer: String, leg: String, bypass
     Ok(json!({ "name": name, "url": data_url(&jpeg) }))
 }
 
+#[cfg(debug_assertions)]
 pub fn devport_dispatch(cmd: &str, a: &Value, state: &AppState) -> Option<Result<Value, String>> {
     let dir = || state.session().scene_dir();
     Some(match cmd {

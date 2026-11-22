@@ -1,0 +1,166 @@
+{
+  "audio": "react (bass swells the light, kicks flare it; 0 = none)",
+  "brief": "Sun through blinds, panes, leaves or a lattice, sliding over the room's relief",
+  "description": "Generator: patterned light thrown from a moving lamp, like sun through blinds, a window, leaves or a pierced screen. The pattern hangs in front of the wall, so it slides as the lamp travels; the depth map is a height field, so speakers, curtains and ledges catch the pattern shifted and cast soft shadows into it. pattern = Blinds / Window / Dapple / Lattice; speed = lamp orbits per minute (0 = parked, place with position); angle = how steeply the light falls (low = raking, long shadows, big slide); scale = pattern size; soft = penumbra; drift = the pattern's own motion (slats opening, leaves in wind); relief = how far things stand off the wall; shadow = cast-shadow strength; pool = size of the round beam; fill = second colour in the dark parts. Needs a depth map for parallax and shadows. Gobo, window light, venetian blinds, dappled sun, mashrabiya, stage light.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 3,
+      "min": 0,
+      "name": "pattern",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Blinds",
+          "Window",
+          "Dapple",
+          "Lattice"
+        ]
+      }
+    },
+    {
+      "default": 3,
+      "integrate": true,
+      "max": 30,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "unit": "orbits/min"
+    },
+    {
+      "default": 0.1,
+      "max": 1,
+      "min": 0,
+      "name": "position",
+      "step": 0.001,
+      "type": "float"
+    },
+    {
+      "default": 0.8,
+      "max": 3,
+      "min": 0.15,
+      "name": "angle",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.3,
+      "max": 1,
+      "min": 0.05,
+      "name": "scale",
+      "step": 0.005,
+      "type": "float"
+    },
+    {
+      "default": 0.25,
+      "max": 1,
+      "min": 0,
+      "name": "soft",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.08,
+      "integrate": true,
+      "max": 1,
+      "min": 0,
+      "name": "drift",
+      "step": 0.005,
+      "type": "float"
+    },
+    {
+      "default": 0.2,
+      "max": 1,
+      "min": 0.02,
+      "name": "relief",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "shadow",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.4,
+      "max": 2.5,
+      "min": 0.1,
+      "name": "pool",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.25,
+      "max": 2,
+      "min": 0,
+      "name": "fill",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffd08a",
+      "name": "tint",
+      "type": "color"
+    },
+    {
+      "default": "#2233ff",
+      "name": "fill_tint",
+      "type": "color"
+    }
+  ]
+}

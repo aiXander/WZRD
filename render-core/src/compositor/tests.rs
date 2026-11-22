@@ -1520,10 +1520,21 @@ fn every_clip_fade_mode_goes_from_the_old_clip_to_the_new() {
             // the light stays a dissolve's, it doesn't dip.
             2 => ([0.66, 0.0, 0.34], [0.66, 0.0, 0.34]),
             3 => ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]), // black: the dip's floor
+            // Lighten, screen: both at full light, like add (red and blue share no channel).
+            4 | 5 => ([1.0, 0.0, 1.0], [1.0, 0.0, 1.0]),
+            6 => ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]), // multiply: red × blue = black
             _ => unreachable!(),
         };
         assert_rgb(left, want_left, &what);
         assert_rgb(right, want_right, &what);
+        // A quarter in: halfway from red to the two blended.
+        if let Some(quarter) = match mode {
+            1 | 4 | 5 => Some([1.0, 0.0, 0.5]),
+            6 => Some([0.5, 0.0, 0.0]),
+            _ => None,
+        } {
+            assert_rgb(bench.at_mix(&mut b, 0.25).0, quarter, &what);
+        }
         if mode == 3 {
             // Out over the first 40%, black through the middle 20%, in over the last 40%.
             assert_rgb(bench.at_mix(&mut b, 0.2).0, [0.5, 0.0, 0.0], &what);
@@ -1643,7 +1654,8 @@ fn a_shader_clip_crossfades_with_a_clip_in_every_mode() {
         let want_mid = match mode {
             0 => [0.5, 0.0, 0.5],
             1 => [1.0, 0.0, 1.0],
-            3 => [0.0, 0.0, 0.0],
+            3 | 6 => [0.0, 0.0, 0.0],
+            4 | 5 => [1.0, 0.0, 1.0],
             // Luma, two layers each keyed on its own light: red (luma .46) is a
             // third gone, darker blue (.27) not in yet.
             _ => [0.66, 0.0, 0.0],
@@ -3489,5 +3501,43 @@ fn a_generator_swapped_behind_a_bypassed_stage_keeps_moving_through_the_fade() {
     run_frames(&gpu, &mut b, &overrides, 21..30);
     let after = composite_rgb(&render_composite(&gpu, &b), 96, 96)[0];
     assert!((after - before - 9.0 / 60.0).abs() < 0.01, "mid-fade the old generator still runs: {before} -> {after}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Layer blend modes, in row order: a full-frame layer, then a region layer over it
+/// blending each way. The full-frame layer must draw first although it is `canvas`
+/// (once forced last), and each mode must land its formula on the premultiplied
+/// colours: under A = (0.5, 0.25, 0, α 1), over B = (0.25, 0.5, 1) at α 0.5 (luma
+/// replaces that α by B's brightness).
+#[test]
+fn layer_blend_modes_combine_in_row_order() {
+    let (dir, pack) = merge_fixture("blend");
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let registry = EffectRegistry::new(None);
+    let solid = |name: &str, rgba: &str| {
+        serde_json::json!({ "inline": true, "name": name, "inputs": [],
+            "wgsl": format!("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>({rgba}); }}") })
+    };
+    for (mode, want) in [
+        ("add", [0.625, 0.5, 0.5]),
+        ("lighten", [0.5, 0.25, 0.5]),
+        ("screen", [0.5625, 0.4375, 0.5]),
+        ("multiply", [0.3125, 0.1875, 0.0]),
+        ("alpha", [0.375, 0.375, 0.5]),
+        // α = luma(0.125, 0.25, 0.5) = 0.2415, so A shows through by 0.7585.
+        ("luma", [0.5043, 0.4396, 0.5]),
+    ] {
+        let scene = memory_scene(serde_json::json!([
+            { "id": "under", "select": { "canvas": true }, "effect": solid("under", "0.5, 0.25, 0.0, 1.0") },
+            { "id": "over", "select": { "region": "tl" }, "blend": mode, "effect": solid("over", "0.125, 0.25, 0.5, 0.5") },
+        ]));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &ParamOverrides::new(), 0..1);
+        let got = composite_rgb(&render_composite(&gpu, &plan), 10, 10);
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 2e-3), "{mode}: {got:?}, want {want:?}");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }

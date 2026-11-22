@@ -7,10 +7,10 @@ fn fx_in(uv: vec2<f32>) -> vec4<f32> {
     return sample_image(uv);
 }
 
-// The image's box in canvas uv, as (min corner), (max corner). A flipped clip's box
-// has its min edge past its max edge, hence the min / max.
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
+// Where the image has picture in canvas uv, as (min corner), (max corner): its box,
+// or the whole canvas along an axis a mirror fill tiles (`image_extent`).
+fn box_lo() -> vec2<f32> { return image_extent().xy; }
+fn box_hi() -> vec2<f32> { return image_extent().zw; }
 
 fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
 

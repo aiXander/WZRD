@@ -563,6 +563,20 @@ export function setRowAutopilot(layer: string, patch: { off?: boolean; mode?: Au
   });
 }
 
+/** A hand play (fire, cue, retrigger) on a row from the deck shown now: a row on
+ *  auto-play carries on in that deck's row, after the tile just played, instead of
+ *  jumping back into the deck it was switched on in. */
+export function followDeck(layer: string) {
+  const doc = useDecks.getState().doc;
+  const deck = activeDeck(doc)?.name;
+  const pilot = doc?.layers?.[layer]?.autopilot;
+  if (!deck || !autoplayOn(pilot) || pilot.deck === deck) return;
+  return editDecks((d) => {
+    const a = d.layers?.[layer]?.autopilot;
+    if (a) a.deck = deck;
+  });
+}
+
 /** A tile's own auto-play settings in the active deck (merged; a hold replaces the
  *  tile's old one, `{}` = back to the row's time). */
 export function setSlotAuto(path: string, patch: { off?: boolean; hold?: Hold }) {

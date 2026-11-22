@@ -27,7 +27,8 @@
         "embroider",
         "impastoDabs",
         "sequinCloth",
-        "looseThreads"
+        "looseThreads",
+        "paintOver"
       ]
     },
     {
@@ -44,6 +45,15 @@
         "emberDrapes",
         "roomLight",
         "lampReveal"
+      ]
+    },
+    {
+      "name": "Surface light",
+      "effects": [
+        "goboLight",
+        "bodyHeat",
+        "satinDrape",
+        "filmGrain"
       ]
     }
   ]

@@ -1155,8 +1155,8 @@ async def build_pack(
     identity.json, members it no longer has dropped), unless `tags` defines
     that group itself; labels don't.
     If the project has no scene.json yet, a starter one pointing at this pack
-    is written; an existing one is repointed at it, unless its layers target
-    regions the pack doesn't have (then `note` names them and it's left alone). In a project with a canvas the pack is authored at the canvas (the engine
+    is written; an existing one is repointed at it, and a layer targeting a
+    region or group the pack doesn't have moves to the whole wall (`note` names them). In a project with a canvas the pack is authored at the canvas (the engine
     scales it to the projector): leave projector_width/height unset, and the
     surface_image must be canvas-sized.
 
@@ -1244,7 +1244,7 @@ async def build_pack(
     _carry_groups(pack_dir, pack, prior_groups)
     maps = await asyncio.to_thread(_refresh_maps, pack_dir)
     scene_json, created = _starter_scene(pack_dir)
-    blocked = None if created else _repoint_scene(pack_dir, pack)
+    moved = [] if created else _repoint_scene(pack_dir, pack)
     result = {
         "scene": pack,
         "pack_dir": str(pack_dir),
@@ -1255,8 +1255,8 @@ async def build_pack(
         "scene_json_created": created,
         **maps,
     }
-    if blocked:
-        result["note"] = f"scene.json still uses its old pack: its layers target {blocked}, not in this pack. Give those regions the same ids, or change the layers."
+    if moved:
+        result["note"] = f"layers {', '.join(moved)} targeted regions this pack doesn't have: they now cover the whole wall. Retarget them to the new regions."
     return result
 
 
@@ -1351,36 +1351,39 @@ def _carry_groups(pack_dir: Path, pack: dict, prior: list[dict]) -> None:
         (pack_dir / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
 
 
-def _repoint_scene(pack_dir: Path, pack: dict) -> Optional[str]:
+def _repoint_scene(pack_dir: Path, pack: dict) -> list[str]:
     """Point the project's scene (and its unpromoted design draft) at *pack_dir*.
 
-    The engine refuses a scene whose selector names something the pack lacks,
-    so such a scene is left alone: returns what's missing, else None.
+    The new pack is the wall now: a layer whose region or group it lacks (the
+    engine would refuse it) moves to the whole wall, as a deck import does.
+    Returns those layers' ids. Never leaving the scene on the old pack matters:
+    the conditioning maps are remade for the new one, and the engine reads them
+    all as absent while it plays another.
     """
     import json
 
     from wzrd.utils import write_text_atomic
 
+    from .deck_import import _WHOLE
+
     root = project.project_dir()
-    scene = normalize_scene(json.loads((root / "scene.json").read_text()))
     ids = {region["id"] for region in pack_regions(pack)}
     groups = {g["id"] for g in provenance.merged_groups(pack, provenance._identity(pack_dir))}
-    missing: set[str] = set()
-    for layer in scene.get("layers", []):
-        select = layer.get("select") or {}
-        for key, known in (("region", ids), ("group", groups)):
-            if key in select and select[key] not in known:
-                missing.add(f"{key} {select[key]}")
-    if missing:
-        return ", ".join(sorted(missing))
     rel = pack_dir.relative_to(root).as_posix()
+    moved: list[str] = []
     for path in (root / "scene.json", root / ".wzrd" / "design.scene.json"):
         if not path.is_file():
             continue
-        doc = scene if path.name == "scene.json" else normalize_scene(json.loads(path.read_text()))
+        doc = normalize_scene(json.loads(path.read_text()))
+        for layer in doc.get("layers", []):
+            select = layer.get("select") or {}
+            if any(key in select and select[key] not in known for key, known in (("region", ids), ("group", groups))):
+                layer["select"] = dict(_WHOLE)
+                if layer.get("id") not in moved:
+                    moved.append(layer.get("id"))
         doc["pack"] = rel
         write_text_atomic(path, json.dumps(doc, indent=2) + "\n", path.with_suffix(".tmp"))
-    return None
+    return moved
 
 
 def _starter_scene(pack_dir: Path) -> tuple[str, bool]:

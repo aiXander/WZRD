@@ -82,8 +82,8 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
             let f0 = sm_field(uv, e);
             let fx = sm_field(uv + vec2<f32>(e * res.y / res.x, 0.0), e);
             let fy = sm_field(uv + vec2<f32>(0.0, e), e);
-            let lo = min(layer.image_box.xy, layer.image_box.zw);
-            let hi = max(layer.image_box.xy, layer.image_box.zw);
+            let lo = image_extent().xy;
+            let hi = image_extent().zw;
             src = clamp(uv - vec2<f32>((fx - f0) * res.y / res.x, fy - f0) * (0.12 * sm_amt), lo, hi);
         }
     }

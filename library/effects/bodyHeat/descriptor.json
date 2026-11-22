@@ -1,0 +1,114 @@
+{
+  "audio": "react (bass swells the heat, each kick sends a ridge of light out through the halo, highs stir the grain; 0 = none)",
+  "brief": "The room's bodies as black cores in grainy thermal halos, ember to blue",
+  "description": "Generator: a thermal picture of the room. Whatever stands off the wall (speakers, curtains, ledges) is a hot body: a black core, and round it a soft, heavily grained halo running through ember red, orange, pink and lilac into a deep blue that dissolves into black. The heat field is the depth map read very soft, so the bands hug the bodies, bridge between neighbours and creep outward over the wall behind them. level = how far off the wall a thing must stand to be a body (low = the whole room glows from far back, high = only the nearest things); spread = how wide the halo is; speed = how fast it all moves; wander = how restless the bands are; hue = the colour of the inner edge (the other bands follow it round the wheel); spectrum = how far the colour travels across the halo (0 one ember hue, 1 orange to royal blue, 2 on through teal and green); react = how much the music moves it; grain = film grain. Without a depth map each region is the body. Aura, halo, corona, thermal, heat, infrared, thin film, gradient, glow, grain, soft, ambient, silhouette, orange, pink, blue.",
+  "inputs": [
+    {
+      "default": 0.6,
+      "max": 1.2,
+      "min": 0,
+      "name": "level",
+      "step": 0.005,
+      "type": "float"
+    },
+    {
+      "default": 0.3,
+      "max": 1,
+      "min": 0.03,
+      "name": "spread",
+      "step": 0.005,
+      "type": "float"
+    },
+    {
+      "default": 1.5,
+      "integrate": true,
+      "max": 6,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1.5,
+      "min": 0,
+      "name": "wander",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "spectrum",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.2,
+      "max": 2,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

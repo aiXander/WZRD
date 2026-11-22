@@ -1,7 +1,8 @@
 // A deck row's header: the row is a layer, so this is that layer's
 // mixer strip, merged in from the old Layers tab. Name + silhouette, a CUED / NEW /
 // EDITED / STOPS tag when the draft's copy differs from the wall's (AGENT when an
-// agent made the difference), ↺ (clear memory, memory effects only) and the FX count
+// agent made the difference), the blend dropdown (how its light meets the rows above:
+// `scene.ts::BLEND_MODES`, tinted when not `add`) and the FX count
 // (the chain's names on hover; click = jump to its FX stack, `FxStack.tsx::revealFx`),
 // "lights: …" (the target popover), the row auto-play (⟳ toggles it, ▾ its order and
 // play time: `AutoPlayControls.tsx`), then
@@ -18,14 +19,14 @@
 // Drag a header by its name or lights line to reorder the rows (`rowDrag.ts`).
 
 import { memo, useRef, useState } from 'react';
-import { clearLayerMemory, controlLeg, deleteLayer, duplicateLayer, MIX, releaseMuteSolo, setOpacity, stopLayer, aimLayer } from '../state/actions';
+import { clearLayerMemory, controlLeg, deleteLayer, duplicateLayer, MIX, releaseMuteSolo, setLayerBlend, setOpacity, stopLayer, aimLayer } from '../state/actions';
 import { clipsOfLayers } from '../state/clips';
 import type { Autopilot } from '../state/deckRows';
 import { autoplayOn, setLayerLabel, setRowAutopilot, useLayerName, type DeckRow } from '../state/decks';
 import { holdLabel, RowAutoPlayPopover } from './AutoPlayControls';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
 import { readChain } from '../state/fxChain';
-import { layerFeed, layerHow, layerHue, layerTitle, type Layer } from '../state/scene';
+import { BLEND_MODES, layerFeed, layerHow, layerHue, layerTitle, type BlendMode, type Layer } from '../state/scene';
 import { useControlLeg, useStore } from '../state/store';
 import { NEW_LAYER_TITLE, openLayerTarget, openNewLayer } from '../state/targetPicker';
 import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyLayerRef } from '../ui/agentRef';
@@ -86,6 +87,7 @@ export const LayerRowHeader = memo(function LayerRowHeader({
   const pins = useStore((s) => s.overrides[leg][id]);
   const anySolo = useStore((s) => Object.values(s.overrides[leg]).some((r) => (r[MIX.solo] ?? 0) > 0.5));
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [blendMenu, setBlendMenu] = useState<{ x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const newLayer = { label: 'New layer…', title: NEW_LAYER_TITLE, onClick: () => openNewLayer(box.current) };
@@ -101,6 +103,7 @@ export const LayerRowHeader = memo(function LayerRowHeader({
   const chain = shown ? readChain(shown, catalog) : null;
   const fx = chain?.fx ?? [];
   const memory = !!shown && typeof shown.effect === 'string' && catalog[shown.effect]?.memory === true;
+  const blend: BlendMode = shown?.blend ?? 'add';
   const feed = shown ? layerFeed(shown) : null;
   const name = useLayerName(id);
   // Only a layer the draft has moves: row order is the draft's (`actions.ts::moveLayer`).
@@ -171,17 +174,21 @@ export const LayerRowHeader = memo(function LayerRowHeader({
               {tag}
             </span>
           )}
-          {!row.dormant && memory && (
+          {!row.dormant && (
             <button
-              title="Clear memory: the layer regrows from empty"
-              disabled={otherLegOnly}
+              disabled={!shown}
               onClick={(e) => {
                 e.stopPropagation();
-                ride(() => clearLayerMemory(id))();
+                const r = e.currentTarget.getBoundingClientRect();
+                setBlendMenu({ x: r.left, y: r.bottom + 2 });
               }}
-              className="ml-auto shrink-0 w-4 h-4 rounded text-[10px] leading-none border border-line2 text-fg3 hover:text-fg disabled:opacity-40"
+              title={`Blend: ${BLEND_MODES.find((m) => m.mode === blend)?.title}. Layers draw top row first, so a row blends over the rows above it. Click: change`}
+              className={
+                'ml-auto shrink-0 h-4 px-1 rounded border text-[9px] leading-none disabled:opacity-40 ' +
+                (blend === 'add' ? 'border-line2 text-fg4 hover:text-fg' : 'border-accent-violet/50 text-accent-violet')
+              }
             >
-              ↺
+              {blend}
             </button>
           )}
           {!row.dormant && (
@@ -191,7 +198,7 @@ export const LayerRowHeader = memo(function LayerRowHeader({
                 revealFx(id);
               }}
               title={fx.length ? `Effects, in signal order: ${fx.map((e) => effectLabel(e.effect)).join(' → ')}\nclick: open its FX stack, the last effect's dials` : 'No effects: the clip as it is. Click: its FX stack (+ Add effect)'}
-              className={(memory ? '' : 'ml-auto ') + 'shrink-0 h-4 px-1 rounded border text-[9px] num ' + (fx.length ? 'border-accent-violet/50 text-accent-violet' : 'border-line2 text-fg4')}
+              className={'shrink-0 h-4 px-1 rounded border text-[9px] num ' + (fx.length ? 'border-accent-violet/50 text-accent-violet' : 'border-line2 text-fg4')}
             >
               {fx.length} fx
             </button>
@@ -284,6 +291,21 @@ export const LayerRowHeader = memo(function LayerRowHeader({
         )}
       </div>
       {autoMenu && <RowAutoPlayPopover layer={id} autopilot={pilot} anchor={autoMenu} onClose={() => setAutoMenu(null)} />}
+      {blendMenu && (
+        <span onClick={(e) => e.stopPropagation()}>
+          <ContextMenu
+            x={blendMenu.x}
+            y={blendMenu.y}
+            items={BLEND_MODES.map((m) => ({
+              label: m.mode,
+              title: m.title,
+              checked: m.mode === blend,
+              onClick: () => ride(() => setLayerBlend(id, m.mode))(),
+            }))}
+            onClose={() => setBlendMenu(null)}
+          />
+        </span>
+      )}
       {menu && (
         <span onClick={(e) => e.stopPropagation()}>
           <ContextMenu
@@ -295,6 +317,9 @@ export const LayerRowHeader = memo(function LayerRowHeader({
                 : [
                     { label: 'Rename…', title: 'What the app calls this layer, on both legs (double-click the name does it too)', onClick: () => setRenaming(true) },
                     { label: 'Duplicate', onClick: () => duplicateLayer(id) },
+                    ...(memory
+                      ? [{ label: 'Clear memory', title: 'The layer regrows from empty, on the aimed leg', disabled: otherLegOnly, onClick: () => ride(() => clearLayerMemory(id))() }]
+                      : []),
                     newLayer,
                     { label: AGENT_REF_LABEL, title: AGENT_REF_TITLE, onClick: () => void copyLayerRef(id, name, typeof shown?.effect === 'string' ? shown.effect : null) },
                     { label: 'Delete layer', danger: true, title: 'From the draft (the wall keeps it until TAKE); its clips stay on this row. Asks first; ⌘Z restores it', onClick: () => void deleteLayer(id) },

@@ -2,7 +2,8 @@
 // next slot (row order) or a shuffled one (each tile once before any repeats, never
 // the same twice in a row) each time the playing tile's play time is up. Set in the
 // row header, kept per row in `decks.json` (`doc.layers[id].autopilot`, with the deck
-// that was shown when it was switched on: switching decks doesn't change it).
+// it steps through: the one shown when it was switched on, then the deck of each hand
+// fire or cue on the row, `decks.ts::followDeck`; switching decks alone changes nothing).
 //
 // Play time: the tile's own (`Slot.auto.loops` / `.seconds`), else the row's
 // (`autopilot.hold`), else Auto: one loop of a clip, 8 bars of a generator (it has no

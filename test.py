@@ -445,8 +445,8 @@ def test_region_edits():
     _, changed = islands.edit_regions(compact_dir, "merge", [compact[0]["region_mask"], compact[1]["region_mask"]])
     assert changed, "a tidied run takes hand edits"
 
-    # A rebuilt pack: the show's scene and design draft follow it, unless a
-    # layer targets an id it lost (the engine would refuse that scene at boot).
+    # A rebuilt pack: the show's scene and design draft always follow it (the
+    # maps are remade for it); a layer on an id it lost moves to the whole wall.
     import wzrd_mcp.server  # noqa: F401 -- tools.py can only be imported after it (circular)
     from wzrd_mcp import project
     from wzrd_mcp.tools import _repoint_scene
@@ -463,15 +463,16 @@ def test_region_edits():
             doc.write_text(json.dumps(scene))
         pack_dir = root / "packs" / "new"
 
-        missing = _repoint_scene(pack_dir, {"regions": [{"id": "tower"}], "groups": []})
-        assert missing == "region wall", f"should name the lost id: {missing}"
-        assert json.loads((root / "scene.json").read_text()) == scene, "a scene that would break stays as it was"
-
-        assert _repoint_scene(pack_dir, {"layers": [{"id": "wall"}], "groups": []}) is None
+        assert _repoint_scene(pack_dir, {"layers": [{"id": "wall"}], "groups": []}) == []
         for doc in (root / "scene.json", root / ".wzrd" / "design.scene.json"):
             repointed = json.loads(doc.read_text())
             assert repointed["pack"] == "packs/new", f"{doc.name} should follow the new pack"
             assert "bindings" not in repointed and repointed["layers"] == [{"id": "b", "select": {"region": "wall"}}], repointed
+
+        assert _repoint_scene(pack_dir, {"regions": [{"id": "tower"}], "groups": []}) == ["b"]
+        for doc in (root / "scene.json", root / ".wzrd" / "design.scene.json"):
+            repointed = json.loads(doc.read_text())
+            assert repointed["pack"] == "packs/new" and repointed["layers"][0]["select"] == {"all": True, "merge": True}, repointed
     finally:
         project.call_project.reset(token)
         env.restore()

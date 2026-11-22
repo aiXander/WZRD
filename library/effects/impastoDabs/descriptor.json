@@ -1,14 +1,14 @@
 {
   "audio": "sheen (audio.high: the hats make the wet paint flash)",
   "brief": "Impasto: footage laid down as separate thick dabs of paint",
-  "description": "The clip as an impasto painting: separate dabs of thick paint, each one colour, laid over each other in a random order with their own angle. Unlike embroider's neat rows, every dab is placed on its own, so they overlap, cross and stick out past the shapes. Dab: size = how wide the biggest dab is, aspect = how long against its width (1 = round blobs, pointillism), vary = how many are smaller, scatter = how far each dab's angle strays from the form, cover = how many dabs there are (low = loose dabs on a dark wall, the lightest stay longest). Paint: bristle = how streaked and torn at the ends a dab is, relief = how thick it sits (a lit rim and a shadowed rim). Direction: follow = how much the dabs follow the picture's forms (0 = all at angle), angle, patches = the size of the patchwork in calm areas. Picture: simplify = how much the picture is simplified first, keep = how strictly a dab stays inside the colour it was dipped in (0 = dabs run over edges, 1 = edges stay crisp), floss = how many paint colours (low = a few bold ones), variegate = how much each dab strays from its neighbours, saturation, blacks = how much of the dark is left unpainted, ground = how much of the flat picture shows between the dabs (0 = dark wall). Outline: outline = a thin drawn line along the picture's edges, outline_paint its colour. Light: sheen = the wet highlight, turn = how fast the light circles. Life: boil = the share of the dabs that is laid anew at every drawing (0 = dabs stay put and only change colour), fps = how often the picture is repainted, decay lets the picture before linger. Impasto, oil paint, brush strokes, dabs, daubs, palette knife, Van Gogh, painterly, pointillism.",
+  "description": "The clip as an impasto painting: separate dabs of thick paint, each one colour, laid over each other in a random order with their own angle. Unlike embroider's neat rows, every dab is placed on its own, so they overlap, cross and stick out past the shapes. Dab: size = how wide the biggest dab is, aspect = how long against its width (1 = round blobs, pointillism), vary = how many are smaller, scatter = how far each dab's angle strays from the form, cover = how many dabs there are (low = loose dabs on a dark wall, the lightest stay longest), steady = how much the picture must change under a dab before the dab changes (0 = every dab follows the clip at every drawing; higher = dabs on calm parts hold still, at 1 parts of the picture lag behind; for dabs that never move at all, use paintOver). angle = the direction the dabs are counted from (they follow the picture's forms). Picture: simplify = how much the picture is simplified first, keep = how strictly a dab stays inside the colour it was dipped in (0 = dabs run over edges, 1 = edges stay crisp), floss = how many paint colours (low = a few bold ones), variegate = how much each dab strays from its neighbours, saturation, blacks = how much of the dark is left unpainted (the flat picture shows between the dabs). Light: sheen = the wet highlight, turn = how fast the light circles. Life: boil = the share of the dabs that is laid anew at every drawing (0 = dabs stay put and only change colour), fps = how often the picture is repainted, decay lets the picture before linger. Impasto, oil paint, brush strokes, dabs, daubs, palette knife, Van Gogh, painterly, pointillism.",
   "inputs": [
     {
       "name": "image",
       "type": "image"
     },
     {
-      "default": 5.733679208169758,
+      "default": 6.312297257585096,
       "max": 40,
       "min": 3,
       "name": "size",
@@ -21,7 +21,7 @@
       "unit": "px"
     },
     {
-      "default": 4.090245863970589,
+      "default": 4.691334443933823,
       "max": 6,
       "min": 1,
       "name": "aspect",
@@ -29,7 +29,7 @@
       "type": "float"
     },
     {
-      "default": 0.49484432444852944,
+      "default": 0.12560317095588236,
       "max": 1,
       "min": 0,
       "name": "vary",
@@ -37,7 +37,7 @@
       "type": "float"
     },
     {
-      "default": 0.32087258731617646,
+      "default": 0.6941348805147058,
       "max": 1,
       "min": 0,
       "name": "scatter",
@@ -45,7 +45,7 @@
       "type": "float"
     },
     {
-      "default": 0.9118077895220588,
+      "default": 1,
       "max": 1,
       "min": 0,
       "name": "cover",
@@ -53,23 +53,30 @@
       "type": "float"
     },
     {
-      "default": 0.7364860983455882,
+      "default": 0.7548971737132353,
+      "max": 1,
+      "min": 0,
+      "name": "steady",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.16713579963235295,
       "max": 1,
       "min": 0,
       "name": "bristle",
       "step": 0.01,
       "type": "float",
-      "ui": {
-        "section": "Paint"
-      }
+      "widget": "hidden"
     },
     {
-      "default": 0.6282887178308824,
+      "default": 0.33316578584558826,
       "max": 1,
       "min": 0,
       "name": "relief",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 1,
@@ -78,12 +85,10 @@
       "name": "follow",
       "step": 0.01,
       "type": "float",
-      "ui": {
-        "section": "Direction"
-      }
+      "widget": "hidden"
     },
     {
-      "default": 0.41071633731617646,
+      "default": 0.6174029181985294,
       "max": 1,
       "min": 0,
       "name": "angle",
@@ -92,7 +97,7 @@
       "unit": "turns"
     },
     {
-      "default": 151,
+      "default": 101,
       "max": 400,
       "min": 30,
       "name": "patches",
@@ -101,7 +106,8 @@
       "ui": {
         "curve": 2
       },
-      "unit": "px"
+      "unit": "px",
+      "widget": "hidden"
     },
     {
       "default": 0,
@@ -155,23 +161,22 @@
       "type": "float"
     },
     {
-      "default": 0.6000000238418579,
+      "default": 1,
       "max": 1,
       "min": 0,
       "name": "ground",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
-      "default": 0.23999999463558197,
+      "default": 0,
       "max": 1,
       "min": 0,
       "name": "outline",
       "step": 0.01,
       "type": "float",
-      "ui": {
-        "section": "Outline"
-      }
+      "widget": "hidden"
     },
     {
       "default": 1,
@@ -275,7 +280,8 @@
           "dial": "outline",
           "off": 0
         }
-      }
+      },
+      "widget": "hidden"
     }
   ],
   "memory": {

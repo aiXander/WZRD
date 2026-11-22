@@ -474,6 +474,7 @@ fn open_in_os(app: &AppHandle, path: &str, reveal: bool) -> Result<Value, String
     }
 }
 
+#[cfg(debug_assertions)] // the devport serves files; the app reads them through Tauri
 pub fn content_type(path: &Path) -> &'static str {
     match path
         .extension()
@@ -531,6 +532,7 @@ pub async fn library_open(app: AppHandle, path: String, reveal: bool) -> Result<
 }
 
 /// Mirror of `library_dir`'s args for the devport (sync, main thread).
+#[cfg(debug_assertions)]
 pub fn devport_dispatch(cmd: &str, a: &Value, app: &AppHandle) -> Option<Result<Value, String>> {
     let s = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
     Some(match cmd {

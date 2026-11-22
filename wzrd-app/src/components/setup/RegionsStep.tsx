@@ -344,37 +344,30 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
       // The scene took the pack: regions/ keeps just what was built (regions/<pack>/),
       // the other runs and old packs go to the trash. Undo can't reach past a build.
       let built = d.result;
-      if (!r.note) {
-        try {
-          const { ids: _i, labels: _l, trashed: _t, ...tidied } = await runTool<PackRegions & { trashed: number }>('tidy_setup', {
-            step: 'regions',
-            regions_dir: d.result.regions_dir,
-            ids: d.ids,
-            labels: d.labels,
-            project,
-          });
-          built = tidied;
-        } catch (e) {
-          console.warn('tidy regions', e);
-        }
+      try {
+        const { ids: _i, labels: _l, trashed: _t, ...tidied } = await runTool<PackRegions & { trashed: number }>('tidy_setup', {
+          step: 'regions',
+          regions_dir: d.result.regions_dir,
+          ids: d.ids,
+          labels: d.labels,
+          project,
+        });
+        built = tidied;
+      } catch (e) {
+        console.warn('tidy regions', e);
       }
       set({
         built: { pack_dir: r.pack_dir, region_count: r.region_count, note: r.note, scene_json: r.scene_json },
-        // With a note the scene stayed on its old pack, so that one is still the saved one.
-        ...(r.note
-          ? {}
-          : {
-              result: built,
-              ...(built !== d.result ? { undo: [] } : {}),
-              origin: { pack: baseName(r.pack_dir), result: built, ids: d.ids, labels: d.labels, surface, packName: d.packName },
-            }),
+        result: built,
+        ...(built !== d.result ? { undo: [] } : {}),
+        origin: { pack: baseName(r.pack_dir), result: built, ids: d.ids, labels: d.labels, surface, packName: d.packName },
       });
       await refreshProjectInfo(project);
-      useStore.getState().toast(`Built a ${r.region_count}-region pack`, 'ok');
+      // The note names layers whose old region is gone: they now cover the whole wall.
+      useStore.getState().toast(`Built a ${r.region_count}-region pack${r.note ? `. ${r.note}` : ''}`, 'ok');
       // The scene is on the new pack: the picked show's decks come in, fitted to it.
-      if (!r.note) await importDecks();
-      // With a note the scene couldn't take the pack: opening would show the old one.
-      if (thenOpen && !r.note && r.scene_json) {
+      await importDecks();
+      if (thenOpen && r.scene_json) {
         setBusy('open');
         if (await openProject(r.scene_json)) closeSetup();
       }

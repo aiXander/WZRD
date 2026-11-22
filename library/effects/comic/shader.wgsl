@@ -18,8 +18,8 @@
 // edges stay cut where the picture cuts them (`simplify` = the filter's reach). The drawing
 // is redone `fps` times a second and held in between (every step returns its own texel).
 fn fx_in(uv: vec2<f32>) -> vec4<f32> { return sample_image(uv); }
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
+fn box_lo() -> vec2<f32> { return image_extent().xy; }
+fn box_hi() -> vec2<f32> { return image_extent().zw; }
 fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
 // the clip in a perceptual (square-root) space, edge-clamped
 fn src(uv: vec2<f32>) -> vec3<f32> {

@@ -2,13 +2,7 @@
   "genNewCollapsed": true,
   "groups": [
     {
-      "collapsed": true,
-      "effects": [],
-      "id": "gwbj7ga",
-      "name": "dont-use"
-    },
-    {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
         "glyphs",
         "stainedGlass",
@@ -18,7 +12,7 @@
       "name": "Main"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
         "dither",
         "canny",
@@ -38,7 +32,7 @@
       "name": "Clip FX"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
         "lightTrails",
         "echo",
@@ -129,6 +123,6 @@
   "labels": {
     "canny": "Edge"
   },
-  "newCollapsed": true,
+  "newCollapsed": false,
   "version": 1
 }

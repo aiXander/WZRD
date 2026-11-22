@@ -79,7 +79,7 @@ right with no audio (`--no-osc`).
 | `pixelate` | big pixels anchored on the clip box; `dot` makes LED dots with dark gaps | `size` |
 | `posterize` | a few flat colour bands, perceptually even | `levels` |
 | `edgeGlow` | Sobel outlines lit in the clip's colour (or `tint`), flat areas dark | `boost` |
-| `canny` (shown as **Edge**) | the clip's edges as light: added on top of the clip up to 50 % strength, edges alone on black at 100 % (`clip` > 0 keeps some picture under them); `method` Fine (thinned lines lit in proportion to contrast) / Soft (default: Sobel bands) / Contour (Laplacian zero crossings) / Ink (DoG line art) / Bold (fat outlines) / Canny (hard lines, hysteresis); Luma / Colour edges, colour by Clip / Tint / Direction / Strength / White (memory) | `threshold` |
+| `canny` (shown as **Edge**) | the clip's edges as light: added on top of the clip up to 50 % strength, edges alone on black at 100 % (`clip` > 0 keeps some picture under them); `method` Fine (thinned lines lit in proportion to contrast) / Soft (Sobel bands, Resolume's look) / Contour (Laplacian zero crossings) / Ink (DoG line art) / Bold (fat outlines) / Canny (hard lines, hysteresis) / Flow (default: flow-based XDoG, clean hard lines on the main contours); Luma / Colour edges, colour by Clip / Tint / Direction / Strength / White (memory) | `threshold` |
 | `noiseDisplace` | displacement, `source` Noise (two drifting value-noise fields) Clip (the clip's own brightness pushes it along `angle`: Resolume's Displace) or Wall (the trio's picked `map` pushes it, at any `map_amount`: the clip bends over the building) | `amount` |
 | `blur` | blur by a `radius` up to 4 % of the height (Pixel Blur); `decay` smears it in time (memory) | `radius` |
 | `noisy` | static mixed in where the clip is lit, re-rolled `rate` times a second; `tint` Clip / White / RGB (Noisy) | `amount` |
@@ -110,13 +110,39 @@ neighbours cost one tap each. GPU for 1080p clips on all regions was ≈ 1.35 ms
   bright; it wants a low `threshold` (~0.05). `blur` 0.8, `width` 1, `thin` 0.7, `decay` 0. The old look is
   method 5, Canny (hysteresis is local: a weak pixel walks the edge up to `link` px each way;
   true Canny floods connected components, which a per-pixel pass can't).
-- **The default is the operator's Resolume Edge Detection** (Sobel, multiplier 0.2, white,
-  67 % Alpha, which he likes): Soft, `threshold` 0.4, `low` 0.05, White, `glow` 0, `gain` 0.45,
-  `clip` 0. Resolume mixes in gamma, the engine in linear light, so its 67 % edge is
-  0.67^2.2 ≈ 0.45 here. Its 33 % picture (`clip` 0.09) was tried and dropped: at 100 % the
-  operator wants pure black-and-white edges; `threshold` 0.4 was matched by eye
-  against a numpy 3×3 Sobel × 0.2 reference on the fey and kasbah frames. Defaults are
-  shared across methods, so switching to Fine keeps Soft's 0.4 threshold (sparse).
+- **Soft (method 1) is the operator's Resolume Edge Detection** (Sobel, multiplier 0.2, white,
+  67 % Alpha) and was the default until 2026-11-21: `threshold` 0.4, `low` 0.05, `blur` 0.5,
+  White, `gain` 0.45, `clip` 0. Resolume mixes in gamma, the engine in linear light, so its
+  67 % edge is 0.67^2.2 ≈ 0.45 here; `threshold` 0.4 was matched by eye against a numpy
+  3×3 Sobel × 0.2 reference. To get it back on a layer: method Soft, `blur` 0.5, `gain` 0.45.
+- **Flow (method 6) is the default since 2026-11-21** (the operator: "much worse than
+  Resolume… very noisy, small noisy edges flickering, hard to get clean, hard fine lines as
+  the contours of the main edges"). What the per-pixel methods lack is length: every pixel
+  decides alone, so a speck of texture or codec noise is as much an edge as a contour.
+  Flow is the line-drawing standard (Kang et al. 2007 "Coherent Line Drawing", Winnemöller
+  et al. 2012 XDoG, Kyprianidis's separable GPU form): `update` writes the colour structure
+  tensor (half carried from last frame) and D, a 1-D DoG of luma across the edge along last
+  frame's smoothed normal; `effect` averages D along the edge, following its smoothed
+  tangent over ±`link` px (line integral convolution), and thresholds it hard. `blur` is the
+  detail size (σe; the tensor is smoothed over 2σe + 1 px by five taps), `thin` 1 keeps only
+  the band's centre line (a parabola through D at ±s px, read in the same walk) at `width`
+  px, `polarity` picks the side. Defaults it set for every method: `blur` 2, `thin` 1,
+  `gain` 1 (`threshold` 0.4 kept: Flow scales D so it fits). Its memory layout differs from
+  the other methods', so switching method shows a frame or two of junk.
+- **Flow's boil fix is a motion-adaptive hold on D** (`FLOW_HOLD` 0.85 of last frame's D while
+  it changes by under `FLOW_NOISE` 0.3, nothing once it changes by 4× that): noise averages
+  out, motion passes at once, so no trails (`decay` still adds a plain average on top).
+  Measured on stills with fresh codec-like noise each frame (share of line pixels that blink),
+  old default → Flow: 18 → 17, 30 → 25, 47 → 22 %, while Flow draws far less texture.
+  Bisected traps, each measured: a 9-tap DoG (spaced 1.6 px) aliases noise into the line
+  (+30 % boil, keep 17 taps); a 4-tap central-difference gradient instead of the 4×4 grid
+  boils more; steering the walk by the raw tensor makes it wander (steer by `flow_tensor`).
+  The mip-blurred tensor (`sample_feedback_blur`) boils a little less (14/21/20 %) but costs
+  every Edge layer a memory mip chain and Flow ~1 ms more, so it was dropped.
+- **Cost** (`render-core --bench`, one canvas layer, 1376×768 DXV clip, M2, p50): Soft 0.16 ms
+  composite + 1.24 memory; Flow 0.55 + 2.26. Flow skips the walk where its own D is under
+  0.3 × threshold (`FLOW_SKIP`; 0.4 % of lit pixels change: gap ends) and where there is no
+  structure at all.
 - **The strength slider runs picture → pure edges, in two halves** (`strength_ramp`, on
   `layer.bypass`; 2026-11-20, the operator: at 100 % "the image still looks way too normal",
   he wants edges alone at full with every method). At strength s the wall shows
@@ -407,10 +433,11 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 - Flash rate (`check_flash`, offscreen, 30 fps): 0.5/s at the defaults and at Beat 8/bar,
   dark at rest, big amount, 120 and 140 BPM. The warp moves detail, not large areas of light.
 
-**Style worlds** (7 clip effects, agent picker group "Style worlds") redraw the clip in a
+**Style worlds** (8 clip effects, agent picker group "Style worlds") redraw the clip in a
 medium: `rotoCel` (cel animation), `linocut` (relief print), `comic` (four-colour dot print),
 `embroider` (silk needle-painting) and three forks of `embroider`: `impastoDabs` (thick paint
-dabs), `sequinCloth` (sequins), `looseThreads` (glowing snips of thread). The operator's brief: turn AI video into specific,
+dabs), `sequinCloth` (sequins), `looseThreads` (glowing snips of thread), and `paintOver`, a fork of
+`impastoDabs` whose dabs are never redrawn, only painted over. The operator's brief: turn AI video into specific,
 opinionated, textured looks, the way Waking Life rotoscopes footage, which needs "larger
 spatial regions that compute" rather than a per-pixel lens.
 
@@ -420,7 +447,8 @@ spatial regions that compute" rather than a per-pixel lens.
 | `linocut` | a cut level (`cut`): paper above it, ink below, and only a band around it (`hatch` wide) carved in rows of pointed gouges along the form; key line always ink, the light side of an edge in the dark cut as a fine white line; optional flat second block | r tone, g line signal, b gouge direction (1 of 6), a anisotropy | `cut` |
 | `comic` | the picture separated into cyan, magenta and yellow, each printed as its own dot screen (15°, 75°, 0°) in `tints` flat steps, `misprint` px off register, under a black key plate (deepest dark + key line). No flat colour fills: every colour is dots of three inks on paper | as `rotoCel` | `shade` |
 | `embroider` | rows of satin stitches, one floss colour per stitch (read at its middle), round strand shading (`relief`), sheen by thread direction against a turning light, a back-stitched outline in its own thread, bare cloth in the dark. Steering: `follow` / `angle` / `patches` (direction), `vary`, `floss`, `variegate`, `detail` | rgb flattened picture, a stitch direction (1 of 8 steps from `angle`) | `sheen` |
-| `impastoDabs` | separate dabs of paint, one per grid cell, each with its own angle (the form's + `scatter`), one colour, torn bristle ends, a lit and a shadowed rim; every pixel takes the topmost dab covering it. `keep` rejects a dab where the picture under the pixel is another colour, `cover` thins them out, `ground` shows the flat picture between, `boil` re-lays a share at every drawing | as `embroider`, 16 directions | `sheen` |
+| `impastoDabs` | separate dabs of paint, one per grid cell, each with its own angle (the form's + `scatter`), one colour, torn bristle ends, a lit and a shadowed rim; every pixel takes the topmost dab covering it. `keep` rejects a dab where the picture under the pixel is another colour, `cover` thins them out (the flat picture shows between), `boil` re-lays a share at every drawing, `steady` holds calm spots of the flattened picture (and so their dabs) between drawings | as `embroider`, 16 directions | `sheen` |
+| `paintOver` | a canvas that keeps its paint: a dab, once laid, never moves or recolours; where the clip has changed, new dabs go on top (`pace`, `steady`), `restless` lays them though nothing changed, `decay` thins the paint until the wall is bare. Lit as a height field (`relief`) | the canvas itself, full resolution, one step: rgb = paint colour (square root), signs of rgb = the dab's stray, a = thickness | `sheen` |
 | `sequinCloth` | rows of discs along the form, each lying over the one before (`overlap`), one colour per disc; each is a tilted mirror that flashes when a circling light meets its tilt (`scatter` 0 = a patch flashes at once, 1 = glitter). `body` 0 leaves only the glints | as `embroider` | `sparkle` |
 | `looseThreads` | one snip of thread per grid cell that fades in, slides along its direction (`drift` lives a second, `travel`) and fades out; snips add up as light with a halo (`glow`) and roll off toward white; `ground` shows the flat picture under them | as `embroider`, 16 directions | `glow` |
 
@@ -429,7 +457,16 @@ drawing redone on every frame and other agents rendering: `embroider` 3.6 ms, `c
 `rotoCel` 5.6, `linocut` 4.9 (of which memory 1.4–2.7, the tensor's soft image 0.75). At the
 default `fps` most frames are held and cost a third less. `detail` at 0 skips its two blurred
 reads (about 1 ms). The forks, best of four on a quiet machine where `embroider` reads 2.4:
-`sequinCloth` 2.9, `looseThreads` 5.3, `impastoDabs` 6.5 (yellow band).
+`sequinCloth` 2.9, `looseThreads` 5.3, `impastoDabs` 6.5 (yellow band; measured before its
+search went from 25 cells to 16).
+
+**`gpu_ms` from `--still` cannot compare two versions of a shader.** Its cost window runs at
+60 fps, where the Apple GPU clocks down by a factor that drifts: the same `impastoDabs` read
+6.9 and 11.1 ms an hour apart, and savings of 20 % were invisible. Use the uncapped bench
+(`render-core --bench` on a scenario naming a one-layer scene, under `scripts/perf_lock.py
+run`): p50 repeats to 0.02 ms. There, total / the effect's own draw pass: `impastoDabs` 3.1 /
+2.3 ms (4.0 / 3.2 with the 25-cell search and an outline), `paintOver` 1.0 / 0.2 plus 0.2 for its update, an
+empty clip effect 0.3 / 0.15. Ratios carry over to the wall, absolute numbers do not.
 
 **The two dials every one has:**
 
@@ -485,17 +522,68 @@ film painted in overlapping dabs):
   the longest reach (half length, plus half the travel and the halo in `looseThreads`). Size
   dials therefore trade against density: coverage is about 16 / `aspect` layers, and a longer
   `travel` means fewer snips. A mark that reaches past 2 cells is cut along cell borders.
+  `impastoDabs` looks only at the 4 × 4 cells nearest the pixel: the far row and column can
+  add only the last pixels of the longest dabs' tips (about 1 pixel in 1000 differs, no grid
+  shows, even at `size` 24) for a fifth less cost. Not tried in `looseThreads`: its marks
+  add up, so a dropped far cell would probably dim halos along cell borders.
 - **One `load_feedback` at the mark's middle gives its colour and its direction** (nearest
   texel: the alpha is a direction index, which must not be interpolated).
 - **The search is the cost, about 0.15 ms per cell**, whatever is inside the loop: an integer
   hash per cell (5 ms), `blue_noise` (same result, cheaper), a float hash, no memory read and
   no colour maths all measured within noise of each other once the hashes were gone. Fewer
-  cells is the only lever, and it costs density.
+  cells is the only lever, and it costs density. On the uncapped bench the cost splits evenly
+  over the steps (noise read, memory read, direction trig, the two end reads, the tests), so
+  there is no hot spot to remove. Measured and dropped in `impastoDabs`: skipping cells out
+  of reach (7 % slower: the test costs more than the cells it saves), an integer hash for
+  `blue_noise` (20 % slower), the dab test as a function called 16 times instead of a loop
+  (19 % slower), a fast path for `boil` 0 (nothing). Kept: one flat loop of 16 instead of two
+  nested (6 %). Reading the bristle noise once for the winning dab instead of per candidate
+  saved nothing.
+- **A stateless mark cannot be steady.** Every dab is read again from the picture at every
+  drawing, so the dabs flicker about twice as much as the clip itself changes (mean change per
+  drawing, 0–255: clip 5.5, dabs 11.3). `steady` holds a texel of the flattened picture when
+  pass 0's new value is within `steady · 0.2` of the held one (the texel's alpha carries + 2
+  through passes 1–2 so they pass it on untouched; pass 3 takes it off). That brings 11.3 to
+  7.8 at 0.5 and no lower than 7.3 at 1; a squared mapping with a bigger hold left a patchwork
+  of old and new frames. Dabs that truly stay need the canvas in the memory: `paintOver`.
 - **`keep` is what lets big dabs hold the picture**: tolerance `0.045 / keep²` on the
   square-root colour, so the dial's whole travel is used (a `mix` to a small tolerance only
-  bit in its last tenth). Rejected pixels fall to the next dab or to `ground`.
+  bit in its last tenth). Rejected pixels fall to the next dab or to the flat picture.
+- **Dials the operator cut** ("those things do almost nothing"): `bristle`, `relief`, `follow`,
+  `patches`, `ground`, `outline` (+ `outline_paint`) in `impastoDabs`, the same minus `relief`
+  and `ground` in `paintOver`. Hidden, not deleted, and the shaders no longer read them:
+  constants at his last values (`BRISTLE`, `RELIEF`, `PATCH`), dabs always follow the form,
+  `ground` 1, no outline at all (it cost 4 % and touched 1.5 % of pixels at its default).
+  `paintOver` keeps `relief`: there it is the light on the height field (20 % of pixels move
+  between 0 and its default). A dial's reach cannot be measured on `paintOver` by comparing
+  frames when the dial acts in `update()`: any change sends the canvas down another path.
 - **Seeds that grow with time are wrapped** (`ep` mod 4096) before they offset the cell, or
   hours into a set the float loses whole numbers and neighbouring cells share a mark.
+
+**The canvas in the memory** (`paintOver`): the memory is the painting, and `update()` only
+ever adds to it, which is what makes dabs permanent and the effect a quarter of
+`impastoDabs`' cost.
+
+- **One candidate dab per pixel per frame.** Cells take turns, once in 25 frames
+  (`k = (age % 25) · 12 % 25` picks the cell of each 5 × 5 block; the active cells are 5
+  apart, so their dabs never overlap in one frame). The update tests that one dab instead of
+  25. A bare wall paints itself in within about 0.8 s; a cut in the clip is painted over in
+  the same time.
+- **A dab is laid only where the canvas is out of date** at the dab's middle: the palette
+  colour the clip gives now differs from the stored one, and the raw clip is further from the
+  stored paint than `steady` allows. The stored colour must compare exactly, so it sits in
+  rgb unblended, offset by 0.002 so its sign bits are free: they carry the dab's 3-bit stray
+  (`variegate` is applied when lit, not baked in). Thickness is the alpha, continuous, so
+  `decay` can thin it.
+- **What dissolved keeps its colour record** (alpha 0, rgb kept), so a still part of the clip
+  goes dark and stays dark until the clip changes there. A spot with no record at all takes
+  the first dab that comes, whatever `keep` says (an underpainting): without that, big dabs
+  left holes where no dab of a near colour ever landed.
+- **Traps.** Chance and position must not come from the same `blue_noise` tile: `restless`
+  dabs landed in rows (chance now from a float hash, the seed shifted on both axes). A dab
+  whose middle is off the clip is skipped, or the border repaints for ever (its middle,
+  clamped into the box, never gets the record). On a still, about 1 % of pixels keep changing per drawing at
+  `restless` 0: neighbouring dabs repaint each other's middles. Not chased.
 
 **Rejected, with the reason** (a first round of five was deleted by the operator: "these just
 don't look good"):
@@ -542,7 +630,7 @@ the same windows), "max" with every cost dial at its max.
 | `jewelVortex` † | jewelled whirlpool (chunderfpv "jvr2"): power-law spiral arms with beads travelling along them, `morph` tight coil ↔ loose arms, 7 Oklch palettes; `relief` bends the radius into the deepest point, `glint` flashes beads on facets facing an orbiting light | `gain` (kick bead ring, mid twist) | 1.2 (max 1.9) |
 | `lavaFlow` † | lava-lamp / marbled filaments: an iterated cosine domain warp read as glowing contours; Contours / Liquid / Marble; 6 palettes; `grain` runs the contours along the wall's lines (`surface_flow`), `relief` makes them topographic (depth) | `amplitude` (low swells the big folds) | 2.8 (max 4.7) |
 | `dawnPortal` | a mirror-symmetric light portal at dawn: log-spaced nested diamonds zooming out of a white-hot core, anamorphic horizon flare with drifting knots, god rays, a cool haze column walled in by 2D-fbm cloud banks with gold-burning rims and mottled lit bodies, chromatic halo arcs, embers, 24 fps film grain; Frame Canvas (default) centres one portal so it can sit on a symmetric facade's axis; `rake` lights relief from the portal, `catch` burns the XDoG line art where its light lands; trio mode **Clouds** turns the map's masses into the banks (rims face the portal; on `lineart_xdog` the building's own drawing burns gold) and **Delay** bends the tunnel's phase | `gain` (built in: kick sends a diamond pulse out + swells the flare) | 3.4 on `fey`, a busy window where `solarFlare` read 2.7; Clouds mode +1 |
-| `noisePath` | port of Kamoshika's "3D Noise-Driven Path" (compute.toys/view/3353): a tangled 3D path per region seen by an orbiting camera with shallow depth of field, white-hot in focus, grainy bokeh tubes out of it; a new path draws in from its tip every `cycle` beats, each hit punches zoom + RGB split (`pulse` = how hard) | `trigger` (what fires the punch: Kick by default, Snare, Hats, Bass level, or the tapped tempo grid: Every beat, Beat 1–4 of the bar, Beats 1 + 3, Beats 2 + 4, a hit on the beat decaying like an onset; built in, no driver; `audio` and `throb` are retired, hidden) | 7–10 (one region / canvas: ≈ 2.5, see below) |
+| `noisePath` | port of Kamoshika's "3D Noise-Driven Path" (compute.toys/view/3353): a tangled 3D path per region seen by an orbiting camera with shallow depth of field, white-hot in focus, grainy bokeh tubes out of it; a new path draws in from its tip every `cycle` beats, each hit punches zoom + RGB split (`pulse` = how hard); `rgb_split` (default 0) holds a steady split open between hits, which keeps the three-channel span work on every frame (the cost of a punch, held) | `trigger` (what fires the punch: Kick by default, Snare, Hats, Bass level, or the tapped tempo grid: Every beat, Beat 1–4 of the bar, Beats 1 + 3, Beats 2 + 4, a hit on the beat decaying like an onset; built in, no driver; `audio` and `throb` are retired, hidden) | 7–10 (one region / canvas: ≈ 2.5, see below) |
 | `snowfall` | a snow cycle (from the crowd piece "Snowfall on the Château"): flakes in 4 parallax depths slanted by `wind`, after a 1 s bare wall a few flakes at once (8 % of full) that thicken steadily (`su^1.7`; a smoothstep^1.5 read as an abrupt rush); the storm and the piling are laid out as shares of the time before `melt` (full snowfall at 50 %, piling 30–95 %), so a low `melt` shrinks them proportionally instead of crushing them; flakes keep falling on the finished pack into the melt's quiet start and die away as the thaw shows; the melt ends exactly at the wrap; `sparkle` makes about half of them crystals that flash (hot core, 4-point star on the bigger ones); snow settles from just before the storm peaks: a speckled dusting on every up-facing surface (`surface_normal`; roofs, sills, bush tops) thickening into a blanket, caps on every ledge (`pile` px) and thinner ones on band tops (stone over a brick course); then a wet, patchy melt from the low edges up with drips; `speed` integrated (1 = 50.5 s cycle, 0 freezes the snow), `melt` = when the melt starts as a share of the original 45 s cycle, with `STORM_EXTRA` = 5.5 s added before it (the storm ~25 % longer, the melt's seconds unchanged, so stored `melt` values keep their meaning); trio mode **Pile** settles snow on the map's white instead | none (audio moved flakes, which read as jitter) | 1.2–1.9 on `fey` (the crowd original read 7.5) |
 
 - **`snowfall` bakes where snow settles** (`fn prepare`: distance down to the nearest ledge
@@ -691,6 +779,21 @@ stand off the wall cast shadows. None is tested on a real wall.
 | `roomLight` (clip) | the picture is the light source: its light spreads over the room as a `glow`, shaded by cast shadows that lean away from its bright parts; `cut` lets the same shading cut the picture, `throw` stretches the shadows, `focus` makes only the brighter parts give light | none | 4.0 |
 
 GPU: one canvas layer on the `stadsmakers` show, silent, without the generator feeding the two clip effects.
+
+**Surface light** (picker group of that name; none tested on a real wall):
+
+| Effect | What it does | Reads | Audio dial | GPU ms |
+|---|---|---|---|---|
+| `goboLight` | patterned light (`pattern` Blinds / Window / Dapple / Lattice) on a plane hanging off the wall, thrown by a directional lamp circling the wall's axis: the pattern slides as the lamp moves, relief catches it shifted (parallax) and casts shadows (10-step march); `pool` = the round beam, `fill` = a second colour in the dark | depth, normals | `react` | 1.8 |
+| `bodyHeat` | `thermalHalo`'s grainy ember → pink → lilac → blue halo, but the black core is the room: the heat field is the depth map read soft at two sizes (0.06 and 0.2 canvas heights) through a slow warp, so the bands hug whatever stands off the wall; `level` = how far off the wall a thing must stand to be a body; no depth map: `region_inset` | depth | `react` | 2.5 |
+| `satinDrape` | a slow height field of long folds lit by one low circling lamp; colour follows how the cloth faces the lamp (ember crests, pink, lilac, blue, black shade), heavy grain; the room's soft normals tilt the sheet (`drape`), so it hangs over the bodies | normals | `react` | 3.4 |
+
+GPU: `render-core --still` `gpu_ms` on `stadsmakers`, one layer on all four regions, default dials (`shadowLamp` reads 4.6 on the same run).
+
+- **`filmGrain` (clip effect, same picker group) is that grain on any clip**: `amount`, `size` (px), `rate` (Hz), `gain`. Xander asked for at most four dials, so its surface-map trio is declared but `"widget": "hidden"` (the one library effect whose trio does not show). `noisy` is the other grain: white TV static, per-pixel, no clumps.
+- **`bodyHeat` and `satinDrape` each hold a copy of `thermalHalo`'s `turb` and `film`** and its energy → tint mapping (the capped energy that keeps hot light a tint, never white): a change to that finish goes in all three.
+- **A lit field that should read as a gradient needs gentle normals.** `satinDrape` with a steep height gradient saturated into flat orange slabs on black; a gradient gain under 1 and `lit = (n·l + 0.3) / 1.3` spread the light over each fold.
+- **Three siblings of `goboLight` were rejected and deleted** (`sonarPing`: rings bending over the depth with echoing edges; `phosphorWall`: flashes frozen in a fading memory; `fresnelEdges`: rainbow fringes baked round every line). Lessons kept: a smooth distance bake wants a soft minimum (`-log(sum(line * exp(-k * dist))) / k`), with the floor inside the `log` far below `exp(-k * reach)` or the whole wall lights; a tail that should end must reach 0, since 4 % linear still shows as 22 % grey after the sRGB encode.
 
 - **`lampReveal` holds a copy of `shadowLamp`'s lamp code** (`lamp_at`, `lamp_light`, `bulb_glow`): change both
   together. One effect can't be both, because an `image` input is what makes an effect a clip effect.
@@ -870,6 +973,14 @@ Light model, cost table, compile traps and how to design one: skill `shader-craf
   effects do (`box_lo`, `box_hi`). No error: the plain `all(uv >= b.xy)` test fails
   everywhere and the clip goes black. Every library effect handles it since 2026-11-04;
   `rgbSplit`'s offset stays in screen space, so its flipped picture is lit but not mirrored.
+- **Under a mirror fill the box is one copy.** `fit: "mirror"` (also what Auto picks
+  for a square or portrait clip on a wide wall) tiles mirrored copies across the
+  canvas, but `layer.image_box` holds only the first, so a box test blanks the rest.
+  Bound "is there picture here" tests and edge clamps by the prelude's
+  `image_extent()` (lo.xy, hi.zw), which spans the canvas along a tiled axis; `#import
+  clip`'s `box_lo`/`box_hi` and the footage effects' copies do since 2026-11-21.
+  `mirror`, `kaleido` and `transform` still frame their geometry on the one copy, so
+  under a mirror fill they light only it.
 - **Marks that carry brightness need a biased edge** so value 0 gives no mark at
   all: a plain `smoothstep(s - aa, s + aa, v)` lights half a pixel at every dot
   centre on black (`dots` in `halftone`, `line_at` in `engrave`).

@@ -80,6 +80,11 @@ _LAYER_SCHEMA = {
     },
     "required": ["select", "effect"],
 }
+_LAYER_SCHEMA["properties"]["blend"] = {
+    "type": "string",
+    "enum": ["add", "lighten", "screen", "multiply", "alpha", "luma"],
+    "description": "How this layer's light meets the layers before it in the scene (drawn in order). Omit for add, the default: light sums. lighten = per-channel max, no blow-out; screen = a softer add; multiply = gates what is under it (black hides); alpha = covers what is under it by its alpha, dark parts included; luma = luma is alpha: bright parts cover, dark parts show what is under. The operator sets this in the row header: when replacing a layer, carry its blend over.",
+}
 _LAYER_SCHEMA["properties"]["stages"] = {
     "type": "array",
     "description": "Optional chain feeding this layer's effect: each stage renders offscreen and its output is the next stage's `image`, ending in `effect` (which must declare an `image` input and is the only stage that lights the wall). Put a generator here to run it through a clip effect. A stage renders once over the layer's whole box, unmasked; pick/member lighting applies to `effect` only.",

@@ -1,7 +1,7 @@
 {
   "audio": "trigger (what fires the punch that pulse scales: Kick by default, Snare, Hats, Bass level, or the tapped tempo: every beat, beat 1 / 2 / 3 / 4 of the bar, beats 1 + 3, beats 2 + 4; built in, no driver)",
   "brief": "Tangled 3D strands of light seen by an orbiting camera",
-  "description": "Generator: a 3D path of tangled light drawn through noise, seen by an orbiting camera with shallow depth of field: thin white-hot strands where in focus, grainy bokeh tubes elsewhere. A new path draws itself in every few beats; each hit punches the lens in with an RGB split (pulse sets how hard, trigger what fires it: kick, snare, hats, bass, or the tapped BPM on every beat or a picked beat of the bar). Port of Kamoshika's 3D Noise-Driven Path (compute.toys). Surface map: mask or reveal by a wall map, warp (strands bend round the wall's relief), focus (the wall's features come into focus, the rest melts to bokeh). Threads, wire, scribble, tangle, string, filament, bokeh, particles, chromatic.",
+  "description": "Generator: a 3D path of tangled light drawn through noise, seen by an orbiting camera with shallow depth of field: thin white-hot strands where in focus, grainy bokeh tubes elsewhere. A new path draws itself in every few beats; each hit punches the lens in with an RGB split (pulse sets how hard, trigger what fires it: kick, snare, hats, bass, or the tapped BPM on every beat or a picked beat of the bar); rgb_split holds a steady split open between hits. Port of Kamoshika's 3D Noise-Driven Path (compute.toys). Surface map: mask or reveal by a wall map, warp (strands bend round the wall's relief), focus (the wall's features come into focus, the rest melts to bokeh). Threads, wire, scribble, tangle, string, filament, bokeh, particles, chromatic.",
   "inputs": [
     {
       "default": 0.15480500508130082,
@@ -68,7 +68,7 @@
       "type": "float"
     },
     {
-      "default": 1.54746875,
+      "default": 1.5556927919387815,
       "max": 2,
       "min": 0,
       "name": "pulse",
@@ -209,6 +209,18 @@
       "name": "map_amount",
       "step": 0.01,
       "type": "float"
+    },
+    {
+      "default": 0.28547069523161256,
+      "max": 1,
+      "min": 0,
+      "name": "rgb_split",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2,
+        "section": "Colour"
+      }
     }
   ],
   "memory": {

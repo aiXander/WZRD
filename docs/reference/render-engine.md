@@ -247,8 +247,26 @@ Still committed, condensed (historical rationale in the retired v1 plan):
 | P4 | The Tauri shell hosts the engine **in-process** (Core on a render thread; §1b): Tauri commands call `rpc::dispatch` directly, the WS server on `127.0.0.1:9123` serves the identical §3.11 surface to external MCP / remote clients, and the headless `render-core` binary (winit-hosted) is unchanged. It replaced a subprocess split once crash containment and relaunch-with-restore measured ≪ 20 s. |
 
 Additive blending (`One + One` into an `Rgba16Float` composite, premultiplied
-RGBA out of every effect) is the pixel-level embodiment of the thesis — do
-not "fix" it to alpha blending.
+RGBA out of every effect) is the pixel-level embodiment of the thesis and the
+default; never change the default. A layer may opt out with `"blend"`
+(`scene.rs::BlendMode`): `lighten` (max), `screen`, `multiply` (gates what is under
+it; where it draws nothing, nothing changes), `alpha` (premultiplied over) or `luma`
+(the same over, with α = the picture's luma: Resolume's "luma is alpha"). Each is a
+fixed-function blend state (`gpu::effect_shader::blend_state`), so no shader reads
+the composite. The modes that read alpha need it sane, and effects don't agree on
+it (a clip's is its own alpha, opaque HAP = 1; many generators return
+`max(r, g, b)`; some return 0 or data), so `fs_main` fixes it per layer through
+`LayerParams.blend_alpha` (`BlendMode::alpha_code`): clamped to 0..1 for `alpha` and
+`multiply` (a clip's gain above 1 would otherwise make `1 − α` negative and darken
+what is under), replaced by luma for `luma`. The non-`add` pipelines are built lazily per effect
+(`EffectPipeline::composite`, warmed at plan build; same module, so the OS shader
+cache makes each ~0.5 ms). Only a layer's own pass blends: stages, master effects
+and thumbnails always add into cleared targets. **Layers draw in scene (row) order**
+(stages first, master effects last, a layer's own passes by region `z`); a
+`canvas` layer is no longer forced last. Order only shows once a layer blends
+another way, which is why the UI's `legKey` arms TAKE on a reorder only then.
+Pinned by `compositor::tests::layer_blend_modes_combine_in_row_order`. Screen
+assumes values ≤ 1: an HDR source above 1 subtracts.
 
 ### Module map
 
@@ -335,6 +353,7 @@ agent-authored scenes to `scene.json`.
       "id": "primary_flash",                     // stable — the hot-reload diff key
       "select": { "group": "leaves" },           // or { "region": ... } | { "all": true }; read aliases, kept forever: `id` of `region`, `tag` of `group`, and `layers` of this list's `layers` (`scene.rs::old_scene_keys_read_as_the_new_ones`); optional "pick" narrows to one member, "merge" makes the set one surface (below)
       "effect": "flash",                         // built-in | project-local name | { "inline": true, "wgsl": "...", "inputs": [...] }
+      "blend": "add",                            // optional: add (default) | lighten | screen | multiply | alpha | luma (below)
       "params": {
         "envelope": { "driver": "audio.onset", "band": "low", "decay": 0.15 },
         "base":     { "driver": "ui.slider", "name": "flash_base", "default": 0.1 },
@@ -788,7 +807,7 @@ Rules an edit must keep:
 | `effect.describe {name?}` | queued | §5.5 — input descriptors (type, default, `min`/`max`/`step`/`unit`/`widget`) + `bounds` (§2.4) + `memory` (the effect defines `fn update`, §2.4), `memory_shape` (steps + scale), `slots` (`fn tick`), `prepare` (`fn prepare`) + the descriptor's `description`, `brief` and `audio` (passed through, never read by the engine) for one effect, or the whole catalog (built-ins included) when `name` is omitted. |
 | `wgsl.validate {source}` | inline | naga diagnostics remapped to user-source lines (drives Monaco squiggles). |
 | `feed.cue {name, id, dir, layers}` | queued | §2.11. Compile new shaders and open clips off-thread, build the plan; `dir` is what relative clip paths resolve against. The reply waits for all that: `{ok, name, id, warnings, ms}`. A clip that won't open is a `warnings` entry; a bad selector, effect or shader is an error and the feed is untouched. A newer cue on the feed answers the older one with an error. |
-| `feed.go {name, id, fade_s?, mode?, quantize?}` | queued | §2.11. Swap in the cued piece: `quantize` `"bar"` (default) or `"now"`, `fade_s` defaulting to the clip-fade master, `mode` a clip-fade mode by name (`alpha` \| `add` \| `luma` \| `black`, default the master's; unknown = error). `id: null` clears (KILL: `fade_s: 0, quantize: "now"`); `id` is required, leaving it out is an error, not a clear. `{ok, state: pending\|now\|playing}`, `playing` = that id already plays and isn't cued (a retry). A newer go replaces a waiting one. An id that isn't cued is an error. |
+| `feed.go {name, id, fade_s?, mode?, quantize?}` | queued | §2.11. Swap in the cued piece: `quantize` `"bar"` (default) or `"now"`, `fade_s` defaulting to the clip-fade master, `mode` a clip-fade mode by name (`alpha` \| `add` \| `luma` \| `black` \| `lighten` \| `screen` \| `multiply`, default the master's; unknown = error). `id: null` clears (KILL: `fade_s: 0, quantize: "now"`); `id` is required, leaving it out is an error, not a clear. `{ok, state: pending\|now\|playing}`, `playing` = that id already plays and isn't cued (a retry). A newer go replaces a waiting one. An id that isn't cued is an error. |
 | `feed.get` | queued | Every feed, as the channel. |
 | `telemetry.channels` | inline | The list of live channel names (`telemetry::ALL_CHANNELS`). |
 | `perf.snapshot` | inline | §2.9 — the latest `perf` aggregate (same object as the channel). Errors when started with `--perf off` or before the first aggregate (~0.5 s). |
@@ -1189,7 +1208,9 @@ touching it:
   is the only constructor); unbound passes get a 1×1 transparent dummy.
   `LayerParams` carries `image_box` (uv rect, already contain-fitted) and
   `image_meta` (bound flag, encoding, 1/box width, 1/box height — the
-  reciprocals spare each `sample_image` tap a divide); the layout is pinned by
+  reciprocals spare each `sample_image` tap a divide; the mode bits say how it
+  reads, e.g. mirror-tiled along x / y, which `image_extent()` turns into the span
+  that has picture); the layout is pinned by
   `layer_params_layout_matches_wgsl`.
 - **Clip fades:** what a clip click changes **on the wall** (`live.load`, and the
   single-leg headless path) fades over the `clipFade` master. On the design leg a
@@ -1289,8 +1310,15 @@ touching it:
     hand). GPU memory ≈ 34 MB bundle + ≈ 120 MB maps (23 catalog layers, 8 of them a show's own growth slots, mcp-server.md) at 1376×768, per process. The present bits are a `u32`: 32 catalog indices at most.
 
   All three share one set of weights, so a clip and a shader clip crossfade
-  alike. Modes by persisted index: 0 alpha, 1 add, 2 luma, 3 black (new ones go at
-  the end; an unknown index reads as alpha). **Luma is brightness-neutral**: a
+  alike. Modes by persisted index: 0 alpha, 1 add, 2 luma, 3 black, 4 lighten,
+  5 screen, 6 multiply (new ones go at the end; an unknown index reads as alpha).
+  **Add, lighten, screen and multiply fade through the layer blend of the same
+  name** (`_blend_over`, mirroring `blend_state`; the desk's mode menu is the layer
+  blend list, black only while a session holds it): the first half fades the old
+  picture into the two combined, the second half that into the new one, so add is
+  the bloom it always was. Multiply's middle is the plain product, so it dips where
+  a picture is empty (a layer entering or leaving, an image going out) rather than
+  holding the old one: a dip through black, `shows_from` 0.5. **Luma is brightness-neutral**: a
   dissolve scheduled by light, bright pixels crossing first. On a clip change each
   pixel is one `mix(old, new, w)` keyed on the brighter of the two; a layer entering
   or leaving keys on its own light, highlights first in both directions, so two
@@ -2463,7 +2491,7 @@ anything. Cost: `tick.feeds`, GPU pass `feeds`; a cue's render-thread half lands
   plan's `time` uniform at 0 (`time_origin_sec`; leg plans keep 0, the transport's time). On a
   cut that is the land; with a fade the piece is held there (clips paused at the in point so
   the gate's frame decodes, `time` 0) until its entering fade reaches `ClipFadeSpec::shows_from`:
-  at once for alpha/add/luma, 60% in for `black`, whose first 60% hides it (`DIP_EDGE`, equal
+  at once for most modes, halfway for `multiply`, 60% in for `black`, whose first 60% hides it (`DIP_EDGE`, equal
   to the prelude's `_DIP_EDGE`). Otherwise a 3 s black dip plays the first 1.8 s unseen.
   Drivers (`clock.*`) stay on the transport. Tests: `a_clip_cued_early_starts_at_its_in_point_at_go`,
   `a_black_dip_starts_the_new_piece_when_it_shows`.
@@ -2578,7 +2606,7 @@ the projector is sent, which is how a piece gets baked into a deck clip by hand.
 
 ### 2.13 Overlay: `overlay.set`, an image on top of everything
 
-A general image overlay: a QR code, a logo. It exists because the only layer blend is additive: a layer lighting the area fills a QR's dark squares and it stops scanning. Code: `overlay.rs`, `over_overlay` in `final_pass.wgsl`.
+A general image overlay: a QR code, a logo. It exists because layers add by default: a layer lighting the area fills a QR's dark squares and it stops scanning (an `alpha`-blend layer can cover what is under it too). Code: `overlay.rs`, `over_overlay` in `final_pass.wgsl`.
 
 `overlay.set { on?, image?, x?, y?, size?, opacity? }`. What's absent keeps its value, so a slider sends one field. `image` is a PNG or JPEG (absolute, or relative to the scene dir), re-read whenever it's sent, decoded on the caller's thread so a big file can't stall the projector. `x`, `y`: the image's top-left in composite uv (y down). `size`: width as a fraction of the canvas width (default 0.2); height keeps the image's aspect. `opacity` 0..1 (default 1). Reply: the full state + the image's `width`, `height`. `on: true` with no image yet, an unreadable file or a bad number is an error, and what's up stays up.
 

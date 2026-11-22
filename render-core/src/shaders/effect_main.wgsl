@@ -34,6 +34,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             e = mix(e, sample_image(in.uv) * mask, layer.bypass);
         }
     }
+    // A blend that reads alpha (`alpha`, `multiply`, `luma`): never past 1, and under
+    // `luma` the picture's brightness, whatever the effect returned. Uniform branch.
+    if (layer.blend_alpha > 0.0) {
+        let luma = dot(e.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        e.a = clamp(select(e.a, luma, layer.blend_alpha > 1.5), 0.0, 1.0);
+    }
     // Premultiplied + additive, so scaling all four lanes is a true fade.
     return _layer_fade(e) * layer.opacity;
 }

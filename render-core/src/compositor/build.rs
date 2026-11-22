@@ -161,6 +161,11 @@ impl PassPlan {
             let layer = &entry.spec;
             let def = resolve_effect_def(layer, registry)?;
             let (pipeline_key, effect_id) = ensure_pipeline(gpu, &def)?;
+            // A blend other than `add` draws through its own variant: build it now,
+            // not on the first frame (stages and master effects always add).
+            if let Some(p) = gpu.pipeline_cache.get(&pipeline_key) {
+                p.composite(&gpu.device, layer.blend);
+            }
             let bounds = def.bounds;
             let resolved = LayerEffect::from_params(def, &layer.params)
                 .map_err(|e| anyhow!("layer {:?}: {e:#}", layer.id))?;
@@ -542,8 +547,9 @@ impl PassPlan {
                     region_slice: slice,
                     group,
                     canvas: is_canvas,
-                    // Calibration over everything, so it isn't hidden under a region.
-                    z: if is_stage { i32::MIN } else if is_canvas || is_post { i32::MAX } else { z },
+                    z,
+                    rank: bi,
+                    blend: layer.blend,
                     scalars: resolved.scalars.clone(),
                     scalar_names: scalar_names.clone(),
                     integrated: integrated.clone(),
@@ -577,8 +583,9 @@ impl PassPlan {
             }
         }
 
-        // Stable z-order; layer order breaks ties. The master effects go last, in order.
-        passes.sort_by_key(|p| (p.post.is_some(), p.z));
+        // Stages first (upstream first), then the layers in scene (row) order, each
+        // layer's passes by region z; the master effects last, in order.
+        passes.sort_by_key(|p| (p.post.is_some(), p.stage.is_none(), p.rank, p.z));
 
         // Pick groups address passes by post-sort index. The stable sort
         // keeps member order deterministic, which the pick hash relies on.

@@ -1,23 +1,147 @@
 {
-  "brief": "Oil-paint brush strokes laid along the clip's forms",
-  "name": "flowStrokes",
-  "description": "Painted in brush strokes that follow the forms: long dabs of one flat colour laid along the clip's edges and contours, layered like oil paint, with bristle streaks and tapering dry ends. Where the clip is flat they fall back to one angle. boil repaints the canvas a few times a second, like hand-painted animation. Painting, oil, impasto, van Gogh, brush, painterly, strokes. Surface map: mask or reveal by a wall map, Follow (strokes run along the map's contours: paint laid along the wall's lines and shapes).",
   "audio": "length (audio.band low, range ~[14, 30])",
+  "brief": "Oil-paint brush strokes laid along the clip's forms",
+  "description": "Painted in brush strokes that follow the forms: long dabs of one flat colour laid along the clip's edges and contours, layered like oil paint, with bristle streaks and tapering dry ends. Where the clip is flat they fall back to one angle. boil repaints the canvas a few times a second, like hand-painted animation. Painting, oil, impasto, van Gogh, brush, painterly, strokes. Surface map: mask or reveal by a wall map, Follow (strokes run along the map's contours: paint laid along the wall's lines and shapes).",
   "inputs": [
-    {"name": "image", "type": "image"},
-    {"name": "length", "type": "float", "default": 36, "min": 6, "max": 60, "step": 0.5, "unit": "px"},
-    {"name": "width", "type": "float", "default": 9, "min": 2, "max": 20, "step": 0.1, "unit": "px"},
-    {"name": "scale", "type": "float", "default": 12, "min": 1, "max": 20, "step": 0.1, "unit": "px", "widget": "hidden"},
-    {"name": "follow", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01},
-    {"name": "angle", "type": "float", "default": 0.08, "min": 0, "max": 1, "step": 0.01, "unit": "turns"},
-    {"name": "bristles", "type": "float", "default": 5, "min": 1, "max": 12, "step": 1, "widget": "hidden"},
-    {"name": "blacks", "type": "float", "default": 0.06, "min": 0, "max": 0.5, "step": 0.01},
-    {"name": "saturation", "type": "float", "default": 1.1, "min": 0, "max": 2, "step": 0.01, "widget": "hidden"},
-    {"name": "boil", "type": "float", "default": 0, "min": 0, "max": 12, "step": 1, "unit": "fps", "integrate": {"wrap": 65536}},
-    {"name": "under", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01, "widget": "hidden"},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "map", "type": "float", "default": 3, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
-    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Follow", "Reveal"]}},
-    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
-  ]
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 52.55669806985294,
+      "max": 60,
+      "min": 6,
+      "name": "length",
+      "step": 0.5,
+      "type": "float",
+      "unit": "px"
+    },
+    {
+      "default": 6.638298483455882,
+      "max": 20,
+      "min": 2,
+      "name": "width",
+      "step": 0.1,
+      "type": "float",
+      "unit": "px"
+    },
+    {
+      "default": 12,
+      "max": 20,
+      "min": 1,
+      "name": "scale",
+      "step": 0.1,
+      "type": "float",
+      "unit": "px",
+      "widget": "hidden"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "follow",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "angle",
+      "step": 0.01,
+      "type": "float",
+      "unit": "turns"
+    },
+    {
+      "default": 5,
+      "max": 12,
+      "min": 1,
+      "name": "bristles",
+      "step": 1,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0.05058737362132353,
+      "max": 0.5,
+      "min": 0,
+      "name": "blacks",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.100000023841858,
+      "max": 2,
+      "min": 0,
+      "name": "saturation",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "integrate": {
+        "wrap": 65536
+      },
+      "max": 12,
+      "min": 0,
+      "name": "boil",
+      "step": 1,
+      "type": "float",
+      "unit": "fps"
+    },
+    {
+      "default": 0.30000001192092896,
+      "max": 1,
+      "min": 0,
+      "name": "under",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 3,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Follow",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ],
+  "name": "flowStrokes"
 }

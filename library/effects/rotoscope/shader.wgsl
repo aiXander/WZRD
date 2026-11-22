@@ -15,8 +15,8 @@
 fn fx_in(uv: vec2<f32>) -> vec4<f32> { return sample_image(uv); }
 fn fx_soft(uv: vec2<f32>, blur: f32) -> vec4<f32> { return sample_image_blur(uv, blur); }
 // A flipped clip's box has its min edge past its max edge.
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
+fn box_lo() -> vec2<f32> { return image_extent().xy; }
+fn box_hi() -> vec2<f32> { return image_extent().zw; }
 fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
 fn soft(uv: vec2<f32>, blur: f32) -> vec3<f32> {
     return max(fx_soft(clamp(uv, box_lo(), box_hi()), blur).rgb, vec3<f32>(0.0));

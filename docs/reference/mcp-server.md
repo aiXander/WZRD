@@ -539,10 +539,13 @@ set through `set_project(clip_fill=…)` any time; meaning: operator-ui.md "Clip
   (`pack` → this pack, bpm 120, no layers) when none exists. An existing
   scene and its `.wzrd/design.scene.json` are repointed at the new pack, since
   the scene's `pack` alone decides what the engine loads at boot and a rebuild
-  would otherwise silently show the old regions. Exception
-  (`tools.py::_repoint_scene`, pinned by `test.py region_edits`): if a layer's
-  selector names a region or group the new pack lacks, the scene is left alone
-  and `note` says so, because the engine refuses such a scene at boot. It also carries each mask's `source_box`
+  would otherwise silently show the old regions, and the conditioning maps
+  (remade for the new pack) would all read absent: the engine binds them only
+  when `maps.json` names the pack it plays. A layer whose selector names a
+  region or group the new pack lacks moves to the whole wall (`{all, merge}`,
+  as a deck import does) and `note` names it (`tools.py::_repoint_scene`,
+  pinned by `test.py region_edits`). Map dials need no fixing: they hold
+  catalog indices, which every pack's maps share. It also carries each mask's `source_box`
   (from the `islands.json` beside it) into `pack.json` (contract:
   [render-engine.md](render-engine.md) §2.2).
 - **`extract_color_regions` outputs:** `region_mask` is the full-canvas mask

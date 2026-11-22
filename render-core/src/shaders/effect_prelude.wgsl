@@ -78,6 +78,9 @@ struct LayerParams {
     // The `@bypass` override (0..1 dry): at 1 `fs_main` hands the pass's `image` on
     // instead of calling `effect()`; between, it mixes it back in. Read only there.
     bypass: f32,
+    // The layer's blend's alpha (`scene.rs::BlendMode::alpha_code`), read only by
+    // `fs_main`: 0 as returned, 1 clamped to 0..1, 2 the picture's luma.
+    blend_alpha: f32,
     // Integrated dials (D1), parallel to `params_f`: ∫ value · d(clock) for a dial
     // whose descriptor declares `integrate`, 0 for any other. Read with `i_param`.
     params_i: array<vec4<f32>, 8>,
@@ -414,7 +417,12 @@ fn _clip_luma(c: vec4<f32>) -> f32 {
 // its start and 1 at its end, and a change of clip and a layer entering or
 // leaving share them, so a clip and a shader clip fade alike.
 //   0 alpha: a plain dissolve.
-//   1 add: both at full light through the middle, a bloom instead of a dip.
+//   1 add, 4 lighten, 5 screen, 6 multiply: through the layer blend of the same
+//     name (`_blend_over`): the first half fades the old picture into the two
+//     combined that way, the second half fades that into the new one. Add is a
+//     bloom (both at full light mid-fade), multiply a dip through what they share.
+//     A layer entering or leaving has nothing to combine with: it blooms (add,
+//     lighten, screen) or dips through black (multiply).
 //   2 luma: a dissolve scheduled by brightness, the bright parts crossing
 //     first and the shadows last. Brightness-neutral like alpha: on a clip
 //     change each pixel is one mix of the two pictures keyed on the brighter
@@ -425,6 +433,31 @@ fn _clip_luma(c: vec4<f32>) -> f32 {
 //   3 black: a dip through black, the old picture out over the first 40%,
 //     black for the middle 20%, the new one in over the last 40%.
 const _LUMA_SOFT = 0.25;
+const _FADE_MULTIPLY = 6u;
+
+// `b` over `a` the way a layer blends over the ones before it (`scene.rs::BlendMode`;
+// the fixed-function states in `gpu::effect_shader::blend_state`, keep them equal),
+// premultiplied; add is the default. Multiply is the plain product: the layer
+// formula `a·b + a·(1 − αb)` for an opaque `b`, but where a picture is empty a fade
+// dips (as a layer entering or leaving does) instead of holding the old picture.
+fn _blend_over(a: vec4<f32>, b: vec4<f32>, mode: u32) -> vec4<f32> {
+    if (mode == 4u) { return max(a, b); }
+    if (mode == 5u) { return b + a * (vec4<f32>(1.0) - b); }
+    if (mode == _FADE_MULTIPLY) { return a * b; }
+    return a + b;
+}
+
+// The fade modes that pass through a blend (1, 4, 5, 6).
+fn _fades_through_blend(mode: u32) -> bool {
+    return mode == 1u || mode >= 4u;
+}
+
+// `a` → `mid` over the first half of the fade, `mid` → `b` over the second.
+fn _through(a: vec4<f32>, mid: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    let t = layer.fade.x * 2.0;
+    if (t <= 1.0) { return mix(a, mid, t); }
+    return mix(mid, b, t - 1.0);
+}
 const _DIP_EDGE = 0.4;
 
 // How far a pixel of brightness `l` has crossed in a luma fade: bright ones
@@ -436,7 +469,6 @@ fn _luma_crossed(l: f32) -> f32 {
 fn _fade_in_weight(c: vec4<f32>) -> f32 {
     let m = layer.fade.x;
     let mode = u32(layer.fade.y);
-    if (mode == 1u) { return min(m * 2.0, 1.0); }
     if (mode == 2u) { return _luma_crossed(_clip_luma(c)); }
     if (mode == 3u) { return clamp((m - (1.0 - _DIP_EDGE)) / _DIP_EDGE, 0.0, 1.0); }
     return m;
@@ -445,7 +477,6 @@ fn _fade_in_weight(c: vec4<f32>) -> f32 {
 fn _fade_out_weight(c: vec4<f32>) -> f32 {
     let m = layer.fade.x;
     let mode = u32(layer.fade.y);
-    if (mode == 1u) { return min((1.0 - m) * 2.0, 1.0); }
     if (mode == 2u) { return 1.0 - _luma_crossed(_clip_luma(c)); }
     if (mode == 3u) { return clamp(1.0 - m / _DIP_EDGE, 0.0, 1.0); }
     return 1.0 - m;
@@ -455,10 +486,16 @@ fn _fade_out_weight(c: vec4<f32>) -> f32 {
 fn _clip_fade(uv: vec2<f32>) -> vec4<f32> {
     let a = _clip_from(uv);
     let b = _clip_to(uv);
-    if (u32(layer.fade.y) == 2u) {
+    let mode = u32(layer.fade.y);
+    if (mode == 2u) {
         return mix(a, b, _luma_crossed(max(_clip_luma(a), _clip_luma(b))));
     }
-    let c = a * _fade_out_weight(a) + b * _fade_in_weight(b);
+    var c: vec4<f32>;
+    if (_fades_through_blend(mode)) {
+        c = _through(a, _blend_over(a, b, mode), b);
+    } else {
+        c = a * _fade_out_weight(a) + b * _fade_in_weight(b);
+    }
     return vec4<f32>(c.rgb, min(c.a, 1.0));
 }
 
@@ -467,6 +504,14 @@ fn _clip_fade(uv: vec2<f32>) -> vec4<f32> {
 fn _layer_fade(c: vec4<f32>) -> vec4<f32> {
     if (layer.fade.w < 0.5) {
         return c;
+    }
+    let mode = u32(layer.fade.y);
+    if (_fades_through_blend(mode)) {
+        let mid = select(c, vec4<f32>(0.0), mode == _FADE_MULTIPLY);
+        if (layer.fade.w < 1.5) {
+            return _through(vec4<f32>(0.0), mid, c);
+        }
+        return _through(c, mid, vec4<f32>(0.0));
     }
     if (layer.fade.w < 1.5) {
         return c * _fade_in_weight(c);
@@ -485,6 +530,19 @@ fn sample_image(uv: vec2<f32>) -> vec4<f32> {
         return _clip_to(uv);
     }
     return _clip_fade(uv);
+}
+
+// Where the layer's `image` has picture, in canvas uv, as (lo.xy, hi.xy): its
+// placement box, except along an axis a mirror fill tiles (`fit: "mirror"`), where
+// the copies run across the whole canvas. `layer.image_box` is one copy only, so
+// "is there image here" tests and edge clamps bound by this instead.
+fn image_extent() -> vec4<f32> {
+    let b = layer.image_box;
+    let lo = min(b.xy, b.zw);
+    let hi = max(b.xy, b.zw);
+    let mode = u32(layer.image_meta.x);
+    let tiled = vec2<bool>((mode & 2u) != 0u, (mode & 4u) != 0u);
+    return vec4<f32>(select(lo, min(lo, vec2<f32>(0.0)), tiled), select(hi, max(hi, vec2<f32>(1.0)), tiled));
 }
 
 

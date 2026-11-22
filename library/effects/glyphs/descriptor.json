@@ -1,6 +1,6 @@
 {
-  "brief": "ASCII art and living type, characters chosen by brightness",
   "audio": "contrast (audio.band mid, range ~[1, 2.5])",
+  "brief": "ASCII art and living type, characters chosen by brightness",
   "description": "ASCII art and living type: a 5×5 character per cell from one of nine sets (74-character ASCII, blocks, dots, edge-following lines, binary, katakana code, runes, digits, the classic 9-symbol ramp), chosen by brightness or at random; equalize and entropy spread the characters used; fixed or jittery, with digital rain, decode-scramble and typewriter motion. Lit in the clip's colour or a tint, changing glyphs glint in an accent colour. Matrix, terminal, text, letters, characters, typography. Surface: the wall's map masks or reveals whole glyphs, Delay sweeps churn, rain, decode and typing across the wall in the map's order, Ink picks each character by the map's tone (the wall written in type).",
   "inputs": [
     {
@@ -30,7 +30,7 @@
       }
     },
     {
-      "default": 7,
+      "default": 4.709654705747188,
       "max": 25,
       "min": 1,
       "name": "size",
@@ -65,7 +65,6 @@
       "max": 1,
       "min": 0,
       "name": "entropy",
-      "widget": "hidden",
       "step": 0.01,
       "type": "float",
       "ui": {
@@ -78,7 +77,8 @@
             8
           ]
         }
-      }
+      },
+      "widget": "hidden"
     },
     {
       "default": 0.6000000238418579,
@@ -100,21 +100,21 @@
       "max": 1,
       "min": 0,
       "name": "dot",
-      "widget": "hidden",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 0,
       "max": 1,
       "min": 0,
       "name": "jitter",
-      "widget": "hidden",
       "step": 0.01,
       "type": "float",
       "ui": {
         "section": "Life"
-      }
+      },
+      "widget": "hidden"
     },
     {
       "default": 0,
@@ -202,7 +202,7 @@
       "type": "float"
     },
     {
-      "default": 0.025581173598766327,
+      "default": 0.02316463694852941,
       "max": 0.5,
       "min": 0,
       "name": "blacks",
@@ -236,24 +236,24 @@
       "max": 1,
       "min": 0,
       "name": "accent",
-      "widget": "hidden",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": "#ffffff",
       "name": "accent_color",
-      "widget": "hidden",
       "type": "color",
       "ui": {
         "blend": {
           "dial": "accent",
           "off": 0
         }
-      }
+      },
+      "widget": "hidden"
     },
     {
-      "default": 1.004858993902439,
+      "default": 1.0048589706420898,
       "max": 2,
       "min": 0,
       "name": "gain",
@@ -261,7 +261,7 @@
       "type": "float"
     },
     {
-      "default": 3,
+      "default": 5,
       "max": 31,
       "min": 0,
       "name": "map",

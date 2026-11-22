@@ -149,6 +149,7 @@ pub async fn project_save_as(app: AppHandle, name: String) -> Result<Value, Stri
 }
 
 /// `project_save_as` for the devport, which already runs on the main thread.
+#[cfg(debug_assertions)]
 pub fn project_save_as_in(app: &AppHandle, state: &AppState, name: &str) -> Result<Value, String> {
     let scene = fork_open_show(state, name)?;
     projects::open(app, state, scene)

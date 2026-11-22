@@ -59,6 +59,49 @@ pub struct LayerSpec {
     pub effect: EffectRef,
     #[serde(default)]
     pub params: serde_json::Value,
+    /// How the layer's light meets the layers drawn before it (row order, top
+    /// first). Absent = `add`, the additive thesis every older file plays.
+    #[serde(default)]
+    pub blend: BlendMode,
+}
+
+/// A layer's blend into the composite: a fixed-function blend state each
+/// (`gpu::blend_state`), over the premultiplied RGBA every effect returns, so the
+/// layer fader scales each one correctly. Only a layer's own pass blends: its
+/// stages, the master effects and thumbnails draw `add` into cleared targets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlendMode {
+    /// `dst + src`: light adds up (the default).
+    #[default]
+    Add,
+    /// `max(dst, src)` per channel: overlaps never pass the brighter layer.
+    Lighten,
+    /// `src + dst·(1 − src)`: adds, but eases off toward white.
+    Screen,
+    /// `dst·src + dst·(1 − α)`: the layer gates what is under it (black hides,
+    /// white keeps, a colour tints); where it draws nothing, nothing changes.
+    Multiply,
+    /// `src + dst·(1 − α)`: the layer's picture covers what is under it, its
+    /// dark parts included, as far as its alpha reaches.
+    Alpha,
+    /// `alpha` with α = the picture's luma (Resolume's "luma is alpha"): bright
+    /// parts cover, dark parts let what is under show through, whatever alpha the
+    /// effect returned.
+    Luma,
+}
+
+impl BlendMode {
+    /// What `fs_main` does to the effect's alpha (`LayerParams.blend_alpha`): 0
+    /// leaves it (the colour ignores it), 1 clamps it to 0..1 (a clip's gain above 1
+    /// would make `1 − α` negative and darken what is under), 2 replaces it by luma.
+    pub fn alpha_code(self) -> f32 {
+        match self {
+            BlendMode::Add | BlendMode::Lighten | BlendMode::Screen => 0.0,
+            BlendMode::Multiply | BlendMode::Alpha => 1.0,
+            BlendMode::Luma => 2.0,
+        }
+    }
 }
 
 /// One stage upstream of a layer's effect. Its `id` shares the scene's layer id
@@ -81,6 +124,7 @@ impl LayerSpec {
             stages: Vec::new(),
             effect: stage.effect.clone(),
             params: stage.params.clone(),
+            blend: BlendMode::Add,
         }
     }
 }
@@ -93,6 +137,7 @@ pub fn post_as_layer(post: &StageSpec) -> LayerSpec {
         stages: Vec::new(),
         effect: post.effect.clone(),
         params: post.params.clone(),
+        blend: BlendMode::Add,
     }
 }
 

@@ -1,20 +1,19 @@
 {
-  "brief": "God rays: bright parts throw beams through dusty air",
-  "name": "rays",
-  "description": "God rays / volumetric light shafts: the clip's bright parts (torches, glowing creatures) throw beams of light through dusty air toward or away from a light point, or along one direction. Drifting motes in the beams; only real light sources cast shafts. Surface map: mask or reveal by a wall map, Source (the map's white casts shafts of its own: god rays out of the wall's windows and lines).",
   "audio": "amount (audio.onset low, range ~[0.8, 2.5])",
+  "brief": "God rays: bright parts throw beams through dusty air",
+  "description": "God rays / volumetric light shafts: the clip's bright parts (torches, glowing creatures) throw beams of light through dusty air toward or away from a light point, or along one direction. Drifting motes in the beams; only real light sources cast shafts. Surface map: mask or reveal by a wall map, Source (the map's white casts shafts of its own: god rays out of the wall's windows and lines).",
   "inputs": [
     {
       "name": "image",
       "type": "image"
     },
     {
-      "name": "mode",
-      "type": "float",
       "default": 1,
-      "min": 0,
       "max": 2,
+      "min": 0,
+      "name": "mode",
       "step": 1,
+      "type": "float",
       "ui": {
         "options": [
           "Direction",
@@ -24,12 +23,12 @@
       }
     },
     {
-      "name": "point_x",
-      "type": "float",
       "default": 0.5,
-      "min": -2,
       "max": 3,
+      "min": -2,
+      "name": "point_x",
       "step": 0.01,
+      "type": "float",
       "ui": {
         "show_when": {
           "mode": [
@@ -39,12 +38,12 @@
       }
     },
     {
+      "default": 2,
+      "max": 3,
+      "min": -2,
       "name": "point_y",
-      "type": "float",
-      "default": 2.0,
-      "min": -2,
-      "max": 3,
       "step": 0.01,
+      "type": "float",
       "ui": {
         "show_when": {
           "mode": [
@@ -54,142 +53,142 @@
       }
     },
     {
-      "name": "angle",
-      "type": "float",
       "default": 0.75,
-      "min": 0,
       "max": 1,
+      "min": 0,
+      "name": "angle",
       "step": 0.005,
-      "unit": "turns",
+      "type": "float",
       "ui": {
         "show_when": {
           "mode": [
             0
           ]
         }
-      }
+      },
+      "unit": "turns"
     },
     {
+      "default": 0.6876866957720589,
+      "max": 1,
+      "min": 0,
       "name": "length",
-      "type": "float",
-      "default": 0.7,
-      "min": 0,
-      "max": 1,
-      "step": 0.01
+      "step": 0.01,
+      "type": "float"
     },
     {
-      "name": "threshold",
-      "type": "float",
-      "default": 0.35,
-      "min": 0,
+      "default": 0.3499999940395355,
       "max": 0.95,
-      "step": 0.01
+      "min": 0,
+      "name": "threshold",
+      "step": 0.01,
+      "type": "float"
     },
     {
-      "name": "falloff",
-      "type": "float",
       "default": 2,
-      "min": 0.25,
       "max": 8,
+      "min": 0.25,
+      "name": "falloff",
       "step": 0.05,
+      "type": "float",
       "widget": "hidden"
     },
     {
-      "name": "amount",
-      "type": "float",
-      "default": 2,
-      "min": 0,
+      "default": 1.3347311580882353,
       "max": 4,
-      "step": 0.01
+      "min": 0,
+      "name": "amount",
+      "step": 0.01,
+      "type": "float"
     },
     {
+      "default": 0.5484834558823529,
+      "max": 1,
+      "min": 0,
       "name": "beams",
-      "type": "float",
-      "default": 0.7,
-      "min": 0,
-      "max": 1,
-      "step": 0.01
+      "step": 0.01,
+      "type": "float"
     },
     {
-      "name": "beam_count",
-      "type": "float",
       "default": 24,
-      "min": 1,
       "max": 80,
+      "min": 1,
+      "name": "beam_count",
       "step": 1,
+      "type": "float",
       "widget": "hidden"
     },
     {
-      "name": "motes",
-      "type": "float",
       "default": 0.5,
-      "min": 0,
       "max": 1,
+      "min": 0,
+      "name": "motes",
       "step": 0.01,
+      "type": "float",
       "widget": "hidden"
     },
     {
-      "name": "drift",
-      "type": "float",
-      "default": 0.3,
-      "min": -2,
-      "max": 2,
-      "step": 0.01,
+      "default": 0.30000001192092896,
       "integrate": true,
-      "widget": "hidden"
-    },
-    {
-      "name": "grain",
-      "type": "float",
-      "default": 1,
-      "min": 0,
-      "max": 1,
-      "step": 0.01,
-      "widget": "hidden"
-    },
-    {
-      "name": "keep",
-      "type": "float",
-      "default": 1,
-      "min": 0,
-      "max": 1,
-      "step": 0.01
-    },
-    {
-      "name": "tint_mix",
-      "type": "float",
-      "default": 0.4,
-      "min": 0,
-      "max": 1,
-      "step": 0.01
-    },
-    {
-      "name": "gain",
-      "type": "float",
-      "default": 1,
-      "min": 0,
       "max": 2,
-      "step": 0.01
+      "min": -2,
+      "name": "drift",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
     },
     {
-      "name": "map",
-      "type": "float",
-      "default": 2,
+      "default": 1,
+      "max": 1,
       "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0.5669088924632353,
+      "max": 1,
+      "min": 0,
+      "name": "keep",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.17681525735294118,
+      "max": 1,
+      "min": 0,
+      "name": "tint_mix",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2,
       "max": 31,
+      "min": 0,
+      "name": "map",
       "step": 1,
+      "type": "float",
       "ui": {
         "picks": "map",
         "section": "Surface"
       }
     },
     {
-      "name": "map_mode",
-      "type": "float",
       "default": 0,
-      "min": 0,
       "max": 2,
+      "min": 0,
+      "name": "map_mode",
       "step": 1,
+      "type": "float",
       "ui": {
         "options": [
           "Mask",
@@ -199,17 +198,17 @@
       }
     },
     {
-      "name": "map_amount",
-      "type": "float",
       "default": 0,
-      "min": 0,
       "max": 1,
-      "step": 0.01
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
     },
     {
+      "default": "#ffd9a0",
       "name": "tint",
       "type": "color",
-      "default": "#ffd9a0",
       "ui": {
         "blend": {
           "dial": "tint_mix",
@@ -218,5 +217,6 @@
         "section": "Colour"
       }
     }
-  ]
+  ],
+  "name": "rays"
 }

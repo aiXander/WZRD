@@ -26,7 +26,7 @@ import { FeedPieces } from '../components/FeedPieces';
 import { GroupButton, GroupPicksOverlay } from '../components/GroupPicks';
 import { LayerRowHeader, ROW_HEADER_W, UnassignedHeader, lightsLabel, type RowTag } from '../components/LayerRowHeader';
 import { LayerTargetPopover } from '../components/LayerTargetPopover';
-import { MastersPanel } from '../components/MastersPanel';
+import { MASTERS_FOLDED, MastersPanel } from '../components/MastersPanel';
 import { MasterEffectsPanel } from '../components/MasterEffects';
 import { Stage, useStageFit } from '../components/Stage';
 import { useAutoThumbs } from '../state/effectLibrary';
@@ -131,6 +131,8 @@ export function Show() {
   const picking = useTargetPicker((s) => s.pick != null);
   const [stageSize, setStageSize] = useStoredChoice<StageSize>('wzrd.show.stageSize', 'normal', isStageSize);
   const [sideTab, setSideTab] = useStoredChoice<SideTab>('wzrd.show.sideTab', 'layers', isSideTab);
+  const [mastersFold, setMastersFold] = useStoredChoice('wzrd.show.mastersFolded', '0', oneOf('0', '1'));
+  const mastersFolded = mastersFold === '1';
   // The row header's "N fx" chip jumps to a layer's stack: it lives on the Layers tab.
   useEffect(() => onRevealFx(() => setSideTab('layers')), []);
   const big = stageSize === 'big';
@@ -264,9 +266,9 @@ export function Show() {
             </div>
           </Pane>
           {sideTab === 'masters' && (
-            <Pane id="masters" size="180px" min={140} label="Masters">
+            <Pane id="masters" size="180px" min={140} folded={mastersFolded ? MASTERS_FOLDED : undefined} label="Masters">
               <Panel bodyClassName="min-h-0 overflow-hidden">
-                <MastersPanel />
+                <MastersPanel folded={mastersFolded} onFold={(f) => setMastersFold(f ? '1' : '0')} />
               </Panel>
             </Pane>
           )}

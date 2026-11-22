@@ -2,22 +2,27 @@
 // Library footage effect, a fork of `embroider`. Audio: drive `sheen`.
 //
 // Memory (the parent's): rgb = the flattened picture, a = which of sixteen directions the form
-// runs here, counted from the `angle` dial (`follow`, `patches` as in `embroider`).
+// runs here, counted from the `angle` dial.
 // `effect()` puts one dab in every cell of a grid: its middle jittered, its angle the
 // direction at its middle plus a stray (`scatter`), its colour the picture at its middle on
 // the floss palette (`floss`, `variegate`). A dab is `size` px wide and `aspect` times as
-// long (`vary` = how uneven), its ends torn bristle by bristle (`bristle`), lit as a raised
-// slab from a light that turns (`relief`, `sheen`, `turn`). Dabs overlap: every pixel takes
+// long (`vary` = how uneven), its ends torn bristle by bristle, lit as a raised slab from a
+// light that turns (`sheen`, `turn`). Dabs overlap: every pixel takes
 // the topmost of the dabs that cover it (a random order, lighter ones a little higher).
 // `keep` stops a dab painting over a part of the picture that is another colour, so edges
 // survive big dabs. `cover` thins the dabs out (the lightest stay longest); between them the
-// wall is dark, or shows the flat picture (`ground`). `boil` re-lays that share of the dabs at
-// every drawing. `decay` (retention per second = decay^4) lets the picture before linger.
-// The search is 5 x 5 cells, one memory read each: the grid is sized so no dab reaches
-// further than that.
+// flat picture shows. `boil` re-lays that share of the dabs at
+// every drawing. `steady` holds a spot of the picture, and so the dabs that read it, until
+// the clip has changed there by more than the dial allows. `decay` (retention per second = decay^4) lets the picture before linger.
+// Cost: every pixel tests the dabs of the 4 x 4 cells nearest to it, one memory read each
+// (the grid is sized so a dab reaches 2 cells at most). That search is the whole cost, and it
+// is spread evenly over its steps: see `effects-library.md` for what did not make it cheaper.
+// Cut dials: `bristle`, `relief`, `follow`, `patches`, `ground`, `outline` and `outline_paint`
+// stay declared in the descriptor, hidden, so a show that saved them still loads. They are
+// not read: the first four are the constants below, `ground` is 1, the outline is gone.
 fn fx_in(uv: vec2<f32>) -> vec4<f32> { return sample_image(uv); }
-fn box_lo() -> vec2<f32> { return min(layer.image_box.xy, layer.image_box.zw); }
-fn box_hi() -> vec2<f32> { return max(layer.image_box.xy, layer.image_box.zw); }
+fn box_lo() -> vec2<f32> { return image_extent().xy; }
+fn box_hi() -> vec2<f32> { return image_extent().zw; }
 fn in_box(uv: vec2<f32>) -> bool { return all(uv >= box_lo()) && all(uv <= box_hi()); }
 // the clip in a perceptual (square-root) space, edge-clamped
 fn src(uv: vec2<f32>) -> vec3<f32> {
@@ -46,7 +51,7 @@ fn wob(p: vec2<f32>, e: f32) -> vec2<f32> {
     return mix(mix(hash22(i), hash22(i + vec2<f32>(1.0, 0.0)), u.x),
                mix(hash22(i + vec2<f32>(0.0, 1.0)), hash22(i + vec2<f32>(1.0, 1.0)), u.x), u.y) * 2.0 - 1.0;
 }
-fn drawing(t: f32) -> f32 { return floor(t * clamp(f_param(21u), 1.0, 60.0)); }
+fn drawing(t: f32) -> f32 { return floor(t * clamp(f_param(22u), 1.0, 60.0)); }
 // The structure tensor of the clip (Sobel on the perceptual colour): the engine blurs
 // this, so one blurred read gives the smoothed tensor = the local direction of form.
 fn blur_source(uv: vec2<f32>) -> vec4<f32> {
@@ -69,6 +74,10 @@ fn flow_at(uv: vec2<f32>, blur_px: f32) -> vec3<f32> {
 
 
 const DIRS: f32 = 16.0;
+const HOLD: f32 = 0.2;
+const BRISTLE: f32 = 0.167;   // how torn a dab's ends are and how streaked its colour
+const RELIEF: f32 = 0.333;    // how strongly its rim is lit and shadowed
+const PATCH: f32 = 101.0;     // px: the patchwork of directions in calm areas
 const PI: f32 = 3.14159265;
 fn update(uv: vec2<f32>) -> vec4<f32> {
     let res = state.resolution.xy;
@@ -80,12 +89,14 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
     let d = drawing(state.time);
     let own = load_feedback(me);
     if (age >= 4u && d == drawing(state.time - state.dt)) { return own; }
+    // steady: a texel that pass 0 chose to hold (alpha + 2) passes through untouched; pass 3 drops the mark
+    if (stage > 0u && own.a >= 1.5) { return vec4<f32>(own.rgb, select(own.a, own.a - 2.0, stage == 3u)); }
     let fl = flow_at(uv, 5.0);
     let t = fl.xy;
     let n = vec2<f32>(-t.y, t.x);
     // simplify: how far alike colours merge (the filter's reach in space and in colour).
     // 0 = the reach of one texel, the source as it is; 1 = a few big shapes.
-    let simp = clamp(f_param(10u), 0.0, 1.0);
+    let simp = clamp(f_param(11u), 0.0, 1.0);
     let sr = mix(0.04, 0.3, simp);
     let inv_sr = 1.0 / (2.0 * sr * sr);
     if (stage == 0u) {
@@ -99,24 +110,29 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
             let w = exp(-x * x / (2.0 * s0 * s0)) * exp(-dot(dc, dc) * inv_sr);
             acc += c * w; ws += w;
         }
-        // the stitch direction: one of eight steps away from `angle`, turning only when the
-        // form clearly has. `follow` scales how far the form may pull it from `angle`.
-        let follow = clamp(f_param(7u), 0.0, 1.0);
-        let base = f_param(8u) * PI;
+        // the dab direction: one of sixteen steps away from `angle`, turning only when the
+        // form clearly has
+        let base = f_param(9u) * PI;
         let wide = flow_at(uv, 26.0);
         var del = atan2(wide.y, wide.x) - base;
         del = del - floor(del / PI + 0.5) * PI;                     // -pi/2..pi/2 from `angle`
-        // calm areas take a direction from a slow patchwork, so they are stitched too
-        if (wide.z < 0.2) { del = (hash22(floor(uv * res / clamp(f_param(9u), 30.0, 400.0))).x - 0.5) * PI; }
-        var idx = del * follow / PI * DIRS;                         // -4..4
-        idx = idx - floor(idx / DIRS) * DIRS;                       // 0..8
+        // calm areas take a direction from a patchwork, so they are painted too
+        if (wide.z < 0.2) { del = (hash22(floor(uv * res / PATCH)).x - 0.5) * PI; }
+        var idx = del / PI * DIRS;                                  // -8..8
+        idx = idx - floor(idx / DIRS) * DIRS;                       // 0..16
         let had = age >= 4u;
         let prev = own.a * DIRS;
         var dd = abs(idx - prev); dd = min(dd, DIRS - dd);
         var q = floor(idx + 0.5); q = q - floor(q / DIRS) * DIRS;
-        let dirq = select(q, round(prev), had && (dd < 0.8 || wide.z < 0.2) && follow > 0.0);
-        let dec = clamp(f_param(22u), 0.0, 1.0);
-        let keep = select(pow(dec, 4.0 / clamp(f_param(21u), 1.0, 60.0)), 0.0, dec <= 0.0 || !had);
+        let dirq = select(q, round(prev), had && (dd < 0.8 || wide.z < 0.2));
+        // steady: where the picture has changed less than this since the texel was last drawn,
+        // the texel keeps its colour and its direction, so the dabs that read it do not change
+        let steady = clamp(f_param(5u), 0.0, 1.0);
+        let dn = acc / ws - own.rgb;
+        let hold = steady * HOLD;
+        if (had && dot(dn, dn) < hold * hold) { return vec4<f32>(own.rgb, own.a + 2.0); }
+        let dec = clamp(f_param(23u), 0.0, 1.0);
+        let keep = select(pow(dec, 4.0 / clamp(f_param(22u), 1.0, 60.0)), 0.0, dec <= 0.0 || !had);
         return vec4<f32>(mix(acc / ws, own.rgb, keep), dirq / DIRS);
     }
     let dir = select(t, n, stage == 2u);
@@ -172,32 +188,28 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let vary = clamp(f_param(2u), 0.0, 1.0);
     let scatter = clamp(f_param(3u), 0.0, 1.0);
     let cover = clamp(f_param(4u), 0.0, 1.0);
-    let bristle = clamp(f_param(5u), 0.0, 1.0);
-    let relief = clamp(f_param(6u), 0.0, 1.0);
-    let keep = clamp(f_param(11u), 0.0, 1.0);
-    let floss = clamp(f_param(12u), 0.0, 1.0);
-    let variegate = clamp(f_param(13u), 0.0, 1.0);
-    let sat = max(f_param(14u), 0.0);
-    let blacks = clamp(f_param(15u), 0.0, 1.0);
-    let ground = clamp(f_param(16u), 0.0, 1.0);
-    let outline = clamp(f_param(17u), 0.0, 1.0);
-    let sheen = clamp(f_param(18u), 0.0, 2.0);
-    let boil = clamp(f_param(20u), 0.0, 1.0);
-    let gain = f_param(23u);
-    let map_amount = clamp(f_param(26u), 0.0, 1.0);
+    let keep = clamp(f_param(12u), 0.0, 1.0);
+    let floss = clamp(f_param(13u), 0.0, 1.0);
+    let variegate = clamp(f_param(14u), 0.0, 1.0);
+    let sat = max(f_param(15u), 0.0);
+    let blacks = clamp(f_param(16u), 0.0, 1.0);
+    let sheen = clamp(f_param(19u), 0.0, 2.0);
+    let boil = clamp(f_param(21u), 0.0, 1.0);
+    let gain = f_param(24u);
+    let map_amount = clamp(f_param(27u), 0.0, 1.0);
     let res = state.resolution.xy;
     let p = uv * res;
     let ft = feedback_texel();
     let lb = layer.layer_box;
     let lo = box_lo() + 5.0 / res;
     let hi = box_hi() - 5.0 / res;
-    let base = f_param(8u) * PI;
-    let la = i_param(19u) * TAU;
+    let base = f_param(9u) * PI;
+    let la = i_param(20u) * TAU;
     let ldir = vec2<f32>(cos(la), sin(la));
 
-    // the grid: one dab per cell, its middle anywhere in the cell. The 5 x 5 search is sure
-    // of every dab whose middle is within 2 cells, so the cell is half the longest dab's half
-    // length (`size` and `aspect` are the biggest dab; `vary` only makes some smaller).
+    // the grid: one dab per cell, its middle anywhere in the cell. A dab reaches 2 cells at
+    // most: the cell is half the longest dab's half length (`size` and `aspect` are the biggest
+    // dab; `vary` only makes some smaller).
     let half_w0 = 0.5 * size;
     let longest = half_w0 * (aspect + 0.3);
     let cell = max(size * 0.7, longest * 0.5);
@@ -212,9 +224,16 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     var b_t = vec2<f32>(1.0, 0.0);
     var b_l = vec4<f32>(0.0);                                      // lu, lv, end, half_w
     var b_h = vec4<f32>(0.0);
-    for (var j = -2; j <= 2; j++) {
-        for (var i = -2; i <= 2; i++) {
-            let c = c0 + vec2<f32>(f32(i), f32(j));
+    // Of the 5 x 5 cells whose dab could reach this pixel, the 4 x 4 nearest are looked at:
+    // the far row and column could only add the last pixels of the longest dabs' tips (about
+    // 1 pixel in 1000 differs), and they cost a fifth of the pass. One flat loop, not two
+    // nested: measured cheaper.
+    let fp = p / cell - c0;
+    let i0 = select(-1, -2, fp.x < 0.5);
+    let j0 = select(-1, -2, fp.y < 0.5);
+    for (var n = 0; n < 16; n++) {
+        {
+            let c = c0 + vec2<f32>(f32(i0 + (n & 3)), f32(j0 + (n >> 2u)));
             // boil: this share of the dabs is laid anew at every drawing
             let ep = floor(epoch * boil * boil + fract(dot(c, vec2<f32>(0.7548777, 0.5698403))));
             let ew = ep - floor(ep / 4096.0) * 4096.0;             // wrapped: hours in, the seed stays exact
@@ -237,7 +256,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
             let vb = lv / half_w;
             let bi = floor((vb * 0.5 + 0.5) * nb);
             let hb = blue_noise(vec2<f32>(bi + h1.x * 61.0, h1.y * 59.0 + 7.0 * sign(lu)));
-            let end = half_l * (1.0 - 0.4 * bristle * hb.x * hb.x) * sqrt(1.0 - 0.3 * vb * vb) + half_w * 0.3;
+            let end = half_l * (1.0 - 0.4 * BRISTLE * hb.x * hb.x) * sqrt(1.0 - 0.3 * vb * vb) + half_w * 0.3;
             if (abs(lu) > end) { continue; }
             let tone = dot(s.rgb, LUMA);
             // cover: dabs drop out, the lightest last; blacks: the dark is left unpainted
@@ -256,7 +275,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         }
     }
 
-    var col = own * own * ground * ground;
+    var col = own * own;                                           // between the dabs: the flat picture
     if (best >= 0.0) {
         let lu = b_l.x; let lv = b_l.y; let end = b_l.z; let half_w = b_l.w;
         let stray = (vec2<f32>(b_h.x, b_h.y) - 0.5) * 2.0 * variegate;
@@ -264,39 +283,24 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         let tone = lab.x;
         col = from_oklab(lab);
         // bristle streaks along the dab
-        col *= 1.0 + bristle * (b_h.z - 0.5) * 0.9;
+        col *= 1.0 + BRISTLE * (b_h.z - 0.5) * 0.9;
         // a raised slab: the rim facing the light is lit, the far rim in shadow
         let du = end - abs(lu);
         let dv = half_w - abs(lv);
         let nb_ = vec2<f32>(-b_t.y, b_t.x);
         let outw = select(nb_ * sign(lv), b_t * sign(lu), du < dv);
         let rim = 1.0 - smoothstep(0.0, max(1.3, half_w * 0.5), min(du, dv));
-        col *= max(1.0 + relief * 1.1 * rim * dot(outw, ldir), 0.0);
+        col *= max(1.0 + RELIEF * 1.1 * rim * dot(outw, ldir), 0.0);
         // wet paint: bristles that lie across the light shine, in a band that slides along
         let across = abs(dot(b_t, ldir));
         let spec = pow(max(1.0 - abs(across * 1.6 - 0.5 - lu / end * 0.4), 0.0), 3.0) * (0.35 + 0.65 * b_h.z);
         col += (col * 1.6 + vec3<f32>(0.25)) * spec * sheen * (0.3 + 0.7 * tone);
     }
 
-    // outline: where the picture has an edge, a thin drawn line
-    if (outline > 0.0) {
-        let fl = flow_at(uv, 4.0);
-        let nn = vec2<f32>(-fl.y, fl.x);
-        let r1 = 1.1; let r2 = 2.6;
-        let l0 = dot(own, LUMA);
-        let a1 = dot(sample_feedback(clamp(uv + nn * r1 / res, lo, hi)).rgb + sample_feedback(clamp(uv - nn * r1 / res, lo, hi)).rgb, LUMA);
-        let a2 = dot(sample_feedback(clamp(uv + nn * r2 / res, lo, hi)).rgb + sample_feedback(clamp(uv - nn * r2 / res, lo, hi)).rgb, LUMA);
-        let dog = (0.4 * l0 + 0.3 * a1) - 0.985 * (0.2 * l0 + 0.2 * a1 + 0.2 * a2);
-        let e = -(dog + mix(0.02, 0.0, outline)) * 110.0;
-        let ln = smoothstep(0.25, 0.75, e);
-        let oc = c_param(0u).rgb;
-        col = mix(col, oc * oc, ln);
-    }
-
     var out = max(col, vec3<f32>(0.0)) * gain;
     if (map_amount > 0.0) {
-        let field = conditioning_field(u32(f_param(24u)), uv, 0.004);
-        if (u32(f_param(25u)) == 0u) { out *= mix(1.0, field, map_amount); }
+        let field = conditioning_field(u32(f_param(25u)), uv, 0.004);
+        if (u32(f_param(26u)) == 0u) { out *= mix(1.0, field, map_amount); }
         else { out *= smoothstep(map_amount - 0.1, map_amount, field); }
     }
     return vec4<f32>(out, max(out.r, max(out.g, out.b))) * mask;

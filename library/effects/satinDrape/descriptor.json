@@ -1,0 +1,140 @@
+{
+  "audio": "react (bass deepens the folds, each kick sends a swell through the cloth from the middle, highs stir the grain; 0 = none)",
+  "brief": "Grainy satin draped over the room, a low lamp raking ember to blue",
+  "description": "Generator: a sheet of satin laid over the room and lit by one low lamp. The cloth is a slow field of broad folds, and the room's own depth is added to it, so the sheet hangs over speakers, curtains and ledges and its folds break on them. The lamp circles low: crests facing it glow ember, the light turns pink and lilac as the cloth turns away and ends in deep blue before the shadow side goes black. Heavy film grain. folds = how many folds (low = a few huge ones); depth = how deep they are; drape = how much the room's relief shapes the cloth (0 = a free sheet); speed = how fast the cloth moves; lamp = lamp orbits per minute; height = how high the lamp hangs (low = raking, mostly dark with lit crests; high = the whole sheet glows); sheen = the satin highlight; hue = the colour of the lit crests; spectrum = how far the colour travels as the cloth turns away; react = how much the music moves it; grain = film grain. Satin, silk, velvet, cloth, fabric, folds, dunes, waves, drape, sheen, gradient, glow, grain, soft, ambient, orange, pink, blue.",
+  "inputs": [
+    {
+      "default": 1.6,
+      "max": 5,
+      "min": 0.4,
+      "name": "folds",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "depth",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "drape",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.5,
+      "integrate": true,
+      "max": 6,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "integrate": true,
+      "max": 30,
+      "min": 0,
+      "name": "lamp",
+      "step": 0.01,
+      "type": "float",
+      "unit": "orbits/min"
+    },
+    {
+      "default": 0.45,
+      "max": 2,
+      "min": 0.05,
+      "name": "height",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 2,
+      "min": 0,
+      "name": "sheen",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "spectrum",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.2,
+      "max": 2,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

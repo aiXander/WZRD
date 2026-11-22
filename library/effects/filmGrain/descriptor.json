@@ -1,0 +1,85 @@
+{
+  "audio": "amount (audio.band high, range ~[0.4, 1.2])",
+  "brief": "Film grain in the clip's light: soft clumped grain, black stays black",
+  "description": "Clip effect: the film grain of thermalHalo and bodyHeat on any clip. Single grains plus soft clumps, re-rolled a few times a second, so it reads as film stock and not as TV static (that is noisy). The grain multiplies the clip's own light: black stays exactly black, it is strongest in the mid light and thins in the brightest parts, and it keeps the clip's brightness. amount = how heavy the grain is; size = grain size in pixels (1 = fine 35 mm, 3 and up = coarse 16 mm / Super 8); rate = re-rolls per second (24 = film, 0 = frozen grain, a paper texture). Grain, film, analog, texture, noise, 16mm, Super 8, dust, soft.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 0.6,
+      "max": 2,
+      "min": 0,
+      "name": "amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 8,
+      "min": 0.5,
+      "name": "size",
+      "step": 0.05,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      },
+      "unit": "px"
+    },
+    {
+      "default": 24,
+      "max": 60,
+      "min": 0,
+      "name": "rate",
+      "step": 1,
+      "type": "float",
+      "unit": "Hz"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      },
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      },
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    }
+  ]
+}

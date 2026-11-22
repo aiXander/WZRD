@@ -1,10 +1,13 @@
 // Masters — the operator's final stage, invisible to the AI. Written to both
 // legs at once (actions.setMaster) so a TAKE never makes them jump, which is
 // why this panel has no leg colour: it's always "the room". The top of the Show
-// room's Masters tab, over the master effects (`Show.tsx`).
+// room's Masters tab, over the master effects (`Show.tsx`). The ▴ in its corner folds
+// the faders into one strip of readouts (MIDI still rides them), so the master effects'
+// dials get the height; a click on the strip opens them again.
 // Blackout / flash / freeze have no buttons, only their keys (B, hold F, Z).
 
 import { setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';
+import { BLEND_MODES, type BlendMode } from '../state/scene';
 import { BRIGHTNESS_MAX } from '../state/brightness';
 import { BRIGHTNESS_CURVE, SPEED_CURVE, SPEED_MAX } from '../state/masterScale';
 import { useStore, type Masters } from '../state/store';
@@ -72,21 +75,65 @@ const MASTERS: Def[] = [
   },
 ];
 
-/** The engine's clip-fade modes, by index (`drivers::ClipFade`, persisted). */
-const CLIP_FADE_MODES = [
-  { value: 0, label: 'Alpha', title: 'Alpha: a plain dissolve from the old clip to the new.' },
-  { value: 1, label: 'Add', title: 'Add: both clips at full light through the middle, a bloom instead of a dip.' },
-  { value: 2, label: 'Luma', title: "Luma: a dissolve that crosses the bright parts first and the shadows last, without dimming the middle." },
-  { value: 3, label: 'Black', title: 'Black: a dip through black, the old clip out over the first half, the new one in over the second.' },
-];
+/** The clip-fade look: the layer blend modes, in the layer menu's order and names
+ *  (`scene.ts::BLEND_MODES`). The value is the engine's persisted index
+ *  (`drivers::ClipFade`: 0 alpha, 1 add, 2 luma, 3 black, 4 lighten, 5 screen,
+ *  6 multiply); add, lighten, screen and multiply pass through that layer blend. */
+const FADE_INDEX: Record<BlendMode, number> = { alpha: 0, add: 1, luma: 2, lighten: 4, screen: 5, multiply: 6 };
+const FADE_TITLE: Record<BlendMode, string> = {
+  add: 'Add: both clips at full light through the middle, a bloom instead of a dip.',
+  lighten: 'Lighten: through the brighter of the two clips, pixel by pixel; no blow-out to white.',
+  screen: 'Screen: through the two screened together, a softer bloom than add.',
+  multiply: 'Multiply: a dip through what the two clips share (black where they share nothing).',
+  alpha: 'Alpha: a plain dissolve from the old clip to the new.',
+  luma: 'Luma: a dissolve that crosses the bright parts first and the shadows last, without dimming the middle.',
+};
+const CLIP_FADE_MODES = BLEND_MODES.map(({ mode }) => ({ value: FADE_INDEX[mode], label: mode, title: FADE_TITLE[mode] }));
+/** Black isn't a layer blend: listed only while the engine holds it (an older
+ *  session; `feed.go` still uses it for the crowd's turns). */
+const BLACK_FADE = { value: 3, label: 'black', title: 'Black: a dip through black, the old clip out over the first 40%, black through the middle, the new one in over the last 40%.' };
 
-export function MastersPanel() {
+/** The folded panel's height (`Show.tsx` gives the pane this while folded). */
+export const MASTERS_FOLDED = '34px';
+
+export function MastersPanel({ folded, onFold }: { folded: boolean; onFold: (folded: boolean) => void }) {
   const m = useStore((s) => s.masters?.live);
   const clipFade = useStore((s) => s.masters?.clipFade ?? 0.5);
   const clipFadeMode = useStore((s) => s.masters?.clipFadeMode ?? 0);
   const wallCorrection = useStore((s) => s.masters?.wallCorrection ?? 0);
+  if (folded) {
+    const read = [
+      ...MASTERS.map((d) => ({ label: d.label, value: d.fmt(Math.min(m?.[d.key] ?? d.def, d.max)), color: d.color })),
+      { label: 'Clip', value: fmtFade(clipFade), color: 'rgb(var(--live))' },
+      { label: 'Wall', value: pct(wallCorrection), color: 'rgb(var(--ok))' },
+    ];
+    return (
+      <button
+        type="button"
+        onClick={() => onFold(false)}
+        title="Masters, folded (Master · Sat · Speed · Audio · Clip · Wall): MIDI and keys still ride them. Click to show the faders"
+        className="w-full h-full grid grid-cols-[repeat(6,minmax(0,1fr))_14px] items-center gap-1 px-2 text-left hover:bg-panel2 rounded-lg"
+      >
+        {read.map((r) => (
+          <span key={r.label} title={r.label} className="min-w-0 truncate text-center font-mono text-[11px]" style={{ color: r.color }}>
+            {r.value}
+          </span>
+        ))}
+        <span className="text-fg3 text-[11px]">▸</span>
+      </button>
+    );
+  }
   return (
-    <div className="flex flex-col h-full min-h-0 p-2 gap-2">
+    <div className="relative flex flex-col h-full min-h-0 p-2 gap-2">
+      <button
+        type="button"
+        onClick={() => onFold(true)}
+        title="Fold the masters into one line: more room for the master effects' dials"
+        aria-label="Fold the masters"
+        className="absolute top-0.5 right-0.5 z-10 w-4 h-4 flex items-center justify-center rounded-sm text-[10px] leading-none text-fg4 hover:text-fg hover:bg-panel2"
+      >
+        ▴
+      </button>
       <div className="flex-1 min-h-[120px] grid grid-cols-6 gap-2">
         {MASTERS.map((d) => {
           // A value stored above the range (an older show's 200% master) reads as the top.
@@ -135,7 +182,7 @@ export function MastersPanel() {
           onChange={(p) => setClipFade(posToSeconds(p))}
           mode={{
             value: clipFadeMode,
-            options: CLIP_FADE_MODES,
+            options: clipFadeMode === BLACK_FADE.value ? [...CLIP_FADE_MODES, BLACK_FADE] : CLIP_FADE_MODES,
             onChange: setClipFadeMode,
             title: 'Clip fade look',
           }}
