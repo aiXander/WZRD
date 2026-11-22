@@ -10,13 +10,18 @@ metadata:
 The realtime engine (render-core) plays a pack: **regions**, masks with semantic
 ids (made by the operator in the app's Show setup), and a scene of **layers** — selector →
 effect → params. You edit the **design leg**; the operator previews it and
-promotes design → live by hand. Promotion, masters, knob overrides and
-saving to disk (the ADOPT button) are the operator's; offer, never assume.
+promotes design → live by hand. The wall is theirs alone: fires, TAKE, the
+mixer, masters, knob overrides, tempo and saving to disk (the ADOPT button).
+You work in cue mode only; offer, never assume. The read shows the wall's
+mixer (`[MUTED; opacity=0.4]`) and masters so you can explain what the
+audience sees: a dim wall under a low brightness master is their choice,
+not a layer to brighten.
 Mid-set the design is their cue space (your layer changes their PREVIEW and rides
 their next TAKE): deliver into a deck instead (skill `run-sheet`, "During the
 show") unless they ask for a design edit.
 Needs the engine running locally (Tauri shell or headless render-core with
-`--ws-addr 127.0.0.1:9123`).
+`--ws-addr 127.0.0.1:9123`); with the app closed only the library reads
+(`find=`, `scope=["effects"]`) and `upsert_effect` work.
 
 ## The loop
 
@@ -24,8 +29,8 @@ Needs the engine running locally (Tauri shell or headless render-core with
    if that read was compacted away) — it reflects the operator's UI edits
    instantly. It lists regions (ids, labels, groups), layers, the show's
    clips, driver values, recent changes and the current `rev`, plus the
-   full spec of the effects the design plays now. On later commands pass
-   `since_rev` to get only what changed.
+   full spec of the effects the design plays now. On later commands make
+   the call its last line gives (`since_rev=<rev>`): only what changed.
    **The effect library is searched, never listed** (it keeps growing):
    `get_scene_context(find="fire smoke ember")` returns the shaders matching
    any of the words, best first, each with its brief and every dial (range,
@@ -41,7 +46,9 @@ Needs the engine running locally (Tauri shell or headless render-core with
 3. **Edit one thing at a time**: `upsert_layer(id, layer)` /
    `remove_layer(id)`; to only turn dials ("slower", "warmer", "on the
    kick") `set_params(layer, {dial: value})`, which keeps the rest of the
-   layer (null resets a dial, `"<stage id>.<dial>"` reaches a stage). A CAS
+   layer (null resets a dial, `"<stage id>.<dial>"` reaches a stage). Writes
+   take the operator's words: their name for a layer (`set_params`,
+   `remove_layer`), a region's label in `select`. A CAS
    rejection means the design moved — re-read and call again.
 4. **Read the verdict** in every write reply: probe band + a thumbnail of the
    design composite. Green, yellow and orange all load: they're the cost cue

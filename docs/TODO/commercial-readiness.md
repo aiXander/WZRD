@@ -4,7 +4,7 @@
 > (customers, prices, partners, licence): vault `WZRD/sales_strategy.md`. Only what constrains code is here.
 > **Builds on, doesn't restate:** [crowd-live-gigs.md](crowd-live-gigs.md) "Before an open public gig" (Curator, the
 > Max login, `allow_over_cap`, Console Origin check, public slug) and its "Beyond v1" list. Current Crowd behaviour:
-> [crowd.md](../reference/crowd.md).
+> [crowd.md](../reference/crowd.md). Releasing it as open source to other VJs instead: [open-source.md](open-source.md).
 
 ## Why
 

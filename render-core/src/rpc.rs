@@ -1270,27 +1270,40 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
                 )));
                 return;
             }
-            // shader-memory K13: a bad `"memory"` block (over K7's budget, on an effect
-            // without `update`) is refused here too: on disk it would only log.
-            if let Some(desc) = descriptor.as_ref() {
-                let has_update = crate::effects::check_memory(&wgsl).unwrap_or(false);
-                if let Err(e) = crate::effects::MemoryShape::parse(desc.get("memory"), has_update) {
-                    let _ = reply.send(Err(format!("descriptor rejected for effect {name:?} — {e:#}")));
+            // The definition this write would load as, built before anything touches
+            // disk: a descriptor the loader would skip (a bad `"memory"` block, K13; an
+            // `i_param` past the ints, a blur gate) is refused here, not logged after the
+            // files changed. Then every layer running the effect must still fit it: a
+            // dropped dial a saved layer passes is refused, naming the layer.
+            let Some(parsed) = parsed else {
+                let _ = reply.send(Err(format!("WGSL rejected for effect {name:?}")));
+                return;
+            };
+            if let Err(e) = effect_folder(core, &name) {
+                let _ = reply.send(Err(format!("{e:#}")));
+                return;
+            }
+            let def = match core.registry().candidate(&name, parsed.clone(), descriptor.as_ref()) {
+                Ok(def) => def,
+                Err(e) => {
+                    let _ = reply.send(Err(format!("descriptor rejected for effect {name:?} (nothing was written) — {e:#}")));
                     return;
                 }
+            };
+            if let Err(msg) = core.check_upsert_fits(&name, &def) {
+                let _ = reply.send(Err(msg));
+                return;
             }
             match write_effect(core, &name, &wgsl, descriptor.as_ref()) {
                 Ok(()) => {
                     // shader-memory P0: the rescan below loads this body with the
                     // parse just made, so the edit is parsed once.
-                    if let Some(parsed) = parsed {
-                        core.prime_effect_source(parsed);
-                    }
+                    core.prime_effect_source(parsed);
                     // Registry rescan here records the new mtimes, so the
                     // watcher's echo of our own write rescans to an empty
-                    // change set (§3.5-style self-write dedupe). The design
-                    // re-apply routes the new pipeline through the §2.6
-                    // probe and defers `reply` until the verdict is in.
+                    // change set (§3.5-style self-write dedupe). A design that
+                    // runs the effect is re-applied through the §2.6 probe and
+                    // `reply` waits for the verdict.
                     core.after_effect_upsert(&name, actor, reply);
                 }
                 Err(e) => {
@@ -1500,45 +1513,19 @@ pub fn validate_and_parse(body: &str) -> (WgslDiagnostics, Option<std::sync::Arc
                 ),
             }
         }
-        Err((e, composed)) => {
-            let diag = parse_error_to_diag(&e, &composed, body);
+        Err(refusal) => {
+            let at = refusal.locate(body);
+            let (line, column) = (at.line.unwrap_or(1), at.col.unwrap_or(1));
+            let diag = WgslDiagnostic {
+                severity: "error".into(),
+                line,
+                column,
+                end_line: line,
+                end_column: column + 1,
+                message: at.message,
+            };
             (WgslDiagnostics { ok: false, diagnostics: vec![diag] }, None)
         }
-    }
-}
-
-fn parse_error_to_diag(e: &naga::front::wgsl::ParseError, composed: &str, body: &str) -> WgslDiagnostic {
-    use crate::gpu::LineOrigin;
-    let labels: Vec<_> = e.labels().collect();
-    if let Some((span, _msg)) = labels.first() {
-        let loc = span.location(composed);
-        let origin = crate::gpu::line_origin(body, loc.line_number);
-        // An error inside an imported module points at the line that imports it
-        // (the message says which module, and where in it).
-        let (line, col) = match origin {
-            LineOrigin::Body(line) => (line, loc.line_position),
-            LineOrigin::Module(name, _) => {
-                let at = body.lines().position(|l| l.trim_start().starts_with("#import") && l.contains(name));
-                (at.map_or(1, |i| i as u32 + 1), 1)
-            }
-            LineOrigin::Engine => (1, loc.line_position),
-        };
-        return WgslDiagnostic {
-            severity: "error".into(),
-            line,
-            column: col,
-            end_line: line,
-            end_column: col + 1,
-            message: crate::gpu::explain_error(body, origin, e.message()),
-        };
-    }
-    WgslDiagnostic {
-        severity: "error".into(),
-        line: 1,
-        column: 1,
-        end_line: 1,
-        end_column: 2,
-        message: e.message().to_string(),
     }
 }
 

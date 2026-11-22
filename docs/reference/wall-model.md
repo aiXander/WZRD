@@ -81,7 +81,7 @@ Both modes send a keyframe's painted spill as painted: the wall's own texture at
 
 Telling them apart is the fragile part. A pixel is lit wall when its log-luminance detail matches the surface's (local structure similarity); it is figure when it doesn't **and** it stands brighter than the *lit wall* around it, or it is a thin stroke, or blown out. Tried and rejected: morphological top-hat or opening alone (eats broad bodies, colour shift), brightness thresholds (painted stone is as bright as the creature), a guided filter on the light (puts the wall texture back), heavy diffusion (Xander: far too blurry, and stark edges where wall patches were kept as figure). Tuned on the fey keyframes (`projects/fey/sim_keyframes` vs `sim_keyframes2`); sizes scale from a 768-px short side.
 
-The frame rule differs on purpose: a still maps into the surface's frame (undoing the model's crop), a video keeps its frame and the surface is cropped to it. Neither stretches.
+The frame rule: the light always comes out in the surface's frame. A render of another size (Pika returns 1344x768 from a 1376x768 keyframe) is mapped in by undoing the model's crop, a still through `align_to_reference`, a video frame by frame through `uncrop_array_to_size` with the bands filled from the colour-corrected surface, so they carry no light. Never a stretch. Rejected: a video keeping its own frame with the surface cropped to it, which left every Pika light clip 32 px narrower than the canvas. `test.py subtract` pins it on a cropped synthetic video.
 
 ## Invariants and traps
 

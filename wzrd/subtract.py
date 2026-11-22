@@ -42,9 +42,12 @@ background and one colour correction:
      copy of itself, so it is at half strength on the old edge and tails off softly
      beyond it, while the inside keeps its detail.
 
-The frame rule differs on purpose. A still is mapped into the surface's frame
-(`align_to_reference`, undoing the model's crop); a video keeps its own frame and
-the surface is cropped to it (`conform_to_size`). Neither ever stretches (D8).
+The light always comes out in the surface's frame (the show's canvas, for
+`asset:surface`): a render of another size is mapped into it by undoing the
+model's crop (`align_to_reference` for a still, `uncrop_array_to_size` per video
+frame), the bands filled from the surface so they carry no light. Never a
+stretch (D8). A video model that cover-crops its keyframe (Pika: 1376x768 in,
+1344x768 out) comes back at the canvas size.
 
 Usage::
 
@@ -70,7 +73,6 @@ from PIL import Image
 from .utils import (
     VideoWriter,
     align_to_reference,
-    conform_to_size,
     downscale_arr,
     extract_additive,
     extract_creature,
@@ -81,6 +83,7 @@ from .utils import (
     iter_video_frames_batched,
     srgb_decode,
     srgb_encode,
+    uncrop_array_to_size,
     upscale_arr,
 )
 
@@ -138,19 +141,20 @@ def _color_shift(gen_arr: np.ndarray, bg_arr: np.ndarray, threshold: float) -> n
 
 
 def _video_color_shift(video_path: PathLike, bg_arr: np.ndarray, threshold: float,
+                       place: Callable[[np.ndarray], np.ndarray],
                        n_samples: int = COLOR_SHIFT_SAMPLE_FRAMES) -> np.ndarray:
-    """`_color_shift` on the most static of *n_samples* evenly spaced frames."""
+    """`_color_shift` on the most static of *n_samples* evenly spaced frames, each
+    put in the surface's frame by *place*."""
     _, _, _, frame_count = get_video_info(video_path)
     if not frame_count:
         return np.zeros(3, dtype=np.float32)
-    h, w = bg_arr.shape[:2]
     sample = set(range(0, frame_count, max(1, frame_count // n_samples)))
     bg_lum = _luminance(bg_arr)
     best, best_diff = None, float("inf")
-    for fn, frame in iter_video_frames(video_path, target_size=(w, h)):
+    for fn, frame in iter_video_frames(video_path):
         if fn not in sample:
             continue
-        frame_f = frame.astype(np.float32)[:h, :w]  # odd sizes: the output frame is even
+        frame_f = place(frame.astype(np.float32))
         diff = float(np.mean(np.abs(_luminance(frame_f) - bg_lum)))
         if diff < best_diff:
             best, best_diff = frame_f, diff
@@ -472,25 +476,32 @@ def subtract_background_video(
     Expensive per-frame work (mask, extraction, separation) runs on a thread pool;
     the figure level is smoothed and frames encoded in order.
 
+    The output is in the surface's frame (module docstring), at its size rounded down
+    to even (codecs want even sizes).
+
     Returns an info dict: `output_video`, `frames_processed`, `fps`, `video_size`,
-    `color_shift`, `mask_coverage` (mean % of the frame carrying light).
+    `output_size`, `color_shift`, `mask_coverage` (mean % of the frame carrying light).
     """
     gamma = _check_mode(mode, gamma)
     video_path, background_path = Path(video_path), Path(background_path)
     width, height, fps, frame_count = get_video_info(video_path)
-    output_size = (width - (width % 2), height - (height % 2))  # codecs want even sizes
-    output_width, output_height = output_size
 
     background = Image.open(background_path).convert("RGB")
     bg_orig_size = background.size
+    output_size = (bg_orig_size[0] - bg_orig_size[0] % 2, bg_orig_size[1] - bg_orig_size[1] % 2)
     if background.size != output_size:
-        background = conform_to_size(background, output_size)
+        background = background.crop((0, 0, *output_size))
     bg_arr = np.array(background, dtype=np.float32)
+    mapped = (width, height) != output_size
+
+    def place(frame: np.ndarray, fill: np.ndarray) -> np.ndarray:
+        """A float frame in the surface's frame: the model's crop undone, bands from *fill*."""
+        return uncrop_array_to_size(frame, output_size, cv2.INTER_AREA, fill) if mapped else frame
 
     color_shift = np.zeros(3, dtype=np.float32)
     if color_correction:
         print("  Estimating color shift...", flush=True)
-        color_shift = _video_color_shift(video_path, bg_arr, color_correction_threshold)
+        color_shift = _video_color_shift(video_path, bg_arr, color_correction_threshold, lambda f: place(f, bg_arr))
         if np.any(np.abs(color_shift) > 0.5):
             print(f"  Color shift (RGB): [{color_shift[0]:+.1f}, {color_shift[1]:+.1f}, {color_shift[2]:+.1f}]",
                   flush=True)
@@ -517,7 +528,7 @@ def subtract_background_video(
 
     def compute(item):
         fn, frame = item
-        gen_arr = frame[:output_height, :output_width].astype(np.float32)
+        gen_arr = place(frame.astype(np.float32), bg_arr)  # the corrected surface: the bands match it exactly
         mask = masker(gen_arr)
         light = _extract(gen_arr, bg_arr, mask, gamma, subtract_bg, mode)
         parts = separator.split(gen_arr, light, mask) if separator else None
@@ -570,20 +581,26 @@ def subtract_media(media: PathLike, background: PathLike, output_path: Optional[
     `subtract_background`'s (a video also takes *crf*, *codec*, *preview*, a still
     ignores them), so a caller needn't care which it has.
 
-    Returns `{"path", "kind": "image"|"video", "mask_coverage", "color_shift"}`,
-    plus `frames` and `fps` for a video.
+    Returns `{"path", "kind": "image"|"video", "size", "mask_coverage", "color_shift"}`,
+    plus `frames` and `fps` for a video and `uncropped_from` (the media's own size)
+    when it was mapped into the surface's frame.
     """
     media = Path(media)
     if is_video(media):
         info = subtract_background_video(media, background, output_path, **params)
-        return {"path": info["output_video"], "kind": "video", "frames": info["frames_processed"],
-                "fps": info["fps"], "mask_coverage": info["mask_coverage"],
+        size, source = list(info["output_size"]), list(info["video_size"])
+        return {"path": info["output_video"], "kind": "video", "size": size,
+                **({"uncropped_from": source} if source != size else {}),
+                "frames": info["frames_processed"], "fps": info["fps"], "mask_coverage": info["mask_coverage"],
                 "color_shift": [round(c, 1) for c in info["color_shift"]]}
     for video_only in ("crf", "codec", "progress_callback"):
         params.pop(video_only, None)
     out = output_path or media.with_name(f"{media.stem}_light.png")
-    _, info = subtract_background_file(media, background, out, **params)
-    return {"path": str(out), "kind": "image", "mask_coverage": round(info["mask_coverage"], 2),
+    light, info = subtract_background_file(media, background, out, **params)
+    source = list((info.get("alignment_info") or {}).get("original_size") or light.size)
+    return {"path": str(out), "kind": "image", "size": list(light.size),
+            **({"uncropped_from": source} if source != list(light.size) else {}),
+            "mask_coverage": round(info["mask_coverage"], 2),
             "color_shift": [round(c, 1) for c in info.get("color_shift_rgb", [0.0, 0.0, 0.0])]}
 
 

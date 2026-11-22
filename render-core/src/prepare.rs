@@ -899,7 +899,7 @@ mod tests {
     use super::*;
 
     fn impure(body: &str) -> Vec<String> {
-        let parsed = crate::gpu::parse_effect(body).unwrap_or_else(|(e, src)| panic!("{}", e.emit_to_string(&src)));
+        let parsed = crate::gpu::parse_effect(body).unwrap_or_else(|r| panic!("{}", r.emit()));
         impurities(&parsed.module)
     }
 

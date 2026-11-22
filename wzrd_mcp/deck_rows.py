@@ -3,15 +3,15 @@
 A row key is `layer:<layer id>` (or `_unassigned`); `decks.json` keeps each layer's selector in
 `doc["layers"][id]["select"]`, so a row whose layer is in no scene any more stays, dormant, with its
 clips. Filing: the first row whose layer lights exactly the target and can play a clip (a chain,
-`videoClip` or a clip effect: a row's `clips` isn't False; a scene's layer, then a dormant one), else a
-new dormant row `clip_<target>`, else Unassigned. Old target-keyed rows are filed by the
+`videoClip` or a clip effect: a row's `clips` isn't False; a scene's layer, then a dormant one, and
+among several, one the deck being filed into already fills), else a new dormant row `clip_<target>`, else Unassigned. Old target-keyed rows are filed by the
 same rule on read. Both halves pass `deckRows.vectors.json` (`test.py mcp`); change them together.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 UNASSIGNED = "_unassigned"
 LAYER_ROW = "layer:"
@@ -52,12 +52,17 @@ def free_id(base: str, taken: set[str]) -> str:
     return f"{clean}_{i}"
 
 
-def file_row(target: Optional[str], rows: list[dict], targets: Optional[list[str]]) -> dict:
-    """Where a render made for *target* is filed: {"row"} plus {"create": {layer, select}} for a new dormant row."""
+def file_row(target: Optional[str], rows: list[dict], targets: Optional[list[str]],
+             used: Iterable[str] = ()) -> dict:
+    """Where a render made for *target* is filed: {"row"} plus {"create": {layer, select}} for a new dormant row.
+    *used*: the row keys the deck being filed into already fills, preferred when several scene layers (or
+    several dormant rows) light the target: two layers on the full frame, the deck's earlier clips' row wins."""
     if not target or target == UNASSIGNED or (targets is not None and target not in targets):
         return {"row": UNASSIGNED}
-    hit = next((r for d in (False, True) for r in rows
-                if r["dormant"] is d and r.get("clips") is not False and exact_target(r["select"]) == target), None)
+    used = set(used)
+    fits = [r for r in rows if r.get("clips") is not False and exact_target(r["select"]) == target]
+    hit = next((r for d in (False, True) for mine in (True, False) for r in fits
+                if r["dormant"] is d and (layer_row(r["layer"]) in used) is mine), None)
     if hit:
         return {"row": layer_row(hit["layer"])}
     layer = free_id(f"clip_{target}", {r["layer"] for r in rows})

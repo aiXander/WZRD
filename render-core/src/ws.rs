@@ -165,7 +165,8 @@ fn conn_loop(
                 let response = handle_text(&text, &ctx, &cmd_tx, &mut subscription, &mut actor);
                 if let Some(resp) = response {
                     if let Err(e) = send_queued(&mut ws, Message::Text(resp)) {
-                        log::trace!("WS send failed (closing): {e}");
+                        // A lost reply leaves its caller waiting out a timeout: say so.
+                        log::warn!("WS reply send failed, closing the connection: {e}");
                         break;
                     }
                 }
@@ -206,7 +207,8 @@ fn conn_loop(
                 let text = notif.to_string();
                 crate::perf::count_telemetry(crate::perf::Hop::Ws, &frame.channel, text.len());
                 if let Err(e) = send_queued(&mut ws, Message::Text(text)) {
-                    log::trace!("WS notify send failed: {e}");
+                    // Telemetry is best effort and this loop runs at ~125 Hz: no warn spam.
+                    log::debug!("WS notify send failed: {e}");
                     break;
                 }
             }

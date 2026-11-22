@@ -549,70 +549,16 @@ fn check_effect(
     }
 }
 
-/// naga's verdict on one effect body, located in the body's own lines.
+/// naga's verdict on one effect body, located in the body's own lines (the same
+/// parse and locator `effect.upsert` and the editor use).
 fn shader_errors(layer: &str, body: &str) -> Vec<StillError> {
-    let composed = crate::gpu::compose_shader(body);
-    let (message, spans) = match naga::front::wgsl::parse_str(&composed) {
-        Err(e) => {
-            let labels: Vec<_> = e.labels().map(|(span, text)| (span, text.to_owned())).collect();
-            let detail = labels.first().map(|(_, t)| t.as_str()).filter(|t| !t.is_empty());
-            let message = match detail {
-                Some(t) if !e.message().contains(t) => format!("{}: {t}", e.message()),
-                _ => e.message().to_string(),
-            };
-            (message, labels.into_iter().map(|(span, _)| span).collect::<Vec<_>>())
+    match crate::gpu::parse_effect(body) {
+        Ok(_) => Vec::new(),
+        Err(refusal) => {
+            let at = refusal.locate(body);
+            vec![StillError { layer: Some(layer.to_string()), line: at.line, col: at.col, message: at.message }]
         }
-        Ok(module) => {
-            let mut validator = naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::empty(),
-            );
-            match validator.validate(&module) {
-                Ok(_) => return Vec::new(),
-                Err(e) => {
-                    let spans = e.spans().map(|(span, _)| *span).collect();
-                    (error_chain(&e), spans)
-                }
-            }
-        }
-    };
-    // The narrowest span in the body: validation errors also carry the whole function.
-    use crate::gpu::LineOrigin;
-    let origins: Vec<(usize, LineOrigin, u32)> = spans
-        .iter()
-        .filter(|span| span.is_defined())
-        .filter_map(|span| {
-            let at = span.location(&composed);
-            Some((span.to_range()?.len(), crate::gpu::line_origin(body, at.line_number), at.line_position))
-        })
-        .collect();
-    let in_body = origins
-        .iter()
-        .filter_map(|&(len, origin, col)| match origin {
-            LineOrigin::Body(line) => Some((len, line, col)),
-            _ => None,
-        })
-        .min();
-    let in_module = origins.iter().map(|o| o.1).find(|o| matches!(o, LineOrigin::Module(..)));
-    let message = match (in_body, in_module) {
-        (Some((_, line, _)), _) => crate::gpu::explain_error(body, LineOrigin::Body(line), &message),
-        (None, Some(module)) => crate::gpu::explain_error(body, module, &message),
-        (None, None) => format!("{message} (in the engine's wrapper around the shader: check `fn effect`'s signature)"),
-    };
-    let (line, col) = in_body.map(|(_, line, col)| (line, col)).unzip();
-    vec![StillError { layer: Some(layer.to_string()), line, col, message }]
-}
-
-/// naga's validation errors say what's wrong only down their `source` chain.
-fn error_chain(e: &dyn std::error::Error) -> String {
-    let mut message = e.to_string();
-    let mut cause = e.source();
-    while let Some(c) = cause {
-        message.push_str(": ");
-        message.push_str(&c.to_string());
-        cause = c.source();
     }
-    message
 }
 
 /// Compile on a shadow device: an error scope there turns what the driver or layout

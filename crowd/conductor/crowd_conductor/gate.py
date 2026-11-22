@@ -4,7 +4,7 @@
 2. Assets exist, live in the piece's folder, and are playable (HAP / DXV / still).
 3. `check_frames` on each clip: **a `flash` fail never reaches the wall.** `haze` warns.
    **A hard restart:** `loop_seam` fails on a clip that looks wrong when it restarts, and all ~90 real TextureFlow clips
-   surveyed pass while every hard restart tried fails (ratio 15-255). Only a seam big enough to pop the whole wall
+   surveyed pass while every hard restart tried fails (the seam over the clip's p90 step; restarts read 8+). Only a seam big enough to pop the whole wall
    (`SEAM_POP_LUMA`) is refused: `loop: "bounce"` fixes that for free, so a refusal can't cost a piece. A small subject
    vanishing at its restart only warns: a real but minor flaw, and fixing it would mean paying for another render.
 4. `--still`: no warnings or errors, and `gpu_ms.total`, `layers` and `clips` are within `caps`. `gpu_ms` null means

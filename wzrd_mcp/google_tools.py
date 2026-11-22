@@ -130,10 +130,7 @@ async def _contents(prompt: str, refs: list[str]) -> list[types.Part]:
     numbers inputs from 0, so the explicit labels matter), prompt last."""
     from google.genai import types
 
-    try:
-        paths = await asyncio.gather(*(resolve_input_async(r) for r in refs))
-    except FileNotFoundError as exc:
-        raise ToolError(f"reference image is neither a URL nor a file on this machine: {exc}")
+    paths = await asyncio.gather(*(resolve_input_async(r) for r in refs))
     blobs = await asyncio.gather(*(asyncio.to_thread(_load_ref, p) for p in paths))
     parts: list[types.Part] = []
     for i, blob in enumerate(blobs, 1):

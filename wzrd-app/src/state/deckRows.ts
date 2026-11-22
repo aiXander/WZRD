@@ -11,7 +11,7 @@
 // Two rules, the same in the app and the hub:
 // - **Filing** (`fileRow`): a render made for a target goes to the first row whose
 //   layer lights exactly that target and can play a clip (a layer in a scene first,
-//   then a dormant one), else a new dormant row for it (`clip_<target>`, the id a
+//   then a dormant one; among several, one the deck already fills), else a new dormant row for it (`clip_<target>`, the id a
 //   played clip's layer takes), else Unassigned (no target, or one this show doesn't
 //   have). "Can play a clip" (`clips`): a chain, `videoClip` or a clip effect; a layer
 //   whose effect makes its own picture would lose it to the first clip fired there.
@@ -84,11 +84,21 @@ export function freeId(base: string, taken: Set<string>): string {
   for (let i = 2; ; i++) if (!taken.has(`${clean}_${i}`)) return `${clean}_${i}`;
 }
 
-/** Where a render made for `target` is filed. `targets`: the show's (null = don't check). */
-export function fileRow(target: string | null | undefined, rows: KnownRow[], targets: string[] | null): { row: string; create?: { layer: string; select: any } } {
+/** Where a render made for `target` is filed. `targets`: the show's (null = don't check).
+ *  `used`: the row keys the deck being filed into already fills, preferred when several
+ *  scene layers (or dormant rows) light the target: two on the full frame, the deck's
+ *  earlier clips' row wins. */
+export function fileRow(
+  target: string | null | undefined,
+  rows: KnownRow[],
+  targets: string[] | null,
+  used: Iterable<string> = []
+): { row: string; create?: { layer: string; select: any } } {
   if (!target || target === UNASSIGNED || (targets && !targets.includes(target))) return { row: UNASSIGNED };
-  const on = (dormant: boolean) => rows.find((r) => r.dormant === dormant && r.clips !== false && targetOfSelect(r.select) === target);
-  const hit = on(false) ?? on(true);
+  const mine = new Set(used);
+  const fits = rows.filter((r) => r.clips !== false && targetOfSelect(r.select) === target);
+  const on = (filled: boolean, dormant: boolean) => fits.find((r) => r.dormant === dormant && mine.has(layerRow(r.layer)) === filled);
+  const hit = on(true, false) ?? on(false, false) ?? on(true, true) ?? on(false, true);
   if (hit) return { row: layerRow(hit.layer) };
   const layer = freeId(`clip_${target}`, new Set(rows.map((r) => r.layer)));
   return { row: layerRow(layer), create: { layer, select: selectForTarget(target) } };

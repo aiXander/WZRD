@@ -352,8 +352,10 @@ def uncrop_array_to_size(
     array: np.ndarray,
     size: Tuple[int, int],
     interpolation: int = cv2.INTER_LINEAR,
+    fill: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """`uncrop_to_size` for numpy arrays (masks, BGR frames): black bands."""
+    """`uncrop_to_size` for numpy arrays (masks, frames): bands from *fill* (an
+    array of *size*, e.g. the reference), else black."""
     tw, th = size
     ih, iw = array.shape[:2]
     scale = min(tw / iw, th / ih)
@@ -361,7 +363,8 @@ def uncrop_array_to_size(
     resized = array if (nw, nh) == (iw, ih) else cv2.resize(array, (nw, nh), interpolation=interpolation)
     if (nw, nh) == (tw, th):
         return resized
-    out = np.zeros((th, tw) + array.shape[2:], dtype=array.dtype)
+    out = (fill.astype(array.dtype) if fill is not None and fill.shape == (th, tw) + array.shape[2:]
+           else np.zeros((th, tw) + array.shape[2:], dtype=array.dtype))
     x0, y0 = (tw - nw) // 2, (th - nh) // 2
     out[y0:y0 + nh, x0:x0 + nw] = resized
     return out

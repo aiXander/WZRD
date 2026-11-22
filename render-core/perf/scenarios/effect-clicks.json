@@ -24,7 +24,7 @@
               "$scene": "../scenes/effect-clicks/click-mirror.scene.json"
             },
             {
-              "$scene": "../scenes/effect-clicks/click-pixelate.scene.json"
+              "$scene": "../scenes/effect-clicks/click-posterize.scene.json"
             }
           ]
         }

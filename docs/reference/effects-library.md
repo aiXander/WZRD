@@ -833,8 +833,9 @@ GPU: `render-core --still` `gpu_ms` on `stadsmakers`, one layer on all four regi
   A deleted piece (`prismDoors`) lighting a whole outer frame read 4.5–5.5 flashes/s, so its
   pulse had to lose 90 % of its strength on the way out. A `beat_phase × onset` front is invisible in practice (the
   onset has decayed before the front reaches anything), hence the slot launcher.
-- **The shader tools need the app; a still does not.** `upsert_effect` and `view_media` talk to
-  the app's engine and fail while it is closed. A `wzrd_mcp.stills.piece` scene run through
+- **The shader tools need the app; a still does not.** `upsert_effect` talks to the app's
+  engine and fails while it is closed (`view_media`'s shader refs fall back to the open show's
+  files, [mcp-server.md](mcp-server.md) "Looking: one tool"). A `wzrd_mcp.stills.piece` scene run through
   `render-core --still --effects library/effects` compiles a library shader with the engine's
   own compiler (line-mapped errors in `still.json`), renders it at any moment, dial setting and
   fake audio, and prices it (`gpu_ms`, without `--no-cost`).

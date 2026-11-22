@@ -165,10 +165,7 @@ async def _to_fal_url(value: Optional[str]) -> Optional[str]:
     if not value or value.startswith(("http://", "https://")):
         return value
 
-    try:
-        local = await resolve_input_async(value)
-    except FileNotFoundError:
-        raise ToolError(f"input is neither a URL nor a file on this machine: {value}")
+    local = await resolve_input_async(value)
     return await netwait.through_outages(
         lambda: asyncio.to_thread(fal_client.upload_file, local), host=_FAL_HOST, tool="fal upload",
         free=True, budget_s=netwait.SEND_BUDGET_S,

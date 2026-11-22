@@ -14,30 +14,17 @@ Promote an item into a real plan if it grows past a few hours.
 
 ## MCP server (`wzrd_mcp/`)
 
+- **Agent ears (agreed direction, Xander builds it later, not now).** An agent hears
+  the set only as one frame of `drivers`/`audio` telemetry, so "riff on what's
+  playing" or "something for the build" has nothing to go on. Shape: a read such as
+  `listen(bars=8)` that sums up energy per band, kick density and rising/falling, plus
+  section markers ("drop in 16 bars") sent over OSC by the AI music studio
+  (`~/Documents/GitHub/AI_Audio`, the show's audio half). Read-only, cue-mode like
+  every agent tool (render-engine.md "Two seats").
 - **Image draft tier.** Muse Image (`meta/muse-image/edit` on FAL, ~$0.01/img,
   #7 on the Artificial Analysis edit board) as a cheap draft next to
   `nano_banana` — a separate tool or a `quality` arg on the main one. Current
   model choices: [reference/hosted-models.md](../reference/hosted-models.md).
-- **Shader authoring with the app closed (awaiting Xander's yes).** Agent feedback
-  2026-11-05 (show fey, writing the `dawnPortal` generator): with no engine on
-  :9123, `upsert_effect` and `view_media(layer:/effect:/design)` all fail at their
-  first engine call (`effect.describe` / `scene.getState`), although everything
-  after that already runs through `render-core --still` (`wzrd_mcp/stills.py`).
-  The agent hand-rolled the fallback: scratch effects dir + temp scene with an
-  `{"all": true, "merge": true}` layer + `--still --surface 0|1`, then copied the
-  folder into `~/WZRD/effects`. Sketch: on `engine unreachable`, `view_media`
-  reads the open show's `scene.json` from disk and descriptors from the effects
-  library; `upsert_effect` takes its name-clash catalog from the library folder +
-  `library.json`, validates and thumbnails through `--still` on the open show (its
-  errors are already line-mapped), writes `shader.wgsl` + `descriptor.json` into
-  the library itself, and says in the reply that no probe band was measured.
-- **GPU cost of a generator without a design layer.** Agent feedback 2026-11-06:
-  `upsert_effect` probes only when a design layer uses the effect, and the operator
-  was using the design leg, so 4 generators shipped unmeasured; `scripts/fx_gate.py
-  probe` needs `generated/*.mov` clips and returns `band: None` for generators.
-  `render-core --still` already measures `gpu_ms` (its cost window); `stills.py`
-  passes `--no-cost`. Sketch: `view_media("effect:<id>")` runs one extra `--still`
-  at scale 1 with the cost window and reports `gpu_ms.total` beside the sheet.
 - **TextureFlow exact length without a control_input (a textureflow-lab change).**
   Agent feedback 2026-11-06: with no `control_input` the endpoint loops its 4 s
   `a_black_video.mp4` and rounds `n_seconds` up to whole loops, capped at 1.25×
@@ -71,7 +58,11 @@ Promote an item into a real plan if it grows past a few hours.
   (`wzrd/check_frames.py::check_frames`), so the skills check each raw segment;
   a joined loop's middle keyframes and any drift inside a segment go unmeasured.
   Sampling a few frames (or the segment boundaries) would close that. Keyframes
-  themselves are already cheap: `check_keyframes` takes 6 per call, free.
+  themselves are already cheap: `check_keyframes` takes 6 per call, free. The same
+  entry's two other asks, unbuilt: the video tools (`pika_h3_image_to_video`,
+  `kling_*`) warn when a start/end frame fails the shift check, and an
+  `align: true` on `subtract_background` registers each frame (or one global warp)
+  to the surface before differencing (`wzrd/align.py` has ECC).
 
 ## Shows: what still crosses from one wall to the next (2026-11-20, proposals, not built)
 

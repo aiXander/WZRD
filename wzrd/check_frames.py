@@ -10,8 +10,13 @@ an agent spends attention on it:
   flash is a pair of opposing transitions. More than ``max_flashes_per_s`` in
   any one-second window fails. Stricter than broadcast rules on purpose: the
   audience lies on its back staring at a ceiling-sized image.
-- **loop_seam** — the last → first frame jump relative to an ordinary frame
-  step (a clip that loops cleanly scores ~1).
+- **loop_seam** — the last → first frame jump relative to the clip's own big
+  steps (the 90th percentile of its frame steps). A clip that loops cleanly
+  scores ≤ ~1. Not the median: stepped motion (a shader boiling on
+  `floor(time*7)`, a walker's sprite frames) has mostly still frames, so its
+  median step is near 0 and a seam of exactly one ordinary tick read 4-7x and
+  failed. On smooth clips the 90th percentile is ~1.25x the median, so the
+  thresholds kept their old meaning (3x / 6x the median).
 - **haze** — the dark floor. Projection is additive: anything above black
   lights the surface, so a lifted floor washes the whole wall.
 - **lit** — share of the frame carrying real light (informational).
@@ -49,7 +54,8 @@ FLASH_DELTA = 0.10            # luminance swing that counts (linear, 0-1)
 FLASH_DARK_MAX = 0.80         # the darker state must be below this
 FLASH_AREA = 0.10             # share of the frame that must swing together
 MAX_FLASHES_PER_S = 3.0
-SEAM_PASS, SEAM_WARN = 3.0, 6.0
+SEAM_PASS, SEAM_WARN = 2.5, 5.0    # x the 90th-percentile frame step
+SEAM_STEP_PERCENTILE = 90
 HAZE_FLOOR_WARN = 10          # p10 luma (0-255) above this = lifted black
 LIT_THRESHOLD = 40            # luma above this counts as lit
 SHIFT_TOLERANCE = 0.00145     # fraction of the long side: 2.0 px at 1376; 3 px already shows on a wall
@@ -148,7 +154,7 @@ def check_loop_seam(frames: np.ndarray) -> Dict:
     luma = _luma8(frames)
     steps = np.abs(np.diff(luma, axis=0)).mean(axis=(1, 2))
     seam = float(np.abs(luma[-1] - luma[0]).mean())
-    typical = float(np.median(steps)) if len(steps) else 0.0
+    typical = float(np.percentile(steps, SEAM_STEP_PERCENTILE)) if len(steps) else 0.0
     ratio = seam / max(typical, 0.25)  # floor: a near-static clip with a tiny seam is fine
     status = "pass" if ratio <= SEAM_PASS else "warn" if ratio <= SEAM_WARN else "fail"
     return {"status": status, "seam_vs_step": round(ratio, 2),

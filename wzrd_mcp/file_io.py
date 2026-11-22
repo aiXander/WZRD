@@ -12,10 +12,16 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
+from fastmcp.exceptions import ToolError
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+
+class InputNotFound(ToolError, FileNotFoundError):
+    """A tool's input is neither a URL nor a file here: the caller's mistake, so a
+    `ToolError` (not a crash entry); still a `FileNotFoundError` for plain callers."""
 
 
 def resolve_input(url_or_path: str, suffix: str = "") -> str:
@@ -38,7 +44,7 @@ def resolve_input(url_or_path: str, suffix: str = "") -> str:
         return upright_copy(_decode_base64(encoded, suffix))
     path = Path(url_or_path).expanduser().resolve()
     if not path.exists():
-        raise FileNotFoundError(f"File not found: {path}")
+        raise InputNotFound(f"input is neither a URL nor a file on this machine: {url_or_path}")
     return upright_copy(path)
 
 

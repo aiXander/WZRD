@@ -44,14 +44,28 @@ def test_subtract():
     import numpy as np
     from PIL import Image
     from wzrd.subtract import subtract_background, subtract_media
-    from wzrd.utils import get_video_info, iter_video_frames
+    from wzrd.utils import VideoWriter, iter_video_frames
 
     _require(TEST_VIDEO, TEST_BACKGROUND)
     out_dir = _result_dir("subtract")
     made = subtract_media(TEST_VIDEO, TEST_BACKGROUND, os.path.join(out_dir, "output.mp4"))
     assert made["kind"] == "video" and os.path.isfile(made["path"]), made
     assert made["frames"] == sum(1 for _ in iter_video_frames(TEST_VIDEO)), made
-    assert get_video_info(made["path"])[:2] == get_video_info(TEST_VIDEO)[:2], "a video keeps its own frame"
+
+    # A video model cover-crops its keyframe (Pika: 1376x768 in, 1344x768 out): the light comes back in the
+    # surface's frame, the crop undone (never a stretch), the bands dark.
+    ramp = np.tile(np.linspace(40, 90, 320, dtype=np.float32)[None, :, None], (240, 1, 3)).astype(np.uint8)
+    Image.fromarray(ramp).save(Path(out_dir) / "ramp_surface.png")
+    cropped = os.path.join(out_dir, "cropped.mp4")
+    with VideoWriter(cropped, 304, 240, 10) as w:
+        for _ in range(5):
+            frame = ramp[:, 8:312].copy()
+            frame[60:120, 52:112] = 240  # the subject at x 60..120 of the surface
+            w.write(frame)
+    made = subtract_media(cropped, Path(out_dir) / "ramp_surface.png", os.path.join(out_dir, "cropped_light.mp4"))
+    assert made["size"] == [320, 240] and made["uncropped_from"] == [304, 240], made
+    _, light = next(iter_video_frames(made["path"]))
+    assert light[80:100, 70:110].mean() > 200 and light[:, :8].max() < 20, "the subject in place, the bands dark"
 
     # A textured wall; a render = the wall, a bright square, and a soft glow beside it.
     rng = np.random.default_rng(1)
@@ -1214,9 +1228,16 @@ def test_concat():
 
 
 def test_check_frames():
-    """A 5 Hz full-frame strobe fails the flash check; a 1 Hz pulse passes it."""
+    """A 5 Hz full-frame strobe fails the flash check; a 1 Hz pulse passes it. A clip that boils (a new
+    picture every 4th frame) whose seam is one ordinary tick passes loop_seam; a restart that pops fails."""
     import numpy as np
-    from wzrd.check_frames import check_frames
+    from wzrd.check_frames import check_frames, check_loop_seam
+    rng = np.random.default_rng(3)
+    ticks = rng.integers(60, 120, (12, 90, 160, 3)).astype(np.uint8)
+    boil = np.repeat(ticks, 4, axis=0)  # 48 frames, 3 of 4 steps unchanged (the median step is 0)
+    assert check_loop_seam(boil)["status"] == "pass", check_loop_seam(boil)
+    boil[0] = 255
+    assert check_loop_seam(boil)["status"] == "fail", check_loop_seam(boil)
     from wzrd.utils import VideoWriter
     out_dir = _result_dir("check_frames")
     for hz, want in ((5, "fail"), (1, "pass")):
@@ -1402,23 +1423,29 @@ def test_engine_reads():
                         "params": {"image": {"clip": "/m/moss.mov"}}}]}
     legs: dict = {"live": wall}
     loads: list = []
+    show: dict = {"dir": None, "up": True}  # the show folder the engine plays; whether the app is open
 
     async def connected():
-        return None
+        if not show["up"]:
+            raise ToolError("engine unreachable")
 
     async def request(method, params=None, timeout=10.0):
         if method == "scene.getState":
             leg = legs.get((params or {}).get("leg"), scene)
-            return {"json": json.dumps(leg), "scene_dir": None, "rev": 7}
+            return {"json": json.dumps(leg), "scene_dir": show["dir"], "rev": 7}
         if method == "changes.list":
             return {"entries": [], "rev": 7}
         if method == "effect.describe":
             by = {"caustics": caustics, "kaleido": kaleido}
             return by[params["name"]] if params.get("name") else {"effects": list(by.values())}
-        if method == "param.list":
-            return {"overrides": {"sea": {"tint": 0.5}}}
+        if method == "param.list":  # the wall has its own mixer: the operator faded and muted the door
+            live = (params or {}).get("leg") == "live"
+            return {"overrides": {"door": {"@mute": 1, "@opacity": 0.4}} if live else {"sea": {"tint": 0.5}}}
+        if method == "master.list":
+            return {"live": {"brightness": 0.5, "speed": 1, "saturation": 1, "audioListen": 1},
+                    "design": {}, "wallCorrection": 0, "clipFade": 0.5}
         if method == "pack.info":
-            return {"regions": [], "groups": []}
+            return {"regions": [{"id": "region_3", "label": "windows"}], "groups": []}
         if method == "scene.load":
             loads.append(json.loads(params["json"]))
             return {"rev": 8}
@@ -1436,8 +1463,11 @@ def test_engine_reads():
             # The wall, read-only (show-room D12): the live leg's layers, with the clip each plays.
             on_wall = orient.split("on the wall (the live leg")[1]
             assert "door: region=door" in on_wall and "moss.mov" in on_wall and "sea:" not in on_wall, orient
+            assert "brightness=0.5" in on_wall, on_wall  # the masters, read-only: why the wall reads dim
+            assert "[MUTED; opacity=0.4]" in on_wall and "[knobs held: tint=0.5]" in orient.split("on the wall")[0], orient
             legs["live"] = scene
-            assert "the same as the design above" in await et.get_scene_context(scope=["layers"])
+            same = await et.get_scene_context(scope=["layers"])
+            assert "the same layers as the design above" in same and "door: [MUTED; opacity=0.4]" in same, same
             # In use: the spec (prose + audio + every dial), not the shader.
             assert 'effect caustics "Sea light" (user generator): Underwater caustics  [used by sea]' in orient, orient
             assert "about: Long prose." in orient and "audio: ripple (kicks)" in orient and "fn effect" not in orient
@@ -1483,6 +1513,38 @@ def test_engine_reads():
             assert len(loads) == n
             await et.set_params("inl", {"gain": 2})
             assert loads[-1]["layers"][1]["params"] == {"gain": 2}
+
+            # The operator's words work in writes: their name for a layer, a region's label. A name is
+            # never guessed into a replace, and an unknown region comes back with what exists.
+            assert orient.rstrip().endswith("since_rev=7) returns only what changed after this one"), orient[-200:]
+            Path(fx, "decks.json").write_text(json.dumps({"layers": {"sea": {"label": "The Ocean"}}}))
+            show["dir"] = fx
+            await et.set_params("the ocean", {"speed": 2})
+            assert loads[-1]["layers"][0]["id"] == "sea" and loads[-1]["layers"][0]["params"]["speed"] == 2
+            await et.upsert_layer("glow", {"select": {"region": "Windows"}, "effect": "caustics"})
+            assert loads[-1]["layers"][-1] == {"select": {"region": "region_3"}, "effect": "caustics", "id": "glow"}
+            n = len(loads)
+            for id, select, word in (("The Ocean", {"all": True}, "pass id='sea'"),
+                                     ("glow", {"region": "roof"}, "region_3 'windows'")):
+                try:
+                    await et.upsert_layer(id, {"select": select, "effect": "caustics"})
+                    raise AssertionError(id)
+                except ToolError as exc:
+                    assert word in str(exc), exc
+            assert len(loads) == n
+
+            # The app closed: the library still reads, from disk; a scene read says so.
+            Path(fx, "ember").mkdir()
+            Path(fx, "ember", "shader.wgsl").write_text("fn effect() {}")
+            Path(fx, "ember", "descriptor.json").write_text(json.dumps({"brief": "Glowing coal", "inputs": []}))
+            show["up"] = False
+            assert "ember (generator, unfiled): Glowing coal" in await et.get_scene_context(find="coal")
+            assert "fn effect() {}" in await et.get_scene_context(scope=["effects"], ids=["ember"], depth="full")
+            try:
+                await et.get_scene_context()
+                raise AssertionError("a scene read needs the engine")
+            except ToolError as exc:
+                assert "find=" in str(exc), exc
 
     try:
         asyncio.run(run())
@@ -1588,6 +1650,7 @@ def test_mcp():
     _app_rules()
     _app_scene_commit()
     _memory_film()
+    _upsert_offline()
     _view_media()
     _engine_restart()
 
@@ -1634,7 +1697,8 @@ for i, t in enumerate(arg("--at").split(",")):
     Image.new("RGB", (200, 100), (40 * i, 0, 0)).save(out / f"still_{{i:02}}.jpg")
     stills.append({{"at": float(t), "path": str(out / f"still_{{i:02}}.jpg")}})
 samples = [{{"t": t / 2, "mean": [0.1 * t, 0.0, 0.0, 1.0], "max": [1.0, 0.0, 0.0, 1.0]}} for t in range(1, 21)]
-(out / "still.json").write_text(json.dumps({{"ok": True, "stills": stills, "warnings": [], "errors": [], "warmup_frames": 600,
+(out / "still.json").write_text(json.dumps({{"ok": True, "stills": stills, "warnings": [], "errors": [],
+    "gpu_ms": None if "--no-cost" in a else {{"total": 4.2, "passes": {{}}}}, "warmup_frames": 600,
     "memory_stats": {{"glow": {{"box": [0.25, 0.5, 0.75, 1.0], "samples": samples, "diagnosis": "grows"}}}}}}))
 """)
     fake.chmod(0o755)
@@ -1662,7 +1726,7 @@ samples = [{{"t": t / 2, "mean": [0.1 * t, 0.0, 0.0, 1.0], "max": [1.0, 0.0, 0.0
     async def run():
         async with Client(mcp) as c:
             text, images = await upsert(c, "trails")
-            assert "upserted" in text and "memory: grows" in text and "600 frames" in text, text
+            assert "saved and applied" in text and "memory: grows" in text and "600 frames" in text, text
             assert [im.size for im in images] == [(100, 50)] * 3, [im.size for im in images]  # 200×100 → the box
             seen = json.loads(log.read_text())
             argv, sent = seen["argv"], seen["scene"]
@@ -1676,7 +1740,7 @@ samples = [{{"t": t / 2, "mean": [0.1 * t, 0.0, 0.0, 1.0], "max": [1.0, 0.0, 0.0
 
             with patch.dict(os.environ, {"FAKE_FILM": "fail"}):
                 text, images = await upsert(c, "trails")
-            assert "upserted" in text and "film: render-core --still failed" in text and "NaN storm" in text, text
+            assert "saved and applied" in text and "film: render-core --still failed" in text and "NaN storm" in text, text
             assert not images, images
 
             text, _ = await upsert(c, "plain", "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(mask); }")
@@ -1689,7 +1753,73 @@ samples = [{{"t": t / 2, "mean": [0.1 * t, 0.0, 0.0, 1.0], "max": [1.0, 0.0, 0.0
     client = engine_tools._client
     client.request = request
     try:
-        with patch.dict(os.environ, {"WZRD_RENDER_CORE": str(fake), "WZRD_EFFECTS_ROOT": str(fx)}):
+        with patch.dict(os.environ, {"WZRD_RENDER_CORE": str(fake), "WZRD_EFFECTS_ROOT": str(fx), "WZRD_PROJECT": "show",
+                                     "WZRD_PROJECTS_ROOT": str(tmp), "WZRD_MEDIA_ROOT": str(tmp / "media")}):
+            asyncio.run(run())
+    finally:
+        del client.request
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _upsert_offline():
+    """upsert_effect with the app closed (no engine on :9123): the shader compiles through the real
+    `render-core --still` on the open show from a scratch copy of the library, and only a pass writes
+    the library. A type error comes back with its line and writes nothing; a descriptor that drops a
+    dial the show's layer passes is refused naming it; a pass (here through `path=`) says no probe ran."""
+    import asyncio
+    import json
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+    from PIL import Image
+    from wzrd_mcp.server import mcp  # first: it registers the engine tools
+    from wzrd_mcp import engine_tools
+    import wzrd.wall_model as wm
+
+    if not wm.engine_binary().is_file():
+        raise AssertionError(f"build the engine first: {wm.engine_binary()}")
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_upsert_offline_"))
+    show, fx, draft = tmp / "show", tmp / "fx", tmp / "draft"
+    (show / "pack").mkdir(parents=True)
+    Image.new("L", (64, 32), 255).save(show / "pack/a.png")
+    (show / "pack/pack.json").write_text(json.dumps({"version": 1, "projector_resolution": [64, 32], "regions": [{"id": "a", "mask": "a.png"}]}))
+    (show / "scene.json").write_text(json.dumps({"version": 1, "pack": "pack", "layers": [
+        {"id": "wash", "select": {"region": "a"}, "effect": "dye", "params": {"detail": 0.2}}]}))
+    body = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(f_param(0u) * mask); }\n"
+    dial = lambda n: json.dumps({"brief": "A wash", "inputs": [{"name": n, "type": "float", "default": 0.5}]})
+    for folder in (fx / "dye", draft):
+        folder.mkdir(parents=True)
+        (folder / "shader.wgsl").write_text(body)
+        (folder / "descriptor.json").write_text(dial("detail"))
+
+    async def request(method, params=None, timeout=10.0):
+        raise ToolError("engine unreachable since 12:00:00 at ws://127.0.0.1:9123 — start the WZRD engine first")
+
+    async def run():
+        async with Client(mcp) as c:
+            typed = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n    let p = uv * state.resolution / 2.0;\n    return vec4<f32>(p, 0.0, mask);\n}\n"
+            r = await c.call_tool("upsert_effect", {"name": "ember", "wgsl": typed}, raise_on_error=False)
+            assert r.is_error and "line 2" in r.content[0].text and not (fx / "ember").exists(), r.content[0].text
+
+            r = await c.call_tool("upsert_effect", {"name": "dye", "wgsl": body, "descriptor": json.loads(dial("simplify")),
+                                                    "update": True}, raise_on_error=False)
+            text = r.content[0].text
+            assert r.is_error and "'wash'" in text and "detail" in text and '"widget": "hidden"' in text, text
+            assert (fx / "dye/descriptor.json").read_text() == dial("detail"), "a refused descriptor reached the library"
+
+            r = await c.call_tool("upsert_effect", {"name": "ember", "path": str(draft)})
+            text = r.content[0].text
+            assert "app is closed" in text and "no probe band" in text and any(b.type == "image" for b in r.content), text
+            assert (fx / "ember/shader.wgsl").read_text() == body and json.loads((fx / "ember/descriptor.json").read_text())["brief"] == "A wash"
+
+    client = engine_tools._client
+    client.request = request
+    try:
+        with patch.dict(os.environ, {"WZRD_EFFECTS_ROOT": str(fx), "WZRD_PROJECT": "show", "WZRD_PROJECTS_ROOT": str(tmp),
+                                     "WZRD_MEDIA_ROOT": str(tmp / "media")}):
             asyncio.run(run())
     finally:
         del client.request
@@ -1738,7 +1868,9 @@ def _view_media():
     """view_media is the one way to look: a video at the moments asked for (uneven, sorted, one sheet),
     a still as itself, and a shader ref rendered by `render-core --still` (a fake binary here) as the
     projector signal, a layer cropped to its target's box, with `lit` per moment and a memory's diagnosis.
-    A clip effect alone runs over `clip=`; without one, and an unknown layer, are refused with the way out."""
+    A clip effect alone runs over `clip=`; without one, and an unknown layer, are refused with the way out.
+    An effect drawn on one region (`region=`), its GPU cost (`cost=`), a shader that fails among others (an
+    ERROR line in its place), and with the app closed: the open show's scene.json and the effects library."""
     import asyncio
     import base64
     import io
@@ -1753,6 +1885,7 @@ def _view_media():
     import cv2
     import numpy as np
     from fastmcp import Client
+    from fastmcp.exceptions import ToolError
     from PIL import Image
     from wzrd_mcp.server import mcp
     from wzrd_mcp import engine_tools
@@ -1773,7 +1906,11 @@ from PIL import Image
 a = sys.argv[1:]
 arg = lambda k: a[a.index(k) + 1]
 out = Path(arg("--out")); out.mkdir(parents=True)
-Path({str(log)!r}).write_text(json.dumps({{"argv": a, "scene": json.loads(Path(arg("--scene")).read_text())}}))
+scene = json.loads(Path(arg("--scene")).read_text())
+Path({str(log)!r}).write_text(json.dumps({{"argv": a, "scene": scene}}))
+if any(lay["effect"] == "broken" for lay in scene["layers"]):
+    (out / "still.json").write_text(json.dumps({{"ok": False, "stills": [], "errors": [{{"layer": "view_broken", "line": 3, "message": "unknown identifier"}}]}}))
+    sys.exit(1)
 stills = []
 for i, t in enumerate(arg("--at").split(",")):
     im = Image.new("RGB", (200, 100))
@@ -1781,6 +1918,7 @@ for i, t in enumerate(arg("--at").split(",")):
     im.save(out / f"still_{{i:02}}.jpg")
     stills.append({{"at": float(t), "path": str(out / f"still_{{i:02}}.jpg")}})
 (out / "still.json").write_text(json.dumps({{"ok": True, "stills": stills, "warnings": [], "errors": [],
+    "gpu_ms": None if "--no-cost" in a else {{"total": 4.2, "passes": {{}}}},
     "memory_stats": {{"fx": {{"box": [0, 0, 1, 1], "samples": [], "diagnosis": "steady"}}}}}}))
 """)
     fake.chmod(0o755)
@@ -1860,10 +1998,31 @@ for i, t in enumerate(arg("--at").split(",")):
             r = await c.call_tool("view_media", {"paths": ["layer:fx"], "at": [90]}, raise_on_error=False)
             assert r.is_error and "60 s" in r.content[0].text, r.content[0].text
 
+            # One target, not every region at once (overlapping regions add up), and its cost when asked.
+            r = (await c.call_tool("view_media", {"paths": ["effect:aurora"], "at": [1], "region": "r1", "cost": True})).content
+            seen = json.loads(log.read_text())
+            assert seen["scene"]["layers"][0]["select"] == {"region": "r1"} and "--no-cost" not in seen["argv"], seen
+            assert "cropped to its box" in r[0].text and "gpu cost: ~4.2 ms" in r[0].text, r[0].text
+            # A shader that won't compile is a line in its place; the others still show.
+            r = (await c.call_tool("view_media", {"paths": ["effect:aurora", "effect:broken"], "at": [1]})).content
+            assert [b.type for b in r] == ["text", "image", "text"], r
+            assert r[2].text.startswith("ERROR effect:broken") and "unknown identifier" in r[2].text, r[2].text
+
+            # The app closed: no engine answers, so the open show's files stand in for it.
+            (show / "scene.json").write_text(json.dumps(scene))
+            async def unreachable(method, params=None, timeout=10.0):
+                raise ToolError("engine unreachable since 12:00:00 at ws://127.0.0.1:9123")
+            client.request = unreachable
+            r = (await c.call_tool("view_media", {"paths": ["effect:glow", "layer:fx"], "at": [1]})).content
+            assert [b.type for b in r] == ["text", "image", "text", "image"], r
+            assert all("the app is closed" in b.text for b in r if b.type == "text"), r
+            assert json.loads(log.read_text())["scene"]["pack"] == str(show.resolve() / "pack")
+
     client = engine_tools._client
     client.request = request
     try:
-        with patch.dict(os.environ, {"WZRD_RENDER_CORE": str(fake), "WZRD_EFFECTS_ROOT": str(fx)}):
+        with patch.dict(os.environ, {"WZRD_RENDER_CORE": str(fake), "WZRD_EFFECTS_ROOT": str(fx), "WZRD_PROJECT": "show",
+                                     "WZRD_PROJECTS_ROOT": str(tmp), "WZRD_MEDIA_ROOT": str(tmp / "media")}):
             asyncio.run(run())
     finally:
         del client.request
@@ -2789,7 +2948,7 @@ def _deck_row_vectors():
     app = Path(__file__).parent / "wzrd-app"
     vectors = json.loads((app / "src/state/deckRows.vectors.json").read_text())
     for v in vectors["fileRow"]:
-        assert deck_rows.file_row(v["target"], v["rows"], v["targets"]) == v["out"], v["why"]
+        assert deck_rows.file_row(v["target"], v["rows"], v["targets"], v.get("used", [])) == v["out"], v["why"]
     for v in vectors["normalizeRows"]:
         doc = copy.deepcopy(v["doc"])
         assert deck_rows.normalize_rows(doc, v["layers"], v["targets"]) == v["changed"], v["why"]
@@ -3160,8 +3319,11 @@ def _agent_shelves():
             try:
                 fired = tmp / "glow_fired.png"
                 Image.new("RGB", (32, 32), (8, 8, 8)).save(fired)
-                r = await tool(c, "add_to_deck", {"items": [str(fired)], "deck": "Moss"})
+                r = await tool(c, "add_to_deck", {"items": [str(fired)], "deck": "Live"})
                 assert [a["row"] for a in r["added"]] == ["layer:fired"], r
+                # Two layers light the frame: a deck that already fills one keeps filing there (fey: an arbitrary one won).
+                r = await tool(c, "add_to_deck", {"items": [str(fired)], "deck": "Moss", "row": "_canvas"})
+                assert [a["row"] for a in r["added"]] == ["layer:wash"], r
                 assert (await tool(c, "add_to_deck", {"items": ["effect:sparks"], "deck": "Moss", "row": "layer:gen"}))["added"]
             finally:
                 shelf_tools._legs = real_legs

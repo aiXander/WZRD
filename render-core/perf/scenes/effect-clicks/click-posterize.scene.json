@@ -10,7 +10,7 @@
       "select": {
         "id": "ceiling"
       },
-      "effect": "pixelate",
+      "effect": "posterize",
       "params": {}
     }
   ],

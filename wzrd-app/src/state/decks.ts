@@ -360,10 +360,11 @@ export function rowRef(key: string, doc = useDecks.getState().doc): RowRef | nul
   return select ? { layer, select } : null;
 }
 
-/** The row a render made for `target` goes on in `d` (the D4 rule, `deckRows.ts`),
- *  recording a new dormant row's target. */
-function rowForIn(d: DecksDoc, target: string | null | undefined): string {
-  const r = fileRow(target, knownRows(d, filingLayers()), showTargets());
+/** The row a render made for `target` goes on in `deck` of `d` (the D4 rule, `deckRows.ts`:
+ *  a row this deck already fills wins), recording a new dormant row's target. */
+function rowForIn(d: DecksDoc, deck: Deck, target: string | null | undefined): string {
+  const used = Object.keys(deck.rows).filter((k) => deck.rows[k].some((s) => s != null));
+  const r = fileRow(target, knownRows(d, filingLayers()), showTargets(), used);
   if (r.create) (d.layers ??= {})[r.create.layer] = { select: r.create.select };
   return r.row;
 }
@@ -1002,7 +1003,7 @@ export async function importFiles(paths: string[], row?: string, at?: number, in
     slots.forEach((s, i) => {
       if (!s) return;
       const e = good[i];
-      const r = spread ? spread[Math.floor((i * spread.length) / good.length)] : row ?? rowForIn(d, e.item?.region);
+      const r = spread ? spread[Math.floor((i * spread.length) / good.length)] : row ?? rowForIn(d, deck, e.item?.region);
       const existing = takeSlot(deck, s.path);
       if (existing) moved++;
       const slot = existing ?? {
@@ -1109,7 +1110,7 @@ export async function addToDeck(
     const deck = activeDeck(d);
     if (!deck) return;
     slots.forEach((s, i) => {
-      const r = row ?? rowForIn(d, items[i].region);
+      const r = row ?? rowForIn(d, deck, items[i].region);
       const already = slotsOf(deck).some((x) => x.path === s?.path);
       if (!already) putSlot(deck.rows, r, s, at != null ? at + i : undefined);
     });

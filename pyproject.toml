@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "VJ projection mapping utilities - image/video processing for creature extraction"
 authors = [{ name = "Xander Steenbrugge" }]
 readme = "README.md"
+license = { file = "LICENSE.md" }
 requires-python = ">=3.10"
 dependencies = [
     "pillow>=10.0.0",

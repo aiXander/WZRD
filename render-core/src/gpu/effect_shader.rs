@@ -98,7 +98,7 @@ pub struct ParsedEffect {
     /// The body defines `fn blur_source`, so its `fs_soften` is in `source`.
     pub blur_source: bool,
     /// `fn effect`'s `mask` argument feeds something (naga's ref counts): what
-    /// `Bounds::infer` reads. False when the module fails validation.
+    /// `Bounds::infer` reads.
     pub mask_used: bool,
 }
 
@@ -113,10 +113,109 @@ impl std::fmt::Debug for ParsedEffect {
     }
 }
 
+/// Why naga refused an effect body: it doesn't parse, or it parses but fails
+/// validation (a type error such as `vec2 * vec4`, which only the validator sees).
+/// Carries the composed source its spans index into.
+#[derive(Debug)]
+pub struct ShaderRefusal {
+    error: NagaRefusal,
+    source: String,
+}
+
+#[derive(Debug)]
+enum NagaRefusal {
+    Parse(naga::front::wgsl::ParseError),
+    Invalid(Box<naga::WithSpan<naga::valid::ValidationError>>),
+}
+
+/// A [`ShaderRefusal`] in the author's own lines: `line`/`col` in the body (an error
+/// in an imported module lands on its `#import` line), `None` when it sits in the
+/// engine's wrapper (a misshapen `fn effect`).
+#[derive(Debug, Clone)]
+pub struct BodyError {
+    pub line: Option<u32>,
+    pub col: Option<u32>,
+    pub message: String,
+}
+
+impl ShaderRefusal {
+    /// naga's own report over the composed source (logs, the pipeline build).
+    pub fn emit(&self) -> String {
+        match &self.error {
+            NagaRefusal::Parse(e) => e.emit_to_string(&self.source),
+            NagaRefusal::Invalid(e) => e.emit_to_string(&self.source),
+        }
+    }
+
+    /// Located in `body`'s lines. A parse error is placed by its first (primary)
+    /// label; a validation error by its narrowest span in the body, since it also
+    /// spans the whole enclosing function.
+    pub fn locate(&self, body: &str) -> BodyError {
+        let composed = self.source.as_str();
+        let (message, spans): (String, Vec<naga::Span>) = match &self.error {
+            NagaRefusal::Parse(e) => {
+                let first = e.labels().next();
+                let detail = first.map(|(_, t)| t).filter(|t| !t.is_empty() && !e.message().contains(*t));
+                let message = match detail {
+                    Some(t) => format!("{}: {t}", e.message()),
+                    None => e.message().to_string(),
+                };
+                (message, first.map(|(span, _)| span).into_iter().collect())
+            }
+            NagaRefusal::Invalid(e) => (error_chain(e.as_ref()), e.spans().map(|(span, _)| *span).collect()),
+        };
+        let origins: Vec<(usize, LineOrigin, u32)> = spans
+            .iter()
+            .filter(|span| span.is_defined())
+            .filter_map(|span| {
+                let at = span.location(composed);
+                Some((span.to_range()?.len(), line_origin(body, at.line_number), at.line_position))
+            })
+            .collect();
+        let in_body = origins
+            .iter()
+            .filter_map(|&(len, origin, col)| match origin {
+                LineOrigin::Body(line) => Some((len, line, col)),
+                _ => None,
+            })
+            .min();
+        if let Some((_, line, col)) = in_body {
+            let message = explain_error(body, LineOrigin::Body(line), &message);
+            return BodyError { line: Some(line), col: Some(col), message };
+        }
+        if let Some(module) = origins.iter().map(|o| o.1).find(|o| matches!(o, LineOrigin::Module(..))) {
+            let LineOrigin::Module(name, _) = module else { unreachable!() };
+            let import = body.lines().position(|l| l.trim_start().starts_with("#import") && l.contains(name));
+            let message = explain_error(body, module, &message);
+            return BodyError { line: import.map(|i| i as u32 + 1), col: import.map(|_| 1), message };
+        }
+        BodyError {
+            line: None,
+            col: None,
+            message: format!("{message} (in the engine's wrapper around the shader: check `fn effect`'s signature)"),
+        }
+    }
+}
+
+/// naga's validation errors say what's wrong only down their `source` chain.
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut message = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        message.push_str(": ");
+        message.push_str(&c.to_string());
+        cause = c.source();
+    }
+    message
+}
+
 /// Parse a body once: compose ([`compose_shader`] + the entries it needs), parse, and
-/// validate for the analyses. `Err` is naga's parse error with the composed source it
-/// spans (line mapping: [`prelude_newlines`]).
-pub fn parse_effect(body: &str) -> std::result::Result<ParsedEffect, (naga::front::wgsl::ParseError, String)> {
+/// validate. Either failing refuses the body ([`ShaderRefusal`]): wgpu validates the
+/// same module, so a body that passes here is one the device accepts. The validator
+/// runs with `Capabilities::empty()`; the engine's device (`Features::empty()`, render
+/// rule 1) adds only the downlevel cube-array and per-sample-shading capabilities,
+/// which no effect uses, so this matches what the engine compiles on every backend.
+pub fn parse_effect(body: &str) -> std::result::Result<ParsedEffect, ShaderRefusal> {
     // Text detection (comment-free, `effects::check_memory`) decides the entry before
     // the one parse; an `update` of the wrong shape is a load error there.
     let memory = crate::effects::check_memory(body).unwrap_or(false);
@@ -144,12 +243,15 @@ pub fn parse_effect(body: &str) -> std::result::Result<ParsedEffect, (naga::fron
     }
     let module = match naga::front::wgsl::parse_str(&source) {
         Ok(m) => m,
-        Err(e) => return Err((e, source)),
+        Err(e) => return Err(ShaderRefusal { error: NagaRefusal::Parse(e), source }),
     };
-    let mask_used = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+    let info = match naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module)
-        .ok()
-        .is_some_and(|info| effect_mask_used(&module, &info));
+    {
+        Ok(info) => info,
+        Err(e) => return Err(ShaderRefusal { error: NagaRefusal::Invalid(Box::new(e)), source }),
+    };
+    let mask_used = effect_mask_used(&module, &info);
     Ok(ParsedEffect { source, module, memory, slots, prepare, blur_source, mask_used })
 }
 
@@ -204,7 +306,7 @@ impl EffectSource {
     /// The parse, made on the first call. `Err` is naga's message, emitted.
     pub fn parsed(&self) -> std::result::Result<&Arc<ParsedEffect>, &str> {
         self.parsed
-            .get_or_init(|| parse_effect(&self.body).map(Arc::new).map_err(|(e, src)| e.emit_to_string(&src)))
+            .get_or_init(|| parse_effect(&self.body).map(Arc::new).map_err(|r| r.emit()))
             .as_ref()
             .map_err(String::as_str)
     }
@@ -232,7 +334,7 @@ pub(crate) fn build_effect_pipeline(
         } else {
             ""
         };
-        anyhow::anyhow!("WGSL parse failure in {label}: {msg}{hint}")
+        anyhow::anyhow!("WGSL refused in {label}: {msg}{hint}")
     })?;
     let (memory, slots) = (parsed.memory, parsed.slots);
 

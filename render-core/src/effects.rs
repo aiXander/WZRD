@@ -957,6 +957,9 @@ pub struct EffectRegistry {
     /// A body `effect.upsert` just validated (its one parse, shader-memory P0),
     /// taken by the next load of a file with exactly that text.
     primed: Option<Arc<EffectSource>>,
+    /// Why a folder on disk didn't load (a bad descriptor), by effect name: a
+    /// scene naming it then hears the reason instead of "unknown effect".
+    load_errors: HashMap<String, String>,
 }
 
 impl EffectRegistry {
@@ -967,6 +970,7 @@ impl EffectRegistry {
             file_mtimes: HashMap::new(),
             gone: HashSet::new(),
             primed: None,
+            load_errors: HashMap::new(),
         };
         for d in built_in_defs() {
             r.effects.insert(d.name.clone(), d);
@@ -1041,6 +1045,7 @@ impl EffectRegistry {
                     if let EffectKind::User { pipeline_key, .. } = &def.kind {
                         changed.push(pipeline_key.clone());
                     }
+                    self.load_errors.remove(&name);
                     self.effects.insert(name, def);
                     if let Some(m) = mtime {
                         self.file_mtimes.insert(shader_path, m);
@@ -1052,12 +1057,28 @@ impl EffectRegistry {
                         name,
                         shader_path.display()
                     );
+                    self.load_errors.insert(name, format!("{err:#}"));
                 }
             }
         }
         self.mark_gone(&seen);
         self.primed = None;
         changed
+    }
+
+    /// What effect `name` would load as with this body and `descriptor` (`None` keeps
+    /// the descriptor on disk), built without touching disk: `effect.upsert` checks a
+    /// write against the scenes before making it, and a descriptor the loader would
+    /// skip is refused there instead of logged after the files changed.
+    pub fn candidate(&self, name: &str, wgsl: Arc<EffectSource>, descriptor: Option<&Value>) -> Result<EffectDef> {
+        let dir = self.effects_dir.as_ref().context("no effects directory bound")?.join(name);
+        let (shader_path, descriptor_path) = (dir.join("shader.wgsl"), dir.join("descriptor.json"));
+        let descriptor = match descriptor {
+            Some(v) => Some(serde_json::from_value(v.clone()).context("parsing the descriptor")?),
+            None if descriptor_path.exists() => Some(read_descriptor(&descriptor_path)?),
+            None => None,
+        };
+        user_effect_def(name, wgsl, descriptor, &shader_path, &descriptor_path)
     }
 
     /// Hand the next rescan a body already parsed (`effect.upsert` validated it
@@ -1090,10 +1111,10 @@ impl EffectRegistry {
     }
 
     pub fn resolve_named(&self, name: &str) -> Result<EffectDef> {
-        self.effects
-            .get(name)
-            .cloned()
-            .ok_or_else(|| anyhow!("unknown effect {:?}", name))
+        self.effects.get(name).cloned().ok_or_else(|| match self.load_errors.get(name) {
+            Some(why) => anyhow!("effect {name:?} didn't load: {why}"),
+            None => anyhow!("unknown effect {:?}", name),
+        })
     }
 
     /// §5.5 `effect.describe` payload — one named effect, or the full
@@ -1413,15 +1434,31 @@ fn load_user_effect(
         Some(p) => p,
         None => EffectSource::new(text),
     };
-    let (inputs, declared_bounds, (description, brief, audio), declared_memory) = if descriptor_path.exists() {
-        let raw = fs::read_to_string(descriptor_path)
-            .with_context(|| format!("reading {}", descriptor_path.display()))?;
-        let parsed: DescriptorFile = serde_json::from_str(&raw)
-            .with_context(|| format!("parsing {}", descriptor_path.display()))?;
-        let notes = (parsed.description, parsed.brief, parsed.audio);
-        (parse_inputs(parsed.inputs)?, parsed.bounds, notes, parsed.memory)
-    } else {
-        (Vec::new(), None, (None, None, None), None)
+    let descriptor = descriptor_path.exists().then(|| read_descriptor(descriptor_path)).transpose()?;
+    user_effect_def(name, wgsl, descriptor, shader_path, descriptor_path)
+}
+
+fn read_descriptor(path: &Path) -> Result<DescriptorFile> {
+    let raw = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))
+}
+
+/// A user effect's definition from its body and descriptor, wherever they come from:
+/// the files on disk ([`load_user_effect`]) or an upsert not yet written
+/// ([`EffectRegistry::candidate`]). The paths name the files in errors and the key.
+fn user_effect_def(
+    name: &str,
+    wgsl: Arc<EffectSource>,
+    descriptor: Option<DescriptorFile>,
+    shader_path: &Path,
+    descriptor_path: &Path,
+) -> Result<EffectDef> {
+    let (inputs, declared_bounds, (description, brief, audio), declared_memory) = match descriptor {
+        Some(parsed) => {
+            let notes = (parsed.description, parsed.brief, parsed.audio);
+            (parse_inputs(parsed.inputs)?, parsed.bounds, notes, parsed.memory)
+        }
+        None => (Vec::new(), None, (None, None, None), None),
     };
     check_i_params(&wgsl, &inputs).with_context(|| format!("{}", descriptor_path.display()))?;
     let memory = check_memory(&wgsl).with_context(|| format!("{}", shader_path.display()))?;

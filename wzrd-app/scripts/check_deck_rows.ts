@@ -10,7 +10,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(sorted(a)) === JSON.stri
 
 let bad = 0;
 for (const v of vectors.fileRow) {
-  const got = fileRow(v.target, v.rows, v.targets);
+  const got = fileRow(v.target, v.rows, v.targets, v.used ?? []);
   if (!same(got, v.out)) {
     bad++;
     console.error(`fileRow: ${v.why}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(v.out)}`);

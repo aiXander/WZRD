@@ -31,8 +31,8 @@ mod preview;
 
 pub(crate) use effect_shader::build_effect_pipeline;
 pub use effect_shader::{
-    compose_shader, explain_error, lib_module_names, lib_sources, line_origin, parse_effect, prelude_newlines, EffectPipeline, EffectSource,
-    LineOrigin, ParsedEffect,
+    compose_shader, explain_error, lib_module_names, lib_sources, line_origin, parse_effect, prelude_newlines, BodyError, EffectPipeline,
+    EffectSource, LineOrigin, ParsedEffect, ShaderRefusal,
 };
 pub(crate) use preview::wall_luma;
 pub use preview::{

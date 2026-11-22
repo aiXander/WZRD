@@ -25,6 +25,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from collections import deque
@@ -408,7 +409,7 @@ def _fmt_param(value: Any) -> str:
     if isinstance(value, list):
         return "[" + ",".join(f"{v:g}" if isinstance(v, (int, float)) else str(v) for v in value) + "]"
     if isinstance(value, float):
-        return f"{value:g}"
+        return f"{value:.4g}"
     return str(value)
 
 
@@ -490,6 +491,55 @@ def _layer_labels(scene_dir: Optional[str]) -> dict[str, str]:
     return {k: v["label"] for k, v in (rows or {}).items() if isinstance(v, dict) and isinstance(v.get("label"), str)}
 
 
+def _layer_id(name: str, layers: list[dict], labels: dict[str, str]) -> Optional[str]:
+    """The id of the layer the agent means: an id as it is, else the one layer the operator
+    gave that name (the read shows both, and the operator says the name). None: no such layer,
+    or the name is on two."""
+    ids = [lay.get("id") for lay in layers]
+    if name in ids:
+        return name
+    hits = [i for i in ids if i in labels and _name_key(labels[i]) == _name_key(name)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _no_layer(name: str, layers: list[dict], labels: dict[str, str]) -> ToolError:
+    known = ", ".join(_labelled(lay.get("id"), labels) for lay in layers) or "none"
+    return ToolError(f"no one layer has the id or name {name!r}; layers: {known}")
+
+
+def _select_ids(select: dict, pack: dict) -> dict:
+    """`select` with a region named by its label turned into its id. A region or group that
+    doesn't exist is refused with what does (the engine's own refusal lists nothing)."""
+    regions, groups = pack.get("regions", []), [g["id"] for g in pack.get("groups", [])]
+    out = dict(select)
+    region, group = out.get("region"), out.get("group")
+    if isinstance(region, str) and not any(r["id"] == region for r in regions):
+        key = _name_key(region)
+        hits = [r["id"] for r in regions if key and _name_key(r.get("label") or "") == key]
+        if len(hits) != 1:
+            known = ", ".join(r["id"] + (f" {r['label']!r}" if r.get("label") else "") for r in regions)
+            raise ToolError(f"select: no one region has the id or label {region!r}. Regions: {known or 'none'}; "
+                            f"groups: {', '.join(groups) or 'none'} (several regions at once: a group, set_groups)")
+        out["region"] = hits[0]
+    if isinstance(group, str) and group not in groups:
+        raise ToolError(f"select: no group {group!r}. Groups: {', '.join(groups) or 'none'} (make one with set_groups)")
+    return out
+
+
+def _fmt_overrides(ov: dict) -> str:
+    """A layer's leg overrides as the desk shows them: the mixer (`@mute` / `@solo` / `@opacity`,
+    actions.ts `MIX`) in words, then the knobs the operator holds. "" when none."""
+    def num(v: Any) -> str:
+        return f"{v:g}" if isinstance(v, (int, float)) else str(v)
+    words = [w for k, w in (("@mute", "MUTED"), ("@solo", "SOLO")) if (ov.get(k) or 0) > 0.5]
+    if "@opacity" in ov:
+        words.append(f"opacity={num(ov['@opacity'])}")
+    held = [f"{k}={num(v)}" for k, v in ov.items() if not k.startswith("@")]
+    if held:
+        words.append("knobs held: " + ", ".join(held))
+    return f" [{'; '.join(words)}]" if words else ""
+
+
 def _render_layers(
     scene: dict, pack: dict, overrides: dict, depth: str, ids: Optional[list[str]],
     labels: Optional[dict[str, str]] = None,
@@ -497,8 +547,10 @@ def _render_layers(
     labels = labels or {}
     layers = normalize_scene(scene).get("layers", [])
     bpm = (scene.get("transport") or {}).get("bpm", 120)
+    post = ", ".join(str(p.get("effect") if isinstance(p.get("effect"), str) else "(inline wgsl)")
+                     for p in scene.get("post") or [])
     lines = [
-        f"scene: transport.bpm={bpm} | layers={len(layers)} | post={len(scene.get('post', []))}"
+        f"scene: transport.bpm={bpm} | layers={len(layers)} | post (over the whole canvas)=[{post}]"
     ]
     for layer in layers:
         # ids also take the operator's names for layers.
@@ -525,15 +577,9 @@ def _render_layers(
             effect_name = f"{stage.get('id')}:{stage_name}({stage_params}) → {effect_name}"
         params = layer.get("params") or {}
         pdesc = ", ".join(f"{k}={_fmt_param(v)}" for k, v in params.items())
-        ov = overrides.get(layer.get("id"), {})
-        ovdesc = (
-            " [overridden: " + ", ".join(f"{k}={v:g}" for k, v in ov.items()) + "]"
-            if ov
-            else ""
-        )
         lines.append(
             f"  {layer.get('id')}{named}: {sel_desc} → [{shown or 'NO MATCH'}] → "
-            f"{effect_name}({pdesc}){ovdesc}"
+            f"{effect_name}({pdesc}){_fmt_overrides(overrides.get(layer.get('id'), {}))}"
         )
     if len(layers) == 0:
         lines.append("  (no layers — scene is empty; use upsert_layer)")
@@ -1000,6 +1046,23 @@ def _same_but_order(a: str, b: str) -> bool:
     return x == y
 
 
+async def _masters_line() -> Optional[str]:
+    """The wall's masters, read-only: they explain "too dim" / "too slow" before any dial does. The
+    operator's alone (no agent tool writes them, ever); None when the engine has none to report."""
+    try:
+        m = await _client.request("master.list")
+    except ToolError:
+        return None
+    live = (m or {}).get("live") or {}
+    if not live:
+        return None
+    dials = [f"{k}={live[k]:g}" for k in ("brightness", "speed", "saturation", "audioListen")
+             if isinstance(live.get(k), (int, float))]
+    dials += [f"{k}={m[k]:g}" for k in ("wallCorrection", "clipFade") if isinstance(m.get(k), (int, float))]
+    return ("masters on the wall (the operator's, read-only: they scale everything above; never "
+            "compensate for them in a layer): " + " ".join(dials))
+
+
 async def _wall_section(design: dict, pack: dict, ids: Optional[list[str]], labels: dict[str, str]) -> Optional[str]:
     """What the audience sees now: the live leg's layers as one-liners (show-room D12). Read-only:
     the wall is the operator's. None on a one-leg engine (headless: what plays is the design)."""
@@ -1010,13 +1073,42 @@ async def _wall_section(design: dict, pack: dict, ids: Optional[list[str]], labe
     if not live.get("json"):
         return None
     head = "on the wall (the live leg; read-only: the operator fires and TAKEs, agents never write it):"
+    # The wall's own mixer and held knobs: the audience sees these, not the design's.
+    try:
+        wall_ov = (await _client.request("param.list", {"leg": "live"})).get("overrides", {})
+    except ToolError:
+        wall_ov = {}
     if live["json"] == design.get("json") or _same_but_order(live["json"], design.get("json") or ""):
-        return f"{head} the same as the design above (nothing cued)"
+        mix = [f"  {layer}:{d}" for layer, ov in wall_ov.items() if (d := _fmt_overrides(ov))]
+        return "\n".join([f"{head} the same layers as the design above (nothing cued)"
+                          + ("; the wall's mixer and held knobs:" if mix else ""), *mix])
     try:
         scene = json.loads(live["json"])
     except ValueError:
         return None
-    return f"{head}\n" + _render_layers(scene, pack, {}, "digest", ids, labels).replace("\n", "\n  ")
+    return f"{head}\n" + _render_layers(scene, pack, wall_ov, "digest", ids, labels).replace("\n", "\n  ")
+
+
+def _library_offline(find: Optional[str], ids: Optional[list[str]], depth: str) -> str:
+    """A library-only read with the app closed: the same catalog, index and specs, off the
+    effects folder (`_library_catalog`). Built-ins have no descriptor on disk, so they are ids only."""
+    catalog = _library_catalog()
+    head = f"engine: not running (the app is closed); the effect library as it is on disk ({stills.effects_library()})"
+    if not ids:
+        return f"{head}\n\n" + (_find_effects(catalog, find) if find else _render_effect_index(catalog))
+    by_name = {e["name"]: e for e in catalog if e.get("kind") == "user"}
+    by_label = {_name_key(label): fx for fx, label in _effect_labels().items()}
+    sections = [head]
+    for n in ids:
+        desc = by_name.get(by_label.get(_name_key(n), n))
+        if desc is None:
+            raise ToolError(f"no shader '{n}' in the library on disk (built-ins need the engine); "
+                            "scope=['effects'] lists the ids")
+        if depth == "full":
+            with open(os.path.join(stills.effects_library(), desc["name"], "shader.wgsl")) as f:
+                desc = {**desc, "wgsl": f.read()}
+        sections.append(_render_effect_full(desc) if depth == "full" else _render_effect_spec(desc))
+    return "\n\n".join(sections)
 
 
 @_engine_tool("Read engine scene", read_only=True)
@@ -1028,7 +1120,9 @@ async def get_scene_context(
     find: Optional[str] = None,
 ) -> str:
     """Read the engine's scene as it is now, the operator's UI edits included
-    (engine memory, never disk). Call it first on every operator command.
+    (engine memory, never disk). Call it first on every operator command: with
+    no arguments the first time, then with `since_rev` (the reply's last line
+    gives the call), which returns only the facets that changed.
 
     No arguments = the orient read: every region with its labels and groups;
     every design layer as a one-liner with its resolved targets and, in quotes,
@@ -1044,12 +1138,12 @@ async def get_scene_context(
     enough to pick one and set it. scope=["effects"] alone lists every id by
     picker section.
 
-    Later reads: `since_rev` (the rev a previous call returned) leaves out the
-    facets unchanged since then; after an engine restart or ring wrap you get
-    the full digest with a note. `scope` narrows to facets. `ids` drills:
-    scope=["effects"], ids=["caustics"] → what it's for, its audio dial and each
-    dial's details (ids also take the operator's names). depth="full" needs a
-    scope: on effects (with ids) it adds the WGSL, on layers each layer's JSON.
+    After an engine restart or ring wrap a `since_rev` read is the full digest
+    with a note. `scope` narrows to facets. `ids` drills: scope=["effects"],
+    ids=["caustics"] → what it's for, its audio dial and each dial's details
+    (ids also take the operator's names). depth="full" needs a scope: on effects
+    (with ids) it adds the WGSL, on layers each layer's JSON. Library reads
+    (find, scope=["effects"]) also work with the app closed, from disk.
     """
     scopes = list(scope) if scope else ["effects"] if find else list(_FACETS)
     for s in scopes:
@@ -1066,7 +1160,12 @@ async def get_scene_context(
             "Without depth, scope=['effects'], ids=[…] gives the specs without the code."
         )
 
-    await _client.ensure_connected()
+    try:
+        await _client.ensure_connected()
+    except ToolError as exc:
+        if scopes != ["effects"]:
+            raise ToolError(f"{exc} Only the effect library reads without it: find=\"…\" or scope=['effects'].") from exc
+        return _library_offline(find, ids, depth)
     state = await _client.request("scene.getState", {})
 
     # Change ring (authoritative backfill; also drives since_rev elision).
@@ -1118,6 +1217,8 @@ async def get_scene_context(
         wall = await _wall_section(state, pack, ids, labels)
         if wall:
             sections.append(wall)
+        if masters := await _masters_line():
+            sections.append(masters)
         sections.append(_render_clips(state.get("scene_dir"), depth))
 
     if "effects" in scopes:
@@ -1148,6 +1249,8 @@ async def get_scene_context(
                     sections.append(
                         f"effects in the design now (a `map` dial picks a surface map: {_map_choices()}):\n"
                         + "\n".join(_render_effect_spec(e, in_use[e["name"]], map_choices=False) for e in used))
+                sections.append(_library_summary(catalog))
+            elif not scope:  # a since_rev read where only the library moved: the change lines above name what
                 sections.append(_library_summary(catalog))
             else:
                 sections.append(_render_effect_index(catalog))
@@ -1188,6 +1291,8 @@ async def get_scene_context(
             )
         sections.append("\n".join(lines))
 
+    if "layers" in scopes and not ids and isinstance(_client.rev, int):
+        sections.append(f"next read: get_scene_context(since_rev={_client.rev}) returns only what changed after this one")
     return "\n\n".join(sections)
 
 
@@ -1207,7 +1312,7 @@ async def upsert_layer(
     TAKE, and mid-set the design is their cue space (deliver with add_to_deck).
 
     `layer` is the whole layer: {"select": {...}, "effect": "name", "params":
-    {...}} (its id comes from `id`). The reply carries the probe verdict, and a
+    {...}} (its id comes from `id`; a region is its id or its label). The reply carries the probe verdict, and a
     thumbnail of the design composite when shaders were rebuilt: read it before
     reporting success.
 
@@ -1229,9 +1334,17 @@ async def upsert_layer(
     except (KeyError, ValueError) as exc:
         raise ToolError(f"scene state unreadable: {exc}")
     base_rev = state.get("rev")
+    layers = scene.setdefault("layers", [])
+    labels = _layer_labels(state.get("scene_dir"))
+    named = _layer_id(id, layers, labels)
+    if named and named != id:  # never guess between "replace their layer" and "a new layer with that id"
+        raise ToolError(f"{id!r} is the operator's name for layer '{named}': pass id='{named}' to replace it, "
+                        "or another id for a new layer")
     new = dict(layer)
     new["id"] = id
-    layers = scene.setdefault("layers", [])
+    select = new.get("select")
+    if isinstance(select, dict) and (select.get("region") or select.get("group")):
+        new["select"] = _select_ids(select, await _client.request("pack.info"))
     replaced = False
     for i, existing in enumerate(layers):
         if existing.get("id") == id:
@@ -1272,7 +1385,7 @@ async def set_params(
 ) -> list:
     """Change some dials of ONE design layer and keep everything else (facet: layers):
     "slower", "warmer", "put the bloom on the kick" without restating the layer.
-    Dial names are checked against the effect's (get_scene_context lists the
+    `layer` is its id or the operator's name for it. Dial names are checked against the effect's (get_scene_context lists the
     dials of every effect the design plays). Same compare-and-swap write and probe verdict as upsert_layer;
     to change the effect, the target or the stages, use upsert_layer.
 
@@ -1284,9 +1397,11 @@ async def set_params(
     except (KeyError, ValueError) as exc:
         raise ToolError(f"scene state unreadable: {exc}")
     layers = scene.get("layers", [])
-    target = next((lay for lay in layers if lay.get("id") == layer), None)
-    if target is None:
-        raise ToolError(f"no layer with id {layer!r}; layers: {[lay.get('id') for lay in layers]}")
+    labels = _layer_labels(state.get("scene_dir"))
+    asked, layer = layer, _layer_id(layer, layers, labels)
+    if layer is None:
+        raise _no_layer(asked, layers, labels)
+    target = next(lay for lay in layers if lay.get("id") == layer)
     if not params:
         raise ToolError("params is empty: name at least one dial")
     stages = {s.get("id"): s for s in target.get("stages") or []}
@@ -1327,16 +1442,16 @@ async def set_params(
 
 @_engine_tool("Remove layer", destructive=True, idempotent=True)
 async def remove_layer(id: str) -> list:
-    """Remove one layer from the design scene by id (facet: layers)."""
+    """Remove one layer from the design scene, by id or the operator's name for it (facet: layers)."""
     state = await _client.request("scene.getState", {})
     scene = normalize_scene(json.loads(state["json"]))
     base_rev = state.get("rev")
     layers = scene.get("layers", [])
-    kept = [layer for layer in layers if layer.get("id") != id]
-    if len(kept) == len(layers):
-        available = [layer.get("id") for layer in layers]
-        raise ToolError(f"no layer with id {id!r}; layers: {available}")
-    scene["layers"] = kept
+    labels = _layer_labels(state.get("scene_dir"))
+    asked, id = id, _layer_id(id, layers, labels)
+    if id is None:
+        raise _no_layer(asked, layers, labels)
+    scene["layers"] = [layer for layer in layers if layer.get("id") != id]
     result = await _client.request(
         "scene.load",
         {"json": json.dumps(scene, indent=2), "base_rev": base_rev},
@@ -1345,12 +1460,104 @@ async def remove_layer(id: str) -> list:
     return _apply_reply(result, f"layer '{id}' removed")
 
 
+def _effect_files(path: str) -> tuple[str, Optional[dict]]:
+    """`upsert_effect(path=…)`: a folder holding `shader.wgsl` (+ `descriptor.json`), or a
+    `.wgsl` file (its folder's `descriptor.json` comes along when there is one). A relative
+    path is the open show's."""
+    from pathlib import Path
+
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        p = project.project_dir(project.active_show()) / p if project.active_show() else p.resolve()
+    shader = p / "shader.wgsl" if p.is_dir() else p
+    if not shader.is_file() or shader.suffix != ".wgsl":
+        raise ToolError(f"path= {path}: no shader there (a folder with shader.wgsl, or a .wgsl file)")
+    desc = shader.parent / "descriptor.json"
+    try:
+        return shader.read_text(), json.loads(desc.read_text()) if desc.is_file() else None
+    except ValueError as exc:
+        raise ToolError(f"path= {path}: {desc} isn't valid JSON: {exc}") from exc
+
+
+def _library_catalog() -> list[dict]:
+    """`effect.describe`'s catalog read off the effects library folder, for when the app is
+    closed: every folder with a shader (its descriptor's prose), plus the built-ins."""
+    root = stills.effects_library()
+    try:
+        names = sorted(n for n in os.listdir(root) if os.path.isfile(os.path.join(root, n, "shader.wgsl")))
+    except OSError:
+        names = []
+    out = [{"name": n, "kind": "builtin"} for n in stills.BUILT_INS]
+    for n in names:
+        try:
+            d = stills.library_descriptor(n, "")
+        except ValueError:  # a broken descriptor: still a taken id
+            d = {}
+        out.append({**(d if isinstance(d, dict) else {}), "name": n, "kind": "user"})
+    return out
+
+
+_KEEP_DIALS = ("keep every dial a saved layer passes: retire one with \"widget\": \"hidden\" (the shader "
+               "may ignore it), or ship the new look under a new id")
+
+
+async def _upsert_offline(name: str, wgsl: str, descriptor: Optional[dict], role: str) -> list:
+    """The app is closed: compile `name` with `render-core --still` on the open show (the
+    show's own layers that run it, else one layer on every region) from a scratch copy of the
+    library, and write the files into the library only when that passes."""
+    import tempfile
+    from pathlib import Path
+
+    from .media_tools import _design_scene
+
+    scene, scene_dir, _ = await _design_scene()
+    library = Path(stills.effects_library())
+    work = Path(tempfile.mkdtemp(prefix="wzrd_upsert_"))
+    try:
+        for entry in library.iterdir() if library.is_dir() else []:
+            if entry.name != name and entry.is_dir():
+                (work / entry.name).symlink_to(entry)
+        (work / name).mkdir()
+        (work / name / "shader.wgsl").write_text(wgsl)
+        old = library / name / "descriptor.json"
+        if descriptor is not None:
+            (work / name / "descriptor.json").write_text(json.dumps(descriptor, indent=2))
+        elif old.is_file():
+            (work / name / "descriptor.json").write_text(old.read_text())
+        layers = [lay for lay in scene.get("layers") or [] if _layer_uses(lay, name)]
+        chosen = layers or [{"id": f"upsert_{name}", "select": {"all": True}, "effect": name, "params": {}}]
+        try:
+            report = await stills.render(stills.piece(scene, chosen, scene_dir, drop=stills.FADERS),
+                                         scene_dir, [1.0], effects=str(work), surface=0.0)
+        except stills.StillFailed as exc:
+            hint = f" ({_KEEP_DIALS})" if "has no param" in str(exc) else ""
+            raise ToolError(f"{role} '{name}' not saved (nothing was written): {exc}{hint}") from exc
+        (library / name).mkdir(parents=True, exist_ok=True)
+        (library / name / "shader.wgsl").write_text(wgsl)
+        if descriptor is not None:
+            (library / name / "descriptor.json").write_text(json.dumps(descriptor, indent=2))
+    finally:
+        await asyncio.to_thread(shutil.rmtree, work, True)
+    on = f"the show's layer(s) {', '.join(lay['id'] for lay in layers)}" if layers else "every region at default dials"
+    out: list = [f"{role} '{name}' saved to the effects library. The app is closed: it compiled offline on "
+                 f"{on} (frame at 1 s below); no probe band was measured, the app probes it when a design "
+                 "layer picks it up. Look further with view_media([\"effect:<id>\"], at=[…])."]
+    if report.get("images"):
+        import io
+
+        buf = io.BytesIO()
+        report["images"][0].save(buf, "JPEG", quality=80)
+        out.append(Image(data=buf.getvalue(), format="jpeg"))
+    return out
+
+
 @_engine_tool("Upsert WGSL effect", idempotent=True)
 async def upsert_effect(
     name: str,
-    wgsl: str,
+    wgsl: Optional[str] = None,
     descriptor: Annotated[Optional[dict[str, Any]], Field(json_schema_extra=_DESCRIPTOR_SCHEMA)] = None,
     update: Annotated[bool, Field(description="True to change the existing shader with this id. False creates a new one and refuses an id that's taken.")] = False,
+    path: Annotated[Optional[str], Field(description="Instead of wgsl/descriptor: a folder holding shader.wgsl (+ descriptor.json), or a .wgsl file. Iterate on files there and pass the path, not the text.")] = None,
 ) -> list:
     """Write or update a shader in the library every show shares (facet: effects).
 
@@ -1375,20 +1582,36 @@ async def upsert_effect(
     from the bright parts", "description": "…", "audio": "gain (a kick flares
     the embers)", "inputs": [{"name": "rate", "type": "float", "default": 1.0,
     "min": 0, "max": 8}, {"name": "tint", "type": "color", "default": "#ffffff"}]}.
+    Or pass `path` instead of both.
 
-    The shader is validated first: a broken one returns line-mapped errors and
-    writes nothing. When a design layer uses the effect, the design is
-    re-applied and probed, and the reply carries the verdict (green / yellow /
-    orange = the operator's cost cue for this effect alone; red = refused, it
-    can't hold 30 fps even alone: simplify) and a thumbnail of the design
-    composite (one frame; black for a clip effect). A memory shader (one that
-    defines `fn update(uv)`) is judged by a 10 s film instead: frames at 1, 3
-    and 10 s and one line `memory: steady | grows | dies | blew up`; anything
-    but steady is a bug to fix. With no design layer on it (always, mid-set: the
-    design is the operator's), look with view_media(["effect:<id>"], at=[…]):
-    frames, `lit` and a memory's diagnosis, off the draft.
+    Nothing is written when the shader or descriptor is refused: a type or parse
+    error comes back with its line; a descriptor that drops or renames a dial a
+    saved layer still passes is refused naming the layer (retire a dial with
+    "widget": "hidden" instead, or use a new id). When a design layer uses the
+    effect, the design is re-applied and probed, and the reply carries the
+    verdict (green / yellow / orange = the operator's cost cue for this effect
+    alone; red = refused, it can't hold 30 fps even alone: simplify) and a
+    thumbnail of the design composite (one frame; black for a clip effect). A
+    memory shader (one that defines `fn update(uv)`) is judged by a 10 s film
+    instead: frames at 1, 3 and 10 s and one line `memory: steady | grows | dies
+    | blew up`; anything but steady is a bug to fix. With no design layer on it
+    (always, mid-set: the design is the operator's) the draft is left alone: look
+    with view_media(["effect:<id>"], at=[…]). With the app closed, the shader is
+    compiled offline on the open show and written to the library, unprobed.
     """
-    catalog = (await _client.request("effect.describe", {})).get("effects", [])
+    if path is not None:
+        if wgsl is not None or descriptor is not None:
+            raise ToolError("pass path= or wgsl=/descriptor=, not both")
+        wgsl, descriptor = _effect_files(path)
+    if not wgsl:
+        raise ToolError("no shader: pass wgsl= (the body) or path= (a folder with shader.wgsl, or a .wgsl file)")
+    try:
+        catalog = (await _client.request("effect.describe", {})).get("effects", [])
+        live = True
+    except ToolError:
+        if _client._conn is not None:  # the engine answered and refused: not the app being closed
+            raise
+        catalog, live = _library_catalog(), False
     if update:
         if not any(e.get("name") == name and e.get("kind") == "user" for e in catalog):
             raise ToolError(f"no shader of yours has the id '{name}', so there is nothing to update. Check the ids in get_scene_context(scope=['effects']), or leave update off to create it.")
@@ -1397,6 +1620,8 @@ async def upsert_effect(
         clash = _name_clash(name, catalog, labels)
         if clash:
             raise ToolError(f"'{name}' is taken by {_labelled(clash, labels)}. Pick another id for a new shader, or pass update=True with name='{clash}' to change that one.")
+    if not stills.is_effect_name(name):
+        raise ToolError(f"invalid effect name {name!r} — use letters, digits, _ or -")
     params: dict[str, Any] = {"name": name, "wgsl": wgsl}
     if descriptor is not None:
         descriptor = dict(descriptor)
@@ -1406,9 +1631,16 @@ async def upsert_effect(
                 if not descriptor.get(key) and old.get(key):
                     descriptor[key] = old[key]
         params["descriptor"] = descriptor
-    result = await _client.request("effect.upsert", params, timeout=20.0)
     role = "effect" if descriptor is None else "generator" if _is_generator(descriptor.get("inputs", [])) else "effect"
-    reply = _apply_reply(result, f"{role} '{name}' upserted")
+    if not live:
+        return await _upsert_offline(name, wgsl, descriptor, role)
+    result = await _client.request("effect.upsert", params, timeout=20.0)
+    if result.get("applied") is False:  # no design layer runs it (or the draft can't re-apply): draft untouched
+        reply = [f"r{result.get('rev')}: {role} '{name}' {result.get('note') or 'saved to the library'}; the "
+                 "design was not touched. Look with view_media([\"effect:<id>\"], at=[…])."
+                 + "".join(f"\nWARNING: {w}" for w in result.get("warnings") or [])]
+    else:
+        reply = _apply_reply(result, f"{role} '{name}' saved and")
     if not (descriptor or {}).get("brief") and not update:
         reply[0] += ("\nNOTE: no descriptor.brief: the catalog and the operator's picker show nothing for it. "
                      "Add one line (what it looks like) on your next update=True.")

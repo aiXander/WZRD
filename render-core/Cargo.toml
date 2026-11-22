@@ -3,6 +3,7 @@ name = "render-core"
 version = "0.1.0"
 edition = "2021"
 description = "WZRD realtime additive projection-mapping engine."
+license = "FSL-1.1-ALv2"
 rust-version = "1.87"
 
 [lib]

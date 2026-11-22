@@ -41,13 +41,14 @@ and section names, so an effect is only as findable as its `brief` and `descript
 is deferred until that stops being enough. A library-only read (`scope=["effects"]`) lists bare ids by
 section, the fallback when words find nothing. Prose (`description`, `audio`) waits for `ids=[…]`, and
 WGSL for `ids` + `depth="full"`, which refuses without ids (the whole library's source is ~140k tokens).
-The read repeats nothing: the surface-map list is printed once per section that needs it, and the
-drivers section lists only dials that move or that the operator holds (a constant dial is already in
-its layer line). The in-use specs ride only with the `layers` scope, so a crowd Maker's
+The surface-map list is printed once per section, and the drivers section lists only dials that move
+or are held. The in-use specs ride only with the `layers` scope, so a crowd Maker's
 `scope=["effects"]` read gets the library without the operator's design. Dial-only edits go through
 `set_params` (merge into one layer's params, names checked, the operator's mixer holds reported), not a
-full `upsert_layer`. Pinned by
-`test.py engine_reads`.
+full `upsert_layer`. The scene read ends on the `since_rev` call to make next (~0.4k characters instead
+of ~8k). Writes take the operator's words: their name for a layer (`_layer_id`; `upsert_layer` refuses a
+name rather than guess replace-or-create) and a region's label in `select` (`_select_ids`). Library-only
+reads fall back to the effects folder with the app closed (`_library_offline`). Pinned by `test.py engine_reads`.
 
 Tool descriptions carry only the **contract** (args, ranges, traps, cost) and
 point at a skill for craft ("load skill `image-prompting` before writing a
@@ -164,22 +165,58 @@ An agent decides only *what* to look at, never *which* look tool to use. `view_m
 URLs, `asset:` / `map:` refs, and the shader refs `layer:<id>`, `effect:<id>` (a generator on
 its own; a clip effect runs over `clip=`, a HAP/DXV .mov or PNG/JPEG filling the frame, and
 `params=` sets its dials for that look, so a shader and its dials' travel are checked without
-a design layer) and `design`. `audio={low, mid, high}` sets what a shader ref hears (default: every
+a design layer; `region=` puts it on one target, because on every region at once overlapping
+regions add up and a soft glow shows a light step along a region's box, which agents chased as a
+shader bug) and `design`. `audio={low, mid, high}` sets what a shader ref hears (default: every
 band at its peak; `{}` = silence). It returns one contact
 sheet per moving item at the moments in `at`; uneven spacing is the point, e.g. close moments
 for flicker and far ones for a memory that builds. With `on_wall` the same frames go on the show's
 wall, at the show's Wall correction (`wall_correction=` overrides; read from `session.json`). The other tools each produce something different: `check_*` give verdicts with numbers,
 and `simulate_projection` writes the wall file and saves calibration.
 
-- **Shaders render as the projector signal** (`--still --surface 0`, ½ res, `--no-cost`), and the
+- **Shaders render as the projector signal** (`--still --surface 0`, ½ res, `--no-cost` unless `cost=`), and the
   wall view goes through `WallModel` (`--simulate`, via `wall_model.simulate_frames`), the same
   path a file takes. So shaders and files get one wall report (efficiency, ΔE, per-region
   transfer). This is equivalent to `--still --surface 1`: `test.py wall_model` fails if the two diverge.
-- **Shader refs read the design scene over the engine WS** (`scene.getState`), so they need the
-  app or a headless engine. File refs don't. A `layer:` ref drops the operator's faders and crops
-  to its target's padded box. `design` keeps the scene as it is, post chain included.
+- **Shader refs read the design scene over the engine WS** (`scene.getState`, `effect.describe`).
+  With no engine (the app closed, the WS refusing: `_client._conn` still None after the failed
+  call) they fall back to the open show's `scene.json` on disk and descriptors from the effects
+  library (`stills.library_descriptor`; a built-in can't be described there), and each sheet says
+  so. An engine that answers with an error is not an outage and is never papered over. A `layer:`
+  ref drops the operator's faders and crops to its target's padded box. `design` keeps the scene
+  as it is, post chain included.
+- **`cost=` is opt-in** because the `--still` cost window (30 warm-up + 90 timed frames, clock
+  running, preview off) took a 6-moment sheet from ~1.4 s to ~3.8 s on the M2. Its `gpu_ms.total`
+  is the composite at canvas size whatever `--scale` (only the cheap final pass shrinks), the
+  median of 90 frames. Present it as a rough band, never an A/B: at its 60 fps pace the Apple GPU
+  clocks down by a drifting factor ([effects-library.md](effects-library.md) has a shader reading
+  6.9 and 11.1 ms an hour apart); compare variants with `render-core --bench` under
+  `scripts/perf_lock.py`.
+- **One failing item doesn't fail the call:** a shader that won't compile (or any item's
+  ToolError) becomes an `ERROR <ref>: …` line in its place; only a call where every item fails,
+  or a single-item call, raises.
 - **One engine render at a time per call** (a lock in `view_media`): the renders share the GPU with the wall.
 - Pinned by `test.py mcp` (`_view_media` on a fake binary; `_active_show` runs `on_wall` on the real one).
+
+## Writing a shader: `upsert_effect`
+
+The engine owns the contract (`effect.upsert`, [render-engine.md](render-engine.md) §5.10): a
+shader, descriptor or dropped dial it refuses writes nothing, and it re-applies the operator's
+draft only when a design layer runs the effect. The hub turns `applied: false` into "saved to the
+library; the design was not touched" with any `warnings` as `WARNING:` lines; a reply that reads as
+an error means nothing was written. `path=` (a folder with `shader.wgsl` + `descriptor.json`, or a
+`.wgsl` file; relative = the open show) replaces `wgsl`/`descriptor`, because agents iterating
+resent a 4–5 KB body through every call.
+
+- **With the app closed** (the same outage rule as `view_media`: `_client._conn` still None after the
+  failed `effect.describe`) the hub does it itself: the name-clash catalog comes from the effects
+  library folder + `library.json` labels (`_library_catalog`), the shader compiles through
+  `render-core --still` on the open show (`media_tools._design_scene` reads its `scene.json`;
+  `stills.piece` builds the piece) against a scratch effects folder that links every other library
+  effect beside the new one, so the show's own layers that run it are checked and a dropped dial
+  fails there. Only a pass writes `shader.wgsl` + `descriptor.json` into the library. The reply says
+  the app is closed and no probe band was measured; no memory film runs. Pinned by `test.py mcp`
+  (`_upsert_offline`, on the real binary).
 
 ## Agent surface vs the app: app-only tools
 
@@ -213,7 +250,7 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   show's `decks.json`: the one the operator named (matched ignoring case, made if
   missing), else `agent_<topic>`, else `agent_<tool of the first item>`, made at
   the end of the tabs. **Rows are layers**: an item goes to the row of the layer
-  lighting exactly its render's region (else a new dormant row), by the rule
+  lighting exactly its render's region (among several, the one this deck already fills; else a new dormant row), by the rule
   `deck_rows.py` shares with the app, over **both legs** read from the engine when it
   plays this show (draft order, wall-only layers slotted in, as `decks.ts::mergeLegs`;
   else the draft on disk: a wall-only generator row read from disk alone took clips) ([operator-ui.md](operator-ui.md) "Clip decks");
@@ -248,9 +285,16 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   `id`, `job` and `tool`, or `generator`, and its `row` (`layer:<id>`, which
   `add_to_deck(row=…)` takes back). A pick from another show reads null.
   `get_scene_context` adds a read-only "on the wall" section (`_wall_section`: the
-  live leg's layers as one-liners, from `scene.getState {leg: "live"}`; "same as
-  the design" when nothing is cued). `show_info` lists the decks (slots, NEW,
-  shown).
+  live leg's layers as one-liners, from `scene.getState {leg: "live"}`; "same
+  layers as the design" when nothing is cued), each layer tagged with that leg's
+  own mixer and held knobs from `param.list {leg}` (`_fmt_overrides`: `[MUTED;
+  SOLO; opacity=0.4; knobs held: speed=2]`), so an agent judging "too dark" sees
+  the operator's fader. The scene header names the post chain's effects rather
+  than counting them, and one read-only line gives the wall's masters
+  (`_masters_line`, from `master.list`: brightness, speed, saturation, listen,
+  wall correction, clip fade). No agent tool writes the wall, its mixer or its
+  masters (the cue-mode rule, render-engine.md "Two seats"). `show_info` lists the decks
+  (slots, NEW, shown).
 - **The agent reads a show with `show_info`**: canvas, regions (id, label,
   `source_box`), groups (each with its box), named assets, conditioning
   maps, folder map;
@@ -277,7 +321,7 @@ folder of the map up front (empty dirs don't count as content for the
 canvas lock), so Finder, Studio and the wizard see the same slots. Effects
 aren't in the map: every show shares one library
 ([effects-library.md](effects-library.md)), which `upsert_effect` writes to
-through the engine. The
+through the engine (itself, with the app closed). The
 UI's `MediaGallery` still treats a missing folder (an older show) as empty.
 
 **Surface reading** (`<show>/surface_reading.md`, `save_surface_reading`, `show_info`): the wall's named features, materials and depth, written once per show and confirmed by the operator, because every keyframe brief names real features. A plain file so the operator can edit it.
@@ -1006,7 +1050,7 @@ returning issue shows up as a regression.
 | `media_tools.py` | `view_media` (the one look tool, below), `concat_videos` (→ `wzrd/concat.py`), `make_playable` / `extract_frames` + the C3 clip helpers (→ `wzrd/clips.py`), `check_frames` (→ `wzrd/check_frames.py`: numeric clip QC — flash rate, loop seam, haze, lit share, still-vs-surface shift; thresholds and their reasons in the module docstring) |
 | `google_tools.py`, `fal_tools.py`, `pika_tools.py` | hosted models — [hosted-models.md](hosted-models.md) |
 | `engine_tools.py` | engine authoring slice — [render-engine.md](render-engine.md) §2.7 |
-| `stills.py` | a piece of the design scene (a layer, a generator alone, the whole scene) rendered offscreen by `render-core --still` from a temp folder with the show's maps + calibration; used by `view_media` and `upsert_effect`'s memory film |
+| `stills.py` | a piece of the design scene (a layer, a generator alone, the whole scene) rendered offscreen by `render-core --still` from a temp folder with the show's maps + calibration; used by `view_media`, `upsert_effect`'s memory film and its app-closed compile |
 | `project.py`, `project_tools.py` | the local project folder (a render-core scene dir), `LAYOUT`, `project.json` + canvas, which project a call uses; tools `set_project`, `import_photos` (app-only), `show_info` (the agent's read of a show: canvas, regions, assets, a region's inputs) |
 | `assets.py`, `prompts.py` | named project assets (`assets.json`, `asset:` / `map:` expansion, resolution); prompt templates (WZRD + show scope) |
 | `_text_result.py`, `_log.py`, `_keepalive.py` | result encoding; logging/errors/timing + call scope, injected params, job rows, record hook; 15 s progress pings during remote calls (all paid tools, TextureFlow included) |

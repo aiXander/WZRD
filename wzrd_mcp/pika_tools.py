@@ -109,10 +109,7 @@ async def _to_pika_url(client: httpx.AsyncClient, value: Optional[str]) -> Optio
     """Make *value* fetchable by Pika: URLs pass through, local files go up a presigned upload."""
     if not value or value.startswith(("http://", "https://")):
         return value
-    try:
-        local = await resolve_input_async(value)
-    except FileNotFoundError:
-        raise ToolError(f"input is neither a URL nor a file on this machine: {value}")
+    local = await resolve_input_async(value)
     ctype = mimetypes.guess_type(local)[0] or ""
     if ctype not in _UPLOAD_TYPES:  # Pika takes static JPEG / PNG / WebP only
         from wzrd.utils import load_upright

@@ -91,6 +91,9 @@ async def subtract_background(
     Camera drift or global flicker in the source shows up as noise across the
     whole frame: a high `mask_coverage` says so. Video scales with length and
     resolution; a still is under a second, so run it on keyframes too.
+    The light comes back at the background's size: media a model cover-cropped
+    (Pika's 1344x768 from a 1376x768 keyframe) goes back in place, never
+    stretched, the bands dark (`uncropped_from` says it happened).
 
     Args:
         media: Path or URL of the render, or a list of them. Stills and videos both work.

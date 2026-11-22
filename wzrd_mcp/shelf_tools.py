@@ -14,7 +14,7 @@
   finishes (a hub task; the job's `filing` field says what happened).
 - **Rows are layers** (show-room D4, `deck_rows.py`): an item goes to the row of the layer
   that lights exactly its render's region (scene.json's layers, then the dormant rows the
-  file keeps), else a new dormant row for that region; the same rule maps an old file's
+  file keeps; among several, the one this deck already fills), else a new dormant row for that region; the same rule maps an old file's
   target-keyed rows before anything is appended, as the app does on read.
 - **Agent groups**: `<effects library>/agent_groups.json`, which only the hub
   writes. The picker shows each group as its own section after the operator's
@@ -263,10 +263,11 @@ def _file_into(path: Path, name: str, placed: list[tuple[str, dict]], layers: li
     missing), each slot after the last filled one of its row (a target → its layer's row, D4) and marked
     NEW; a path already in the deck, or a second card of one generator on a row, is skipped. Old
     target-keyed rows are mapped first. → (added, skipped, created)."""
-    def row_of(doc: dict, target: str) -> str:
+    def row_of(doc: dict, rows: dict, target: str) -> str:
         if target == UNASSIGNED or deck_rows.row_layer(target) is not None:
             return target
-        r = deck_rows.file_row(target, deck_rows.known_rows(doc, layers), sorted(targets))
+        used = [k for k, slots in rows.items() if any(slots)]
+        r = deck_rows.file_row(target, deck_rows.known_rows(doc, layers), sorted(targets), used)
         if "create" in r:
             doc.setdefault("layers", {})[r["create"]["layer"]] = {"select": r["create"]["select"]}
         return r["row"]
@@ -284,7 +285,7 @@ def _file_into(path: Path, name: str, placed: list[tuple[str, dict]], layers: li
         gens = {(r, s["generator"]) for r, slots in rows.items() for s in slots if s and s.get("generator")}
         added, skipped = [], []
         for target, slot in placed:
-            r = row_of(doc, target)
+            r = row_of(doc, rows, target)
             item = f"{_GENERATOR}{slot['generator']}" if slot.get("generator") else slot["path"]
             if slot["path"] in where or (r, slot.get("generator")) in gens:
                 skipped.append({"item": item, "reason": f"already in deck {mine['name']!r} (row {where.get(slot['path'], r)})"})

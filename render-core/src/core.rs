@@ -1072,11 +1072,60 @@ impl Core {
         self.registry.prime(wgsl);
     }
 
-    /// §5.10 — re-apply the design scene after an `effect.upsert` so the new
-    /// pipeline is probed and the RPC reply carries the verdict (parity with
-    /// `scene.load`). When the design scene doesn't reference the effect,
-    /// the apply is pipeline-neutral and the reply returns immediately —
-    /// bind the effect to get a probe + thumbnail.
+    /// §5.10 — would writing `def` (an upsert of effect `name`, not yet on disk)
+    /// break a layer that runs it? Every layer, stage and master effect on either leg
+    /// that runs `name` must still bind its dials on the new definition; `Err` names
+    /// each one that wouldn't, and what to do instead, so the upsert can refuse before
+    /// it writes anything.
+    pub fn check_upsert_fits(&self, name: &str, def: &crate::effects::EffectDef) -> std::result::Result<(), String> {
+        let mut legs = vec![(if self.two_leg { "the wall's" } else { "the scene's" }, &self.scene)];
+        if let Some(d) = self.design.as_ref() {
+            legs.insert(0, ("design", &d.scene));
+        }
+        let declared: Vec<&str> = def.inputs.iter().map(|i| i.name()).collect();
+        let (mut dropped, mut other) = (Vec::new(), Vec::new());
+        for (leg, scene) in legs {
+            for layer in scene.layers_and_stages().filter(|l| runs_effect(l, name)) {
+                let Err(e) = crate::effects::LayerEffect::from_params(def.clone(), &layer.params) else {
+                    continue;
+                };
+                let keys = layer.params.as_object().map(|m| m.keys().filter(|k| !declared.contains(&k.as_str())));
+                let missing: Vec<String> = keys.into_iter().flatten().map(|k| format!("{k:?}")).collect();
+                let line = if missing.is_empty() {
+                    format!("{leg} layer {:?}: {e:#}", layer.id)
+                } else {
+                    format!("{leg} layer {:?} passes {}", layer.id, missing.join(", "))
+                };
+                if !dropped.contains(&line) && !other.contains(&line) {
+                    if missing.is_empty() { other.push(line) } else { dropped.push(line) }
+                }
+            }
+        }
+        if dropped.is_empty() && other.is_empty() {
+            return Ok(());
+        }
+        let mut msg = format!("effect {name:?} not saved (nothing was written):");
+        if !dropped.is_empty() {
+            msg.push_str(&format!(
+                " the new descriptor drops dials a layer still passes ({}; declared now: {declared:?}). Keep every \
+                 dial a saved layer passes, and retire one with \"widget\": \"hidden\" (the shader may ignore it): a \
+                 deleted dial makes the engine refuse every show that saved it. Or ship the new look under a new effect id.",
+                dropped.join("; ")
+            ));
+        }
+        if !other.is_empty() {
+            msg.push_str(&format!(" a layer's dials don't fit the new descriptor ({}).", other.join("; ")));
+        }
+        Err(msg)
+    }
+
+    /// §5.10 — after an `effect.upsert` wrote its files: rescan, then re-apply the
+    /// design (the operator's draft) only when a design layer runs the effect, so the
+    /// new pipeline is probed and the reply carries the verdict (parity with
+    /// `scene.load`). An effect nothing in the design runs is saved to the library
+    /// and the design is left alone. Layers that fail on their own (not on this
+    /// effect) don't turn the reply into an error: the files are written, so the
+    /// reply says so and carries their failure as a warning.
     pub fn after_effect_upsert(
         &mut self,
         name: &str,
@@ -1085,14 +1134,49 @@ impl Core {
     ) {
         let changed = self.registry.rescan_disk();
         log::info!("effect {name:?} upserted via RPC ({} pipeline(s) new)", changed.len());
+        let target = if self.two_leg { self.design.as_ref().map(|d| &d.scene) } else { Some(&self.scene) };
+        let leg = if self.two_leg { "design" } else { "scene" };
+        let used = target.is_some_and(|s| s.layers_and_stages().any(|l| runs_effect(&l, name)));
+        let broken: Vec<String> = target
+            .filter(|_| used)
+            .map(|scene| {
+                scene
+                    .layers_and_stages()
+                    .filter(|l| !runs_effect(l, name))
+                    .filter_map(|l| {
+                        let def = resolve_effect_def(&l, &self.registry);
+                        let fit = def.and_then(|def| crate::effects::LayerEffect::from_params(def, &l.params));
+                        fit.err().map(|e| format!("layer {:?}: {e:#}", l.id))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !used || !broken.is_empty() {
+            let (summary, note) = if used {
+                (format!("effect {name:?} saved; {leg} not re-applied"), format!("saved to the library; the {leg} was not re-applied"))
+            } else {
+                (format!("effect {name:?} saved (no {leg} layer uses it)"), format!("saved to the library; no {leg} layer uses it"))
+            };
+            let rev = self.changes.record(&self.bus, actor.as_str(), "effects", summary);
+            let mut body = serde_json::json!({
+                "ok": true, "name": name, "applied": false, "note": note,
+                "epoch": self.changes.epoch(), "rev": rev,
+            });
+            if !broken.is_empty() {
+                body["warnings"] = serde_json::json!([format!(
+                    "the {leg} still runs the previous version of {name:?}: other layers fail on their own, so a \
+                     re-apply would be refused ({}). Fix those layers; the next {leg} edit then loads the new version",
+                    broken.join("; ")
+                )]);
+            }
+            let _ = reply.send(Ok(body));
+            return;
+        }
         if self.two_leg {
-            let raw = self.design_raw();
-            match raw {
-                Some(raw) => {
-                    self.apply_design_scene(raw, &format!("effect:{name}"), actor, Some(reply))
-                }
+            match self.design_raw() {
+                Some(raw) => self.apply_design_scene(raw, &format!("effect:{name}"), actor, Some(reply)),
                 None => {
-                    let _ = reply.send(Err("no design scene to re-apply".into()));
+                    let _ = reply.send(Err(format!("effect {name:?} was saved, but there is no design scene to re-apply")));
                 }
             }
         } else {
@@ -1105,9 +1189,9 @@ impl Core {
                         "effects",
                         format!("effect {name:?} upserted"),
                     );
-                    serde_json::json!({ "ok": true, "name": name, "epoch": self.changes.epoch(), "rev": rev })
+                    serde_json::json!({ "ok": true, "name": name, "applied": true, "epoch": self.changes.epoch(), "rev": rev })
                 })
-                .map_err(|e| format!("{e:#}"));
+                .map_err(|e| format!("effect {name:?} was saved, but the scene rebuild failed: {e:#}"));
             let _ = reply.send(res);
         }
     }
@@ -2835,6 +2919,11 @@ fn timer_writes(timer: &mut Option<GpuTimer>, pass: GpuPass) -> Option<wgpu::Ren
     timer.as_mut().and_then(|t| t.writes(pass))
 }
 
+/// Does this layer (or stage, or master effect) run the library effect `name`?
+fn runs_effect(layer: &crate::scene::LayerSpec, name: &str) -> bool {
+    matches!(&layer.effect, crate::scene::EffectRef::Named(n) if n == name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3405,6 +3494,89 @@ mod tests {
             "@group(0) @binding(99) var<uniform> stray: vec4<f32>;\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n  return stray * mask;\n}\n",
         );
         assert!(gpu.compile_user_pipeline("guard-test-bad", &bad).is_err(), "the device refuses it");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// §5.10 `effect.upsert` against an operator's draft (agent feedback 2026-11-20/21):
+    /// a type error only naga's validator sees is refused with its line and nothing
+    /// written; a descriptor that drops a dial a draft layer still passes is refused
+    /// before disk, naming the layer and the dial; an effect no draft layer runs is
+    /// saved without re-applying the draft, so another layer's failure can't become its
+    /// error; and a used effect saved while another layer fails says so as a warning.
+    #[test]
+    fn an_upsert_refuses_what_would_break_and_never_borrows_another_layers_error() {
+        let dir = std::env::temp_dir().join(format!("wzrd-upsert-fit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (pack, effects) = (dir.join("pack"), dir.join("effects"));
+        std::fs::create_dir_all(&pack).unwrap();
+        image::GrayImage::from_pixel(64, 32, image::Luma([255])).save(pack.join("a.png")).unwrap();
+        std::fs::write(
+            pack.join("pack.json"),
+            r#"{"version":1,"projector_resolution":[64,32],"regions":[{"id":"a","mask":"a.png"}]}"#,
+        )
+        .unwrap();
+        let body = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(f_param(0u) * mask); }";
+        let dial = |name: &str| serde_json::json!({ "inputs": [{ "name": name, "type": "float", "default": 0.5 }] });
+        for fx in ["dye", "glow"] {
+            std::fs::create_dir_all(effects.join(fx)).unwrap();
+            std::fs::write(effects.join(fx).join("shader.wgsl"), body).unwrap();
+            std::fs::write(effects.join(fx).join("descriptor.json"), dial("detail").to_string()).unwrap();
+        }
+        let layer = |id: &str, fx: &str| serde_json::json!({ "id": id, "select": { "region": "a" }, "effect": fx, "params": { "detail": 0.2 } });
+        let scene = dir.join("scene.json");
+        let json = serde_json::json!({ "version": 1, "pack": "pack", "layers": [layer("a", "dye"), layer("b", "glow")] });
+        std::fs::write(&scene, json.to_string()).unwrap();
+        let cli = Cli {
+            pack: None,
+            scene,
+            effects: Some(effects.clone()),
+            display: None,
+            windowed: false,
+            no_osc: true,
+            osc_addr: "127.0.0.1:9000".parse().unwrap(),
+            ws_addr: None,
+            frame_cap_hz: 0,
+            perf: Default::default(),
+            gpu_timing: 0,
+        };
+        let mut core = Core::with_topology(&cli, true).unwrap();
+        if core.init_gpu_offscreen(64, 32, None).is_err() {
+            eprintln!("no adapter — skipping");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        }
+        let upsert = |core: &mut Core, name: &str, wgsl: &str, descriptor: Option<serde_json::Value>| {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let cmd = rpc::Command::EffectUpsert { name: name.into(), wgsl: wgsl.into(), descriptor, actor: Actor::Agent, reply: tx };
+            rpc::handle(core, EngineCommand::new(cmd));
+            settle(core);
+            rx.recv_timeout(Duration::from_secs(10)).expect("upsert replied")
+        };
+
+        // Parses, but `vec2 * vec4` is a type error: refused on its own line, nothing written.
+        let typed = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n    let p = uv * state.resolution / 2.0;\n    return vec4<f32>(p, 0.0, mask);\n}\n";
+        let err = upsert(&mut core, "ember", typed, None).unwrap_err();
+        assert!(err.contains("line 2:"), "{err}");
+        assert!(!effects.join("ember").exists(), "a refused shader wrote its folder");
+
+        // `detail` renamed while draft layer "a" passes it: refused before disk.
+        let err = upsert(&mut core, "dye", body, Some(dial("simplify"))).unwrap_err();
+        assert!(err.contains(r#"layer "a" passes "detail""#) && err.contains(r#""widget": "hidden""#), "{err}");
+        assert_eq!(std::fs::read_to_string(effects.join("dye/descriptor.json")).unwrap(), dial("detail").to_string(), "disk untouched");
+
+        // A hand edit leaves layer "a" failing on its own (the state the old upsert left behind).
+        std::fs::write(effects.join("dye/descriptor.json"), dial("simplify").to_string()).unwrap();
+        core.registry.rescan_disk();
+        let rev = core.changes.rev();
+        let saved = upsert(&mut core, "ember", body, None).expect("an unused effect saves");
+        assert_eq!((saved["applied"].clone(), saved["note"].clone()), (serde_json::json!(false), serde_json::json!("saved to the library; no design layer uses it")));
+        assert!(effects.join("ember/shader.wgsl").is_file());
+        assert_eq!(core.changes.rev(), rev + 1, "one `effects` entry, no design apply");
+
+        // "glow" is in the draft, but the draft can't re-apply: saved, the failure a warning.
+        let saved = upsert(&mut core, "glow", &format!("{body}\n"), None).expect("saved despite layer a");
+        let warning = saved["warnings"][0].as_str().unwrap_or_default();
+        assert!(saved["applied"] == false && warning.contains(r#"layer "a""#), "{saved}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

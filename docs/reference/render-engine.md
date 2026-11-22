@@ -800,7 +800,7 @@ Rules an edit must keep:
 | `probe.setThresholds {a_ms, b_ms, limit_ms?}` | inline | §2.6 cost bands, A < B < limit, ms of predicted full-res GPU time. No `limit_ms` (or the automatic one echoed back) keeps the limit automatic (two output frames). Sidecar-persisted (venue state). |
 | `led.get` / `led.set` | inline | §2.15 the LED link: `{enabled, target}`; `led.set` takes either field, refuses a target that doesn't parse, re-arms a failed tap. |
 | `probe.getThresholds` | inline | Current `{a_ms, b_ms, limit_ms, limit_auto}`. |
-| `effect.upsert {name, wgsl, descriptor?}` | queued | Refuses a name outside `[A-Za-z0-9_-]` (1–64 chars), like every command that turns an effect id into a path (`effect.remove`, `effect.thumbnail`, the shell's `read_effect`: `rpc::check_effect_name`; the hub's `file_effects` / `add_to_deck` use its Python twin `wzrd_mcp/stills.py::is_effect_name`). §2.7 verdict-in-reply: naga-validates **before** touching disk (bad WGSL → line-mapped diagnostics in the reply, nothing written), then writes `effects/<name>/`, rescans the registry (so the watcher echo of the self-write dedupes to nothing), and re-applies the design scene — the reply defers through the §2.6 probe and carries verdict + thumbnail + `{epoch, rev}` when the scene binds the effect. |
+| `effect.upsert {name, wgsl, descriptor?}` | queued | Refuses a name outside `[A-Za-z0-9_-]` (1–64 chars), like every command that turns an effect id into a path (`effect.remove`, `effect.thumbnail`, the shell's `read_effect`: `rpc::check_effect_name`; the hub's `file_effects` / `add_to_deck` use its Python twin `wzrd_mcp/stills.py::is_effect_name`). §2.7 verdict-in-reply. **Nothing touches disk until all of this passes:** naga parse + validation (a type error such as `vec2 * vec4` is refused too, line-mapped), the definition the files would load as (`EffectRegistry::candidate`: a descriptor the loader would skip is refused here, not logged after the write), and every layer, stage or master on either leg that runs the effect still binding its dials on it (`Core::check_upsert_fits`: a dropped or renamed dial a layer passes is refused naming the layer and dial; retire a dial with `"widget": "hidden"` instead, since a deleted input makes every show that saved it fail). Then it writes `effects/<name>/`, rescans (the watcher echo of the self-write dedupes to nothing), and re-applies the design **only when a design layer runs the effect** — the reply then defers through the §2.6 probe and carries verdict + thumbnail + `{epoch, rev}`. Otherwise the draft is left alone (an agent iterating mid-set rebuilt the operator's whole draft on every save): `{ok, applied: false, note}`, plus `warnings` when the design runs it but other layers fail on their own, so a re-apply would be refused — their failure is a warning, never this upsert's error. Pinned by `core::tests::an_upsert_refuses_what_would_break_and_never_borrows_another_layers_error`. |
 | `effect.remove {name}` | queued | Deletes `effects/<name>/` (name must be `[A-Za-z0-9_-]`). The registry **keeps the old definition resolvable until restart** (a scene still naming it keeps building, the live leg never goes dark) but drops it from the `effect.describe` catalog (`EffectRegistry::gone`, recomputed on every rescan from the folder names actually listed — not `Path::exists`, which a case-insensitive disk fools). |
 | `effect.thumbnail {layer, effect?, width?}` | queued | The effect library's thumbnail (the layer's own effect, or `effect` when it names one of its chain stages): renders that **design** layer's passes alone (current params, last tick's uniforms) into a scratch composite (`PassPlan::render_layer_alone`), crops to the union of its scissors, JPEG (≤ 320 px default) → `effects/<effect>/preview.jpg` (tmp + rename; the watcher's echo is a no-op — mtimes cover only shader + descriptor). Raw light: no surface photo, masters or warp. Errors for an inline effect, a built-in, or a layer drawing nothing (muted / faded / picked out). One blocking readback on the render thread, like the probe thumbnail (`probe::read_jpeg`, shared). |
 | `layer.snapshot {layer, width?, leg?, bypass?}` | queued | The same layer-alone render as `effect.thumbnail` (shared `Core::layer_jpeg`), from `leg` (default design; headless: the single leg), returned as `{jpeg_b64, width, height}` and written nowhere: the shell's `tile_thumbnail` files it as a deck tile's picture. `bypass` (ids of the layer's stages, or its own) leaves those effects and the layer's fader out of this one picture (`PassPlan::render_layer_raw`: their uniforms are patched, the named stages redrawn, then both put back and redrawn before the next frame, so neither leg ever shows it; pinned by `a_bypassed_stage_hands_its_input_on`). A clip shows its last decoded frame, so ask a leg that is rendering (an idle design leg reads black). A black picture (no channel over `BLACK_THUMB_MAX`, 8/255) is refused for both `layer.snapshot` and `effect.thumbnail`, so a retake on a clip's dark gap between shots keeps the old picture. |
@@ -900,7 +900,13 @@ inference, entry detection, the `prepare` purity check and wgpu itself
 (`ShaderSource::Naga`, wgpu feature `naga-ir`) all read it; `effect.upsert` hands its
 validation parse to the registry (`EffectRegistry::prime`). The composed source is
 ~30 KB and naga's front end dominates an edit's cost, so a new analysis reads
-`EffectSource::parsed()`, never `parse_str` again. Don't memoize by content to win
+`EffectSource::parsed()`, never `parse_str` again. `parse_effect` validates as well as parses
+(`Capabilities::empty()`: the device's `Features::empty()` adds only the downlevel cube-array and
+per-sample-shading capabilities, which no effect uses), so a body it passes is one wgpu accepts, and
+its `ShaderRefusal::locate` is the one place a naga error becomes the author's line for
+`wgsl.validate`, `effect.upsert` and `--still` alike. A folder whose descriptor fails to load is
+skipped, and a scene naming it hears why (`EffectRegistry::load_errors`), not "unknown effect".
+Don't memoize by content to win
 `edit-churn`: it alternates two bodies, so a cache would hide the per-edit cost
 (pinned by `an_upserted_body_is_parsed_once`). Every name in that prelude is reserved: a body that
 redefines one fails to parse, and the error says so (`prelude_names_are_reserved`).
@@ -1789,7 +1795,15 @@ and operates **only the design leg** — no tool takes a `leg` param. The
 human owns live feel (masters, knob overrides), the deck
 (**promote/pull**), preview source, and probe thresholds — deliberately NOT
 tools, and **no agent `promote`, ever**: the operator flipping to the UI is
-the human gate to the projector.
+the human gate to the projector. Settled with Xander (2026-11-22): agents work
+**only in cue mode**: they make shaders, effects, looks and deliveries (decks,
+picker groups, design-leg proposals) and never write anything on the wall.
+The live leg (fires, TAKE, the mixer, live dials, masters, BPM) is the
+operator's by hand, so **no agent tool for any of it**, not even one that
+only cues a tile, a mute or a tempo. Agents *see* the wall's mixer, held knobs
+and masters read-only in `get_scene_context`. And chat is for the *next* look,
+never for timing to the music: a turn (read, write, probe) takes seconds, so
+the agent surface is built to line things up ahead and never to hit a beat.
 
 **Facet taxonomy** — one vocabulary for read scope, write verbs, and change
 tags: `regions` (backed by `pack.info`), `layers` (`scene.getState` +
@@ -1825,8 +1839,8 @@ from this disk, which the MCP and engine share; apply replies surface clip
   actor params anywhere.
 - **`base_rev` CAS on `scene.load`**, checked on the render thread — a
   splice race is a prescriptive one-turn retry, never a silent clobber.
-- **Verdict-in-reply everywhere**: `effect.upsert` naga-validates first,
-  then defers its reply through the probe like `scene.load` (see §2.3). No
+- **Verdict-in-reply everywhere**: `effect.upsert` validates first,
+  then (when a design layer runs it) defers its reply through the probe like `scene.load` (see §2.3). No
   author path ever correlates via sticky `hot_reload` replay.
 - **Webview reverse-sync**: the webview subscribes to `changes` and, on any
   `actor != ui` entry, re-pulls the affected facet into the Zustand store

@@ -192,6 +192,66 @@
       "out": {
         "row": "_unassigned"
       }
+    },
+    {
+      "why": "two layers light the full frame: the row this deck already fills wins over the first one",
+      "target": "_canvas",
+      "rows": [
+        {
+          "layer": "gen_0a96a62b",
+          "select": {
+            "canvas": true
+          },
+          "dormant": false
+        },
+        {
+          "layer": "fx__canvas",
+          "select": {
+            "canvas": true
+          },
+          "dormant": false
+        }
+      ],
+      "targets": [
+        "_canvas",
+        "facade"
+      ],
+      "used": [
+        "layer:fx__canvas",
+        "_unassigned"
+      ],
+      "out": {
+        "row": "layer:fx__canvas"
+      }
+    },
+    {
+      "why": "the deck's own row only breaks ties: a scene layer still beats a dormant row the deck fills",
+      "target": "_canvas",
+      "rows": [
+        {
+          "layer": "wash",
+          "select": {
+            "canvas": true
+          },
+          "dormant": false
+        },
+        {
+          "layer": "clip__canvas",
+          "select": {
+            "canvas": true
+          },
+          "dormant": true
+        }
+      ],
+      "targets": [
+        "_canvas"
+      ],
+      "used": [
+        "layer:clip__canvas"
+      ],
+      "out": {
+        "row": "layer:wash"
+      }
     }
   ],
   "normalizeRows": [

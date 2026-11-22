@@ -119,23 +119,65 @@ def _clip_input(inputs: list[dict]) -> Optional[str]:
     return next((i.get("name") for i in inputs if i.get("type") == "image" and i.get("default") is None), None)
 
 
+_OFFLINE = "the app is closed (no live engine): rendered from the open show's scene.json on disk and the effects library"
+
+
+async def _design_scene() -> tuple[dict, str, bool]:
+    """The design scene, its folder, and whether a live engine answered. With no engine
+    (the app closed), the open show's `scene.json` from disk."""
+    import json
+
+    from .compat import normalize_scene
+    from .engine_tools import _client
+
+    try:
+        state = await _client.request("scene.getState", {"leg": "design"})
+        return normalize_scene(json.loads(state["json"])), state.get("scene_dir") or "", True
+    except ToolError:
+        show = project.active_show()
+        if _client._conn is not None or not show:  # the engine refused, or there is nothing to fall back on
+            raise
+    folder = project.project_dir(show)
+    try:
+        text = (folder / "scene.json").read_text()
+    except FileNotFoundError:
+        text = "{}"
+    try:
+        return normalize_scene(json.loads(text)), str(folder), False
+    except ValueError as exc:
+        raise ToolError(f"the app is closed and {folder / 'scene.json'} isn't valid JSON: {exc}") from exc
+
+
+async def _describe(name: str, live: bool, scene_dir: str) -> dict:
+    from . import stills
+    from .engine_tools import _client
+
+    if live:
+        return await _client.request("effect.describe", {"name": name})
+    try:
+        return await asyncio.to_thread(stills.library_descriptor, name, scene_dir)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = None,
-                       params: Optional[dict] = None, audio: Optional[dict] = None) -> _Look:
+                       params: Optional[dict] = None, audio: Optional[dict] = None,
+                       region: Optional[str] = None, cost: bool = False) -> _Look:
     """`layer:<id>`, `effect:<id>` or `design`, rendered by `render-core --still` at
     `moments` as the projector signal (surface 0). *clip* feeds a clip effect's image;
     *params* sets an `effect:` ref's dials (a layer's `params` shape), the rest default;
-    *audio* = the band levels it hears ({low, mid, high}, a missing band 0), None = all at 1."""
+    *region* puts an `effect:` ref on that target alone (else every region);
+    *audio* = the band levels it hears ({low, mid, high}, a missing band 0), None = all at 1;
+    *cost* reads the GPU cost window too."""
     import json
 
     from . import stills
-    from .compat import normalize_scene
-    from .engine_tools import _MEMORY_GLOSS, _client, _is_generator
+    from .deck_rows import select_for
+    from .engine_tools import _MEMORY_GLOSS, _is_generator
 
     if max(moments) > _SHADER_MAX_AT:
         raise ToolError(f"{ref}: moments go up to {_SHADER_MAX_AT:.0f} s (a memory shader is simulated from 0 up to the last one)")
-    state = await _client.request("scene.getState", {"leg": "design"})
-    scene = normalize_scene(json.loads(state["json"]))
-    scene_dir = state.get("scene_dir") or ""
+    scene, scene_dir, live = await _design_scene()
     layers = scene.get("layers") or []
     post, drop, box = False, stills.FADERS, None
     if ref == "design":
@@ -153,14 +195,16 @@ async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = Non
     else:
         name = ref[len("effect:"):]
         try:
-            described = await _client.request("effect.describe", {"name": name})
+            described = await _describe(name, live, scene_dir)
         except ToolError as exc:
             raise ToolError(f"{ref}: {exc}") from exc
         inputs = described.get("inputs") or []
         dials = f"dials {json.dumps(params)}, the rest default" if params else "default dials"
+        on = f"on {region}" if region else "on every region"
+        layer = {"id": f"view_{name}", "select": select_for(region) if region else {"all": True}, "effect": name}
         if _is_generator(inputs):  # it makes its own picture: a clip= is for the clip effects in the call
-            chosen = [{"id": f"view_{name}", "select": {"all": True}, "effect": name, "params": dict(params or {})}]
-            what = f"generator '{name}' on every region, {dials}"
+            layer["params"] = dict(params or {})
+            what = f"generator '{name}' {on}, {dials}"
         else:
             if not clip:
                 raise ToolError(f"{ref} is a clip effect: it needs a clip. Pass clip= (a HAP/DXV .mov or a PNG/JPEG "
@@ -169,15 +213,16 @@ async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = Non
             if Path(source).suffix.lower() not in _CLIP_EXTS:
                 raise ToolError(f"clip= {clip}: the engine plays HAP/DXV .mov clips and PNG/JPEG stills; "
                                 f"make_playable converts a video first")
-            chosen = [{"id": f"view_{name}", "select": {"all": True}, "effect": name,
-                       "params": {**(params or {}),
-                                  _clip_input(inputs) or "image": {"clip": source, "placement": "canvas", "fit": "fill"}}}]
-            what = f"clip effect '{name}' over {Path(source).name} (whole frame), {dials}"
+            placed = {"clip": source, "placement": "bounds" if region else "canvas", "fit": "fill"}
+            layer["params"] = {**(params or {}), _clip_input(inputs) or "image": placed}
+            what = f"clip effect '{name}' over {Path(source).name} ({'its box' if region else 'whole frame'}) {on}, {dials}"
+        chosen = [layer]
+        box = stills.target_box(layer, scene, scene_dir) if region else None
     try:
         report = await stills.render(
             stills.piece(scene, chosen, scene_dir, drop=drop, post=post), scene_dir, moments,
             effects=stills.effects_root(scene_dir, stills.effect_names(chosen)), surface=0.0,
-            audio=None if audio is None else tuple(float(audio.get(b, 0)) for b in _AUDIO_BANDS))
+            audio=None if audio is None else tuple(float(audio.get(b, 0)) for b in _AUDIO_BANDS), cost=cost)
     except stills.StillFailed as exc:
         raise ToolError(f"{ref}: {exc}") from exc
     frames = [np.asarray(stills.crop(im, box)) for im in report["images"]]
@@ -187,9 +232,16 @@ async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = Non
     look = _Look(f"{ref} — {what}, rendered offscreen at ½ res with {heard}"
                  + (", cropped to its box" if box else ""), frames, times, box=box, shader=True)
     look.full = [np.asarray(im) for im in report["images"]]
+    if not live:
+        look.lines.append(_OFFLINE)
     lit = [float((f.max(axis=-1) > _LIT_SRGB).mean()) for f in frames]
     look.lines.append("lit (share of the " + ("box" if box else "canvas") + " giving light): "
                       + " · ".join(f"{t:g}s {v:.0%}" for t, v in zip(times, lit)))
+    if cost:
+        ms = (report.get("gpu_ms") or {}).get("total")
+        look.lines.append(f"gpu cost: ~{ms:g} ms a frame for what this sheet shows, at full res (median of 90 frames, "
+                          "audio as above; a rough band, it drifts with the GPU's clock; a 60 fps frame has 16.7 ms)"
+                          if ms is not None else "gpu cost: not measured (this GPU has no timestamp queries)")
     for lid, stats in (report.get("memory_stats") or {}).items():
         d = stats.get("diagnosis")
         if d:
@@ -254,6 +306,7 @@ async def view_media(
     clip: Optional[str] = None,
     params: Optional[dict] = None,
     audio: Optional[dict] = None,
+    cost: bool = False,
     ctx: Optional[Context] = None,
 ) -> list:
     """Look at images, videos and shaders: one downscaled image per still, one contact sheet (each frame stamped with its time) per video or shader. No spend.
@@ -270,23 +323,27 @@ async def view_media(
     - "layer:<id>": a design layer as it is (target, dials, stages, clip),
       cropped to its target's box. Faders (mute/solo/opacity) are ignored.
     - "effect:<id>": an effect on its own, on every region at once (regions that
-      overlap add up, so it can read busier than one target would), at its default
-      dials or at `params`: a generator as it is, a clip effect over `clip`. Mid-set, check a shader
+      overlap add up: a soft glow shows a light step along a region's edge; pass
+      `region` to see one target), at its default dials or at `params`: a
+      generator as it is, a clip effect over `clip`. Mid-set, check a shader
       this way rather than with a design layer (the draft is the operator's).
     - "design": the whole design scene.
-    Shaders reply with `lit` per moment and, for a memory, its diagnosis.
+    Shaders reply with `lit` per moment and, for a memory, its diagnosis. With
+    the app closed they render from the open show's files and say so. An item
+    that fails (a shader that won't compile) is an ERROR line in its place.
 
     Args:
         paths: Up to 6 items.
         at: Moments to show, seconds: e.g. [0.2, 0.4, 1, 3, 10] for fast and slow change. Up to 12; shaders up to 60 s. Default: `frames` evenly spaced (a video first to last, a shader over 10 s).
         on_wall: True = what the audience sees: the frames as projector light on the show's wall (its surface photos, materials, room light, saved calibration), plus where the light went. "both" = the light sheet and the wall sheet. A file must be projector light (black = no light; a keyframe or raw clip still shows the wall: check_keyframes, or subtract_background first).
-        region: A file is a clip for this region or "group:<id>": on the wall it plays in that box. Shader refs place themselves.
+        region: A region id or "group:<id>". A file is a clip for it: on the wall it plays in that box. An "effect:<id>" draws on it alone, cropped to its box. Layers and design place themselves.
         frames: How many evenly spaced frames when `at` is not given (1-12).
         max_side: Long side in pixels per image (sheets get up to 2x this). Smaller = fewer tokens.
         wall_correction: With on_wall: the Wall correction master, 0 (off) to 1 (full correction of the wall's colours, at the cost of brightness). Default the show's (the operator's slider).
         clip: For an "effect:<id>" that is a clip effect: the clip it runs over (a HAP/DXV .mov or a PNG/JPEG still, asset: too), filling the frame.
         params: For "effect:<id>": dial values to see it at instead of its defaults, in a layer's `params` shape, e.g. {"speed": 2, "tint": "#ff4000"}; dials you leave out stay at their default. To see a dial's travel, call once per setting.
         audio: For shader refs: the fake audio it hears, as band levels 0..1, e.g. {"low": 1} (bass and kicks only), {"mid": 0.4, "high": 1}, {} (silence). A band you leave out is 0; a band above 0 also gets hits, about 8 a second. Default: every band at 1 with hits, the loudest moment.
+        cost: For shader refs: also measure the GPU cost of what each sheet shows (ms a frame at full res; about 2 s more per shader). A rough band: one shader has read 6.9 and 11.1 ms an hour apart, so it can't compare two variants.
     """
     from PIL import Image as PILImage
 
@@ -308,6 +365,8 @@ async def view_media(
         bad = [k for k, v in audio.items() if k not in _AUDIO_BANDS or not isinstance(v, (int, float)) or not 0 <= v <= 1]
         if bad:
             raise ToolError(f"audio= takes levels 0..1 for low, mid and high, e.g. {{\"low\": 1}}; got {bad}")
+    if cost and not any(_is_shader_ref(p) for p in paths):
+        raise ToolError("cost= measures a shader: no layer:/effect:/design in paths")
     if params and not any(p.startswith("effect:") for p in paths):
         raise ToolError("params= sets the dials of an effect:<id>: none in paths (a design layer has its own params)")
     if at is not None and (not at or min(at) < 0):
@@ -319,7 +378,8 @@ async def view_media(
         if _is_shader_ref(ref):
             async with gpu:
                 own = ref.startswith("effect:")
-                return await _shader_look(ref, _moments(at, frames, _SHADER_SPAN), clip if own else None, params if own else None, audio)
+                return await _shader_look(ref, _moments(at, frames, _SHADER_SPAN), clip if own else None,
+                                          params if own else None, audio, region if own else None, cost)
         local = await resolve_input_async(ref)
         if Path(local).is_dir():  # a refusal, not a crash in the feedback inbox
             raise ToolError(f"{ref} is a folder: pass its images or videos, up to {_MAX_ITEMS} per call")
@@ -327,7 +387,19 @@ async def view_media(
             return await asyncio.to_thread(_video_look, local, at, frames)
         return await asyncio.to_thread(_image_look, local)
 
-    looks = await asyncio.gather(*(look(p) for p in paths))
+    async def look_or_error(ref: str) -> _Look:
+        """One item's failure is a line in its place: the others still show."""
+        try:
+            return await look(ref)
+        except ToolError as exc:
+            if len(paths) == 1:
+                raise
+            why = str(exc)
+            return _Look("ERROR " + (why if why.startswith(ref) else f"{ref}: {why}"), [], [])
+
+    looks = await asyncio.gather(*(look_or_error(p) for p in paths))
+    if not any(item.frames for item in looks):
+        raise ToolError("\n".join(item.caption for item in looks))
 
     def encode(tiles: list, times: list, moving: bool) -> bytes:  # a sheet is a big JPEG: off the event loop
         return _sheet(tiles, times, max_side * 2) if moving else _still(tiles[0], max_side)
@@ -336,6 +408,9 @@ async def view_media(
     try:
         out: list = []
         for item in looks:
+            if not item.frames:
+                out.append(item.caption)
+                continue
             moving = any(t is not None for t in item.times)
             if on_wall is not True:
                 caption = item.caption + (f"; sheet of {len(item.frames)} frames, left→right, top→bottom" if moving else "")
@@ -406,7 +481,7 @@ async def check_frames(
     """Numeric QC of a clip or still before it goes on the wall — compact JSON, no pixels.
 
     Video: `flash` (more than max_flashes_per_s large flashes in any second),
-    `loop_seam` (last → first jump vs a normal frame step; ~1 = clean loop),
+    `loop_seam` (last → first jump vs the clip's big frame steps, its p90; ≤ ~1 = clean loop),
     `haze` (a lifted black floor washes the whole surface), `lit` (share of the
     frame lit). Still: haze + lit. With `surface`: the media is a render OF that
     surface (keyframe, keyframe video) and `shift` measures its residual

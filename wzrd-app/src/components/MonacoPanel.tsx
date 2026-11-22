@@ -140,14 +140,17 @@ export function MonacoPanel() {
     const wgsl = buf.wgsl;
     setStatus({ tab: k, tone: 'busy', text: `Validating + saving ${name}…` });
     try {
-      const r = (await effectUpsert(name, wgsl, null)) as { probe?: { band?: string } | null; warnings?: string[] } | null;
+      const r = (await effectUpsert(name, wgsl, null)) as
+        | { probe?: { band?: string } | null; warnings?: string[]; applied?: boolean; note?: string }
+        | null;
       setBuf(name, (b) => ({ wgsl: b?.wgsl ?? wgsl, saved: wgsl }));
       const band = r?.probe?.band;
       const warn = r?.warnings?.length ? r.warnings.join('; ') : band === 'orange' ? 'heavy shader' : null;
       setStatus({
         tab: k,
         tone: warn ? 'warn' : 'ok',
-        text: `Saved effects/${name}/shader.wgsl — hot-reloaded on DESIGN${warn ? ` · ${warn}` : ''}`,
+        // `applied: false`: no draft layer runs it (or other layers fail), so DESIGN wasn't touched.
+        text: `Saved effects/${name}/shader.wgsl — ${r?.applied === false ? r.note : 'hot-reloaded on DESIGN'}${warn ? ` · ${warn}` : ''}`,
       });
       toast(`Saved ${name}/shader.wgsl`, 'ok');
     } catch (e) {

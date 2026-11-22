@@ -324,3 +324,7 @@ Keep the HTTP server for what it's genuinely better at: **Claude Code** (`claude
 > **Don't use Settings → Connectors → Add custom connector for this.** That dialog is for *remote* servers and rejects anything not `https` ("URL must start with 'https'"), so a local `http://localhost:8787/mcp` can't go there. If you ever must point Desktop at an HTTP endpoint, use `npx -y mcp-remote <url> --transport http-only` as the `command`.
 
 Environment (`.env` is loaded automatically): `GEMINI_API_KEY` for `nano_banana` (Google direct; `VERTEX_API_KEY` is the fallback), `PIKA_API_KEY` for `pika_h3_image_to_video`, `FAL_KEY` for the kling tools, `WZRD_PROJECT` for the show agents work on headless, `WZRD_PROJECTS_ROOT` / `WZRD_MEDIA_ROOT` to move the show folders and the media library. See `.env.example`.
+
+## License
+
+WZRD is source-available under the [Functional Source License 1.1, Apache 2.0 future licence](LICENSE.md) (FSL-1.1-ALv2). You may use, modify and share it for any purpose, including paid gigs and shows, except offering it, or a product built on it, that competes commercially with WZRD. Two years after each version is released, that version also becomes available under the Apache License 2.0.

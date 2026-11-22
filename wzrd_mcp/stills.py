@@ -129,6 +129,26 @@ def effects_root(scene_dir: str, names: Iterable[str]) -> str:
     return library
 
 
+def library_descriptor(name: str, scene_dir: str) -> dict:
+    """An effect's descriptor read from disk (`effects_root`), for when no engine answers
+    `effect.describe` (the app closed). A library effect with no `descriptor.json` reads as
+    no inputs. ValueError for a built-in (only an engine knows its inputs), a bad id, or no
+    such effect."""
+    if name in BUILT_INS:
+        raise ValueError(f"'{name}' is built into the engine: with no engine running, nothing can describe it")
+    if not is_effect_name(name):
+        raise ValueError(f"{name!r} isn't an effect id (letters, digits, _ or -)")
+    folder = Path(effects_root(scene_dir, [name])) / name
+    if not (folder / "shader.wgsl").is_file():
+        raise ValueError(f"no effect '{name}' in the effects library ({folder.parent})")
+    try:
+        return {"name": name, **json.loads((folder / "descriptor.json").read_text())}
+    except FileNotFoundError:
+        return {"name": name, "inputs": []}
+    except ValueError as exc:
+        raise ValueError(f"{folder / 'descriptor.json'} isn't valid JSON: {exc}") from exc
+
+
 def target_box(layer: dict, scene: dict, scene_dir: str) -> Optional[list[float]]:
     """A layer's placement box in canvas uv ([x0, y0, x1, y1]), padded a little so the
     crop keeps some wall around it. None for the whole canvas or a target it can't place."""
@@ -181,12 +201,14 @@ async def render(
     scale: float = 0.5,
     timeout: float = TIMEOUT,
     audio: Optional[tuple[float, float, float]] = None,
+    cost: bool = False,
 ) -> dict:
     """Render `scene` (a `piece`) at the moments `at` (seconds). Returns `still.json`
     with `images`: one RGB PIL image per still, in `stills` order. `surface` None keeps
     the binary's default (the Show stage's PREVIEW view); 0 = the projector signal, 1 = the
     wall. `audio` = the (low, mid, high) levels the scene hears, None = every band at 1.
-    Raises StillFailed."""
+    `cost` runs the binary's GPU-cost window after the stills (`gpu_ms`, about +2.3 s;
+    the composite is measured at canvas size whatever `scale`). Raises StillFailed."""
     from wzrd.wall_model import engine_binary
 
     binary = engine_binary()
@@ -204,7 +226,9 @@ async def render(
         await asyncio.to_thread(stage)
         out_dir = os.path.join(work, "out")
         command = [str(binary), "--still", "--scene", scene_path, "--effects", effects,
-                   "--at", ",".join("%g" % t for t in at), "--out", out_dir, "--scale", "%g" % scale, "--no-cost"]
+                   "--at", ",".join("%g" % t for t in at), "--out", out_dir, "--scale", "%g" % scale]
+        if not cost:
+            command.append("--no-cost")
         if surface is not None:
             command += ["--surface", "%g" % surface]
         if audio is not None:

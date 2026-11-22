@@ -51,14 +51,11 @@ passes 2 GB.
 ## 3. File into the deck
 
 ```
-add_to_deck(items=[<job ids>], deck="custom-requests", row=<row>)
+add_to_deck(items=[<job ids>], deck="custom-requests", row="_canvas")
 ```
 
-`<row>`: the row the deck's earlier requests sit on (the `layer:<id>` key
-holding them in the show's `decks.json`), so every request lines up in one
-row. Only for an empty deck use `"_canvas"`: when several layers light the
-full frame it picks one of them, not necessarily the operator's. Job ids
-are filed as they finish (tiles show "converting" until then), appended
+`"_canvas"` files onto the full-frame row this deck already uses, so every
+request lines up in one row. Job ids are filed as they finish (tiles show "converting" until then), appended
 after what is already there. `jobs(<id>)` shows progress and the filing.
 
 ## 4. Look, then report
