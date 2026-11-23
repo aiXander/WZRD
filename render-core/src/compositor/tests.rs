@@ -2864,7 +2864,12 @@ fn a_bake_over_a_second_is_refused() {
     gpu.bakes.finish(&gpu);
     run_frames(&gpu, &mut plan, &overrides, 0..2);
     assert_eq!(composite_rgb(&render_composite(&gpu, &plan), 96, 96), [0.0; 3], "never draws");
-    assert_eq!(plan.bake_refusals().len(), 1);
+    // …and says so to the desk (`bakes` telemetry): which layer, dark, priced over the limit.
+    let refusals = plan.bake_refusals();
+    assert!(
+        matches!(refusals.as_slice(), [r] if r.layer == "p" && r.effect == "heavy" && r.dark && r.ms > r.limit_ms),
+        "{refusals:?}"
+    );
 
     // Without a probe price, its own timed tiles: small ones (they don't fill the
     // GPU, so their time per pixel overstates the cost) never refuse; a big one at

@@ -84,6 +84,26 @@ pub fn last_opened(app: &AppHandle) -> Option<PathBuf> {
     recent(app).into_iter().map(|(p, _)| p).find(|p| p.is_file())
 }
 
+/// The example show the repo ships (`library/shows/fey`: surface photo,
+/// regions, depth, conditioning maps, generator decks). The boot default when
+/// nothing was ever opened: copied once into the projects root, so the show the
+/// operator edits is that copy and the tracked folder stays as shipped. A show
+/// already there under that name opens as it is.
+const EXAMPLE_SHOW: &str = "fey";
+
+pub fn example_show(app: &AppHandle) -> Option<PathBuf> {
+    let to = projects_root(app).join(EXAMPLE_SHOW);
+    if !to.join("scene.json").is_file() {
+        let from = crate::hub::repo_dir().join("library/shows").join(EXAMPLE_SHOW);
+        if let Err(e) = files::copy_dir(&from, &to) {
+            log::warn!("could not copy the example show to {}: {e}", to.display());
+            return None;
+        }
+        log::info!("first run: copied the example show to {}", to.display());
+    }
+    Some(to.join("scene.json"))
+}
+
 /// One `settings.json` `recent` entry.
 fn recent_entry(scene: &Path, opened_ms: u64) -> Value {
     json!({ "scene": scene.to_string_lossy(), "opened_ms": opened_ms })

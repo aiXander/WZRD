@@ -199,14 +199,14 @@ type Tone = 'ok' | 'warn' | 'bad' | 'off' | 'info';
 
 /** Lamp tone + a short word + one line of explanation for a backend's state. */
 export function backendLook(b: TfBackend, st: TfBackends | null): { tone: Tone; word: string; line: string } {
-  if (!st) return { tone: 'off', word: '…', line: 'Backend state unknown (the hub has no queue routes yet).' };
+  if (!st) return { tone: 'off', word: '…', line: 'Backend state unknown (the MCP server has no queue routes yet).' };
   if (b === 'modal') {
     const s: ModalState = st.modal.state;
     const looks: Record<ModalState, { tone: Tone; word: string; line: string }> = {
       ready: { tone: 'ok', word: 'ready', line: 'Modal GPU ready.' },
       warm: { tone: 'ok', word: 'warm', line: `Modal GPU warm — ${st.modal.slots} renders at a time.` },
       cold: { tone: 'info', word: 'cold', line: 'Modal GPU cold — the first render adds about a minute.' },
-      unknown: { tone: 'off', word: 'no data', line: 'No Modal render since the hub started — the first one may be a cold start (≈ 1 min extra).' },
+      unknown: { tone: 'off', word: 'no data', line: 'No Modal render since the MCP server started — the first one may be a cold start (≈ 1 min extra).' },
     };
     return looks[s] ?? looks.unknown;
   }

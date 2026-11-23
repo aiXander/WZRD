@@ -306,7 +306,10 @@ def show_base(show_dir: PathLike) -> Optional[Path]:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     for name in ("depth_model", "depth"):
-        p = Path((assets.get(name) or {}).get("path") or "")
+        raw = (assets.get(name) or {}).get("path")
+        if not raw:
+            continue
+        p = Path(show_dir) / raw  # a relative pin is relative to the show
         if p.is_file() and not is_tuned(p):
             return p
         if p.name.endswith(TUNED_SUFFIX):  # the tuned map is pinned, its model map lost its pin

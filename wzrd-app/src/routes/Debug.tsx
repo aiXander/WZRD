@@ -12,15 +12,17 @@ import { useTelemetryDemand } from '../api/telemetryDemand';
 function Panel({
   title,
   defaultOpen = false,
+  id,
   children,
 }: {
   title: string;
   defaultOpen?: boolean;
+  id?: string;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <div className="border border-line rounded-lg bg-panel overflow-hidden">
+    <div id={id} className="border border-line rounded-lg bg-panel overflow-hidden">
       <button
         className="w-full h-8 px-3 text-left border-b border-line flex items-center gap-2 label hover:text-fg"
         onClick={() => setOpen((o) => !o)}
@@ -37,6 +39,16 @@ function statusDot(s: string | undefined) {
   if (s === 'ok' || s === 'fresh') return 'bg-accent-green';
   if (s === 'warn' || s === 'stale') return 'bg-accent-amber';
   return 'bg-accent-red';
+}
+
+const LIMITS_ID = 'engine-limits';
+
+/** The Debug room, scrolled to the engine's cost limits: where a "too heavy" refusal
+ *  (a layer's TOO HEAVY tag, the top bar's error) points. */
+export function showEngineLimits() {
+  useStore.getState().setRoute('debug');
+  const scroll = () => document.getElementById(LIMITS_ID)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  requestAnimationFrame(() => requestAnimationFrame(scroll));
 }
 
 export function DebugRoute() {
@@ -69,7 +81,7 @@ export function DebugRoute() {
         <HotReloadPanel />
       </Panel>
 
-      <Panel title="Effect cost thresholds" defaultOpen>
+      <Panel title="Effect cost limits" defaultOpen id={LIMITS_ID}>
         <ProbeThresholdsPanel />
       </Panel>
 
@@ -315,6 +327,7 @@ function ProbeThresholdsPanel() {
   const [a, setA] = useState<string>('');
   const [b, setB] = useState<string>('');
   const [limit, setLimit] = useState<string>('');
+  const [bakeLimit, setBakeLimit] = useState<number | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
@@ -323,6 +336,7 @@ function ProbeThresholdsPanel() {
         setA(String(t.a_ms));
         setB(String(t.b_ms));
         setLimit(String(t.limit_ms));
+        setBakeLimit(t.bake_limit_ms ?? null);
       })
       .catch((e) => setStatus(String(e)));
   }, []);
@@ -346,20 +360,31 @@ function ProbeThresholdsPanel() {
   }
 
   return (
-    <div className="flex items-center gap-3 text-xs">
-      <MsField label="A (green below)" value={a} onChange={setA} />
-      <MsField label="B (orange from)" value={b} onChange={setB} />
-      <MsField label="Limit (refused above)" value={limit} onChange={setLimit} />
-      <button
-        className="px-2.5 py-0.5 rounded border border-line2 text-fg2 hover:bg-raised"
-        onClick={save}
-      >
-        save
-      </button>
-      <span className="text-fg3">
-        budget 16.6 ms @ 60 Hz · yellow enters design flagged · red is refused
-      </span>
-      {status && <span className="text-fg2">{status}</span>}
+    <div className="flex flex-col gap-2 text-xs">
+      <div className="flex items-center gap-3">
+        <MsField label="A (green below)" value={a} onChange={setA} />
+        <MsField label="B (orange from)" value={b} onChange={setB} />
+        <MsField label="Limit (refused above)" value={limit} onChange={setLimit} />
+        <button
+          className="px-2.5 py-0.5 rounded border border-line2 text-fg2 hover:bg-raised"
+          onClick={save}
+        >
+          save
+        </button>
+        <span className="text-fg3">
+          budget 16.6 ms @ 60 Hz · yellow enters design flagged · red is refused
+        </span>
+        {status && <span className="text-fg2">{status}</span>}
+      </div>
+      {bakeLimit != null && (
+        <div className="text-fg3">
+          Per frame, each effect alone (above). Once per layer, an effect's setup bake (its{' '}
+          <code>fn prepare</code>, over the layer's area): refused above{' '}
+          <span className="text-fg2">{(bakeLimit / 1000).toFixed(1)} s of GPU</span>, a fixed engine
+          limit. A refused layer shows TOO HEAVY on its row; a smaller area (its lights) makes the
+          bake cheaper.
+        </div>
+      )}
     </div>
   );
 }

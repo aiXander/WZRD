@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "projectorCalibration": null,
+  "masters": {
+    "brightness": 0.8603752,
+    "speed": 1.0703629,
+    "saturation": 0.8828125,
+    "audioListen": 0.7412027
+  },
+  "clipFade": 1.5326216,
+  "clipFadeMode": 0,
+  "wallCorrection": 0.0,
+  "params": {},
+  "overrides": {
+    "fx__canvas_2": {
+      "@bypass": 1.0
+    },
+    "master_echo": {
+      "@bypass": 1.0
+    },
+    "master_noiseresolve": {
+      "@bypass": 1.0
+    }
+  }
+}

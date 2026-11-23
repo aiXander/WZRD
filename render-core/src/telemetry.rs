@@ -46,6 +46,7 @@ pub const ALL_CHANNELS: &[&str] = &[
     "changes",
     "alignment",
     "feeds",
+    "bakes",
     "perf",
     "perf_spike",
 ];
@@ -73,6 +74,7 @@ pub fn is_sticky(channel: &str) -> bool {
             | "changes"
             | "alignment"
             | "feeds"
+            | "bakes"
             | "perf_spike"
     )
 }

@@ -44,6 +44,11 @@ export type HotReload = {
   rev?: number;
   actor?: string;
 };
+/** One layer whose bake (an effect's one-time `fn prepare` setup) the engine refused:
+ *  priced at `ms` of GPU over the layer's area, past `limit_ms` (`bakes` channel).
+ *  `layer` is the engine id, a layer's or one of its stages'. `dark`: nothing draws;
+ *  else the layer keeps the bake it showed before the edit. */
+export type BakeRefusal = { layer: string; effect: string; ms: number; limit_ms: number; dark: boolean; why: string };
 /** What the audio server broadcasts, learned from its OSC by the engine. */
 export type AudioFeature = {
   addr: string;
@@ -191,7 +196,8 @@ export type Connectivity = {
 
 export interface Store {
   // engine lifecycle
-  engineRunning: boolean;
+  /** null until the shell first says (App.tsx `rehydrate`): the Engine lamp shows only when false. */
+  engineRunning: boolean | null;
   setEngineRunning: (v: boolean) => void;
   /** Why the engine is down (boot error / last panic), if it is. */
   engineError: string | null;
@@ -246,6 +252,8 @@ export interface Store {
   setOverrides: (leg: LegName, t: OverrideTable) => void;
   /** The `feeds` channel: what plays on each feed, with the playing piece's layers. */
   feeds: Record<string, FeedState>;
+  /** The `bakes` channel: each leg's layers whose bake was refused (too heavy). */
+  bakes: Record<LegName, BakeRefusal[]>;
   patchFeedOverride: (feed: string, layer: string, param: string, value: number | null) => void;
   patchOverride: (leg: LegName, layer: string, param: string, value: number | null) => void;
 
@@ -378,6 +386,7 @@ const PROJECT_INITIAL = {
   transport: null,
   overrides: { live: {}, design: {} },
   feeds: {},
+  bakes: { live: [], design: [] },
   catalog: {},
   hotReload: null,
   hotReloadHistory: [],
@@ -403,7 +412,7 @@ const PROJECT_INITIAL = {
 export const useStore = create<Store>((set) => ({
   ...PROJECT_INITIAL,
 
-  engineRunning: false,
+  engineRunning: null,
   setEngineRunning: (v) => set({ engineRunning: v }),
   engineError: null,
   setEngineError: (e) => set({ engineError: e }),

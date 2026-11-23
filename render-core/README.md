@@ -47,7 +47,13 @@ Then, from `**render-core/**` (all paths below are relative to this
 directory):
 
 ```bash
-# Main test launch — windowed, no audio server needed:
+# The example show (a real facade: photo, regions, depth, scene). Play a copy:
+# the engine writes session.json / alignment.json beside the scene. The app
+# makes this copy on first launch; otherwise, once, from the repo root:
+#   cp -R library/shows/fey projects/fey
+cargo run -- --scene ../projects/fey/scene.json --effects ../library/effects --windowed --no-osc
+
+# Main test launch — the synthetic test scene, no audio server needed:
 cargo run -- --scene examples/phase3_smoke.scene.json --windowed --no-osc
 
 # Same via the built binary (after `cargo build --release`):
@@ -224,7 +230,10 @@ The names are authored in `test.py::test_pack`'s tags file; without a
 tags entry a region falls back to its islands mask stem
 (`region_mask_003_color_fefd00`), which is unusable in a region list:
 
-- `examples/phase3_smoke.scene.json` — the showcase: one generative
+These are test fixtures (the perf gate's scenarios run them); the real
+example show is `library/shows/fey` (above).
+
+- `examples/phase3_smoke.scene.json` — the test showcase: one generative
 project-local effect per region (`silk` facade, `embers` tower, `contours`
 wing, `scanwave` wall; background left dark), each lightly audio-reactive.
 The same four layers are `fixture-a`'s scene

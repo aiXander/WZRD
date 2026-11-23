@@ -53,7 +53,7 @@ Nothing deploys from this repo.
 
 ## 4. Debugging priors
 
-- **The desk stutters or freezes while the wall holds 60 Hz** → first the build: an amber-tinted top bar means `tauri dev` (shows run `scripts/wzrd build`). Then `uv run scripts/ui_stalls.py --all` names what held the main thread or the page.
+- **The desk stutters or freezes while the wall holds 60 Hz** → first the build: an amber-tinted top bar means `tauri dev` (shows run `wzrd-show`). Then `uv run scripts/ui_stalls.py --all` names what held the main thread or the page.
 - **The app runs old engine code after a `render-core/`-only edit** → `pnpm tauri dev` only rebuilds on `src-tauri/` changes; `touch wzrd-app/src-tauri/src/lib.rs`.
 - **Cargo rebuilds the whole shared `target/`** → that's Homebrew cargo. Use rustup's (`export PATH=$HOME/.cargo/bin:$PATH`; `rust-toolchain.toml` pins 1.99.1 for both crates).
 - **The `wzrd` MCP tools are missing in Claude Code** → the hub wasn't up at session start (`.mcp.json` points at `127.0.0.1:8787/mcp`). Start the app or `uv run python -m wzrd_mcp`, then `/mcp` → reconnect.
@@ -72,7 +72,7 @@ Nothing deploys from this repo.
 | `render-core/` | The engine, a `[lib] + [[bin]]` crate. `src/shaders/` holds the WGSL (`modules/` = the helpers a shader `#import`s); `perf/` holds bench scenarios + baselines. |
 | `wzrd-app/` | Tauri shell: `src/` React + TS + Zustand UI, `src-tauri/` Rust host (engine thread, native preview underlay, hub spawn, decks, projects, autosave, relink, output). |
 | `crowd/` | The audience add-on; own `CLAUDE.md`. |
-| `library/` | Shipped content: `midi/` (controller templates, compiled into the app), `effects/` (seeds `~/WZRD/effects`; on Xander's Mac that folder is a symlink to `library/effects`, so effects saved in the app edit tracked files), `prompts/` (templates), `recipes/`, `conditioning_maps.json`. |
+| `library/` | Shipped content: `midi/` (controller templates, compiled into the app), `effects/` (seeds `~/WZRD/effects`; on Xander's Mac that folder is a symlink to `library/effects`, so effects saved in the app edit tracked files), `shows/fey/` (the example show, copied into the projects root on first run; never hand-edit: curate the working copy `projects/fey-example` in the app, then `uv run scripts/example_show.py` exports it back), `prompts/` (templates), `recipes/`, `conditioning_maps.json`. |
 | `scripts/` | Perf gate + GPU lock, effect gates (`fx_*`), model shootouts and probes. |
 | `projects/` | Show folders, gitignored (`WZRD_PROJECTS_ROOT` moves the root). |
 | `test.py`, `test_imgs/`, `test_results/` | Smoke tests (custom runner, no pytest), their inputs and outputs. |
@@ -153,8 +153,8 @@ uv run python -m wzrd_mcp                 # the hub (normally the app spawns it)
 # Engine, headless (no render-core on PATH: cargo run, or render-core/target/release/render-core)
 export PATH=$HOME/.cargo/bin:$PATH        # rustup cargo, in a shell that predates rustup
 cd render-core
-uv run python ../test.py pack             # one-off: build the example pack the sample scene uses
-cargo run -- --scene examples/phase3_smoke.scene.json --windowed --no-osc
+cargo run -- --scene ../projects/fey/scene.json --effects ../library/effects --windowed --no-osc
+#   the example show: the app copies library/shows/fey there on first launch (or cp -R it); never play the tracked folder, the engine writes beside the scene
 #   --no-osc: no audio server (audio.* drivers → 0)
 ./target/release/render-core --still --scene piece.json --effects ~/WZRD/effects --at 0,2.5,5 --out out/
 #   look at a scene without the wall: stills + still.json, exit != 0 on errors
@@ -166,12 +166,12 @@ uv run scripts/perf_lock.py run --label "..." -- <cmd>   # anything else that re
 # App (the shell links render-core as a library; no separate engine build)
 uv run python wzrd-app/scripts/fixture_projects.py   # repo root: test projects with HAP clips
 cd wzrd-app && pnpm install
-WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json pnpm tauri dev
-#   WZRD_SCENE optional (else the most recent project). Same UI in a browser at localhost:1420 for scripted tests.
+pnpm tauri dev
+#   opens WZRD_SCENE=<scene.json> if set, else the most recent show, else (first run) the example show. Same UI in a browser at localhost:1420 for scripted tests.
 #   Output window starts OFF: WZRD_OUTPUT=window | display:<idx> turns it on at boot (AFK/fps runs need it).
 #   The audio server starts at boot, no page (WZRD_AUDIO=0 opts out); the TopBar Audio lamp opens its page. WZRD_PREVIEW=window: old preview fallback.
-pnpm gig                                  # a show/gig: release build (no bundle), then runs it; args + env pass through. Never play a show on tauri dev.
-../scripts/wzrd build                     # the same built app, rebuilt only when its sources changed (Xander types `wzrd build` or `wzrd show`, the same command); `wzrd stalls` = scripts/ui_stalls.py
+wzrd-show                                 # a show/gig: the built app (= scripts/wzrd show), rebuilt only when its sources changed; args + env pass through. Never play a show on tauri dev.
+wzrd                                      # = pnpm tauri dev. Both are on the PATH after `scripts/wzrd setup` (the README's install); `wzrd stalls` = scripts/ui_stalls.py
 
 # Audio feature server (separate repo, OSC → :9000). The app starts it itself (Rust binary, no page); by hand, for a bare engine:
 cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start   # builds + runs the Rust engine, opens its page

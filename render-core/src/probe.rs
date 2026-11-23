@@ -1289,11 +1289,17 @@ fn predict(overhead_ms: f32, measured_ms: f32, draws: u32, ratio: f32) -> f32 {
 
 /// shader-memory P2: a `prepare` is priced on growing tiles from this many pixels (at
 /// half resolution), ×4 until a tile reads [`PREPARE_READABLE_MS`] of GPU time (wall
-/// clock above the frame's floor without timestamp queries) or covers the probe canvas,
-/// then the best of [`PREPARE_SAMPLES`] tiles.
+/// clock above the frame's floor without timestamp queries) and fills the GPU
+/// ([`crate::prepare::THROUGHPUT_PX`]), or covers the probe canvas, then the best of
+/// [`PREPARE_SAMPLES`] tiles. Why "fills the GPU": a long serial loop per pixel is
+/// latency-bound, so a small tile takes about as long as a big one and its time per
+/// pixel overstates the bake 50–250× (snowfall: 1024 px read 1.3 ms, priced its 22 ms
+/// bake at ~6 s and refused it). A tile stops growing early only when the next one
+/// could pass [`PREPARE_GROW_CAP_MS`]: a bake that heavy is refused on its price anyway.
 /// Even a refused-heavy bake costs the live output a few ms per probe step.
 const PREPARE_FIRST_PX: u64 = 256;
 const PREPARE_READABLE_MS: f64 = 1.0;
+const PREPARE_GROW_CAP_MS: f64 = 8.0;
 const PREPARE_SAMPLES: u32 = 3;
 
 /// A probed item's `fn prepare`: the tile size it reached and the best cost per pixel.
@@ -1306,11 +1312,13 @@ struct ProbePrepare {
 }
 
 impl ProbePrepare {
-    /// One timed tile of `rows` × `w`: too small to read above `floor` grows the
-    /// tile ×4, else it's a sample.
+    /// One timed tile of `rows` × `w`: too small to read above `floor`, or to fill
+    /// the GPU while a 4× tile stays affordable, grows the tile ×4; else it's a sample.
     fn note_tile(&mut self, ms: f64, floor: f64, rows: u32, w: u32, probe_h: u32) {
-        if ms < floor + PREPARE_READABLE_MS && rows < probe_h {
-            // Too small to read above the frame's fixed floor: four times the pixels.
+        let unreadable = ms < floor + PREPARE_READABLE_MS;
+        let underfilled = (rows as u64 * w as u64) < crate::prepare::THROUGHPUT_PX
+            && (ms - floor).max(0.0) * 4.0 <= PREPARE_GROW_CAP_MS;
+        if (unreadable || underfilled) && rows < probe_h {
             self.tile_px *= 4;
         } else {
             let ns = (ms - floor).max(0.0) * 1e6 / (rows as f64 * w as f64);
@@ -1582,6 +1590,26 @@ pub(crate) fn read_jpeg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A latency-bound bake (time flat in the tile size) is priced on a tile that fills
+    /// the GPU, not on the first one that reads; a throughput-bound heavy one still
+    /// prices early, before a tile could hitch the wall.
+    #[test]
+    fn prepare_prices_on_a_tile_that_fills_the_gpu() {
+        let (w, h) = (688, 384);
+        let price = |ms_at: &dyn Fn(u64) -> f64| {
+            let mut p = ProbePrepare { tile_px: PREPARE_FIRST_PX, best_ns: None, samples: 0, in_flight: false };
+            while p.samples < PREPARE_SAMPLES {
+                let rows = ((p.tile_px / w as u64) as u32).clamp(1, h);
+                p.note_tile(ms_at(rows as u64 * w as u64), 0.0, rows, w, h);
+            }
+            p.best_ns.unwrap() * (w * h) as f64 / 1e6 // ms over the probe canvas
+        };
+        let latency_bound = price(&|px| 1.3 + px as f64 * 20e-6); // 1.3 ms floor, 20 ns/px
+        assert!(latency_bound < 30.0, "latency-bound bake priced at {latency_bound:.0} ms");
+        let heavy = price(&|px| px as f64 * 1e-3); // 1 µs/px
+        assert!((heavy - (w * h) as f64 * 1e-3).abs() < 1.0, "heavy bake priced at {heavy:.0} ms");
+    }
     use crate::drivers::SliderBank;
 
     #[test]

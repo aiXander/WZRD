@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { resyncBeat, setBpm, tapTempo } from '../state/actions';
 import { adoptAgentScene } from '../state/sceneCommit';
 import { useStore, type Route } from '../state/store';
+import { showEngineLimits } from '../routes/Debug';
 import { Btn, Dot, Kbd, MenuRow } from '../ui/primitives';
 import { Popover } from '../ui/Popover';
 import { resetLayout, setLayoutLocked, useLayout } from '../ui/layoutStore';
@@ -42,6 +43,7 @@ export function TopBar() {
   const setRoute = useStore((s) => s.setRoute);
   const agentEdit = useStore((s) => s.agentEdit);
   const hot = useStore((s) => s.hotReload);
+  const tooHeavy = !!hot && !hot.ok && (hot.message ?? '').startsWith('too heavy');
   const setShowHelp = useStore((s) => s.setShowHelp);
   const devBuild = useDevBuild();
 
@@ -98,19 +100,27 @@ export function TopBar() {
             ✦ AI edit · ADOPT
           </button>
         )}
-        {/* Hot-reload status: only a failure shows (a clean apply adds nothing). */}
+        {/* Hot-reload status: only a failure shows (a clean apply adds nothing). A
+            probe refusal ("too heavy to load") says so and links to the limits. */}
         {hot && !hot.ok && (
-          <div
-            className="flex items-center gap-1.5 h-7 px-2 rounded-md border border-bad/60 bg-bad/10 text-[11px] text-bad max-w-[160px] xl:max-w-[220px] shrink-0"
+          <button
+            disabled={!tooHeavy}
+            onClick={showEngineLimits}
+            className={
+              'flex items-center gap-1.5 h-7 px-2 rounded-md border border-bad/60 bg-bad/10 text-[11px] text-bad max-w-[160px] xl:max-w-[220px] shrink-0 ' +
+              (tooHeavy ? 'hover:bg-bad/20' : 'cursor-default')
+            }
             title={
+              (tooHeavy ? 'This shader is too resource-intensive for its current settings.\n' : '') +
               `${hot.target} FAILED — the last good version keeps playing` +
               (hot.probe ? `\nGPU probe: ${hot.probe.band}, ~${hot.probe.predicted_p95_ms.toFixed(1)} ms/frame predicted` : '') +
-              (hot.message ? '\n' + hot.message : '')
+              (hot.message ? '\n' + hot.message : '') +
+              (tooHeavy ? '\nClick: the engine limits (Debug room)' : '')
             }
           >
             <Dot tone="bad" />
-            <span className="truncate">Error — kept last good</span>
-          </div>
+            <span className="truncate">{tooHeavy ? 'Too heavy — kept last good' : 'Error — kept last good'}</span>
+          </button>
         )}
         <LayoutUnlockedChip />
 
@@ -510,12 +520,8 @@ function Health() {
         <span className="hidden xl:inline text-fg3 text-[10px]">FPS</span>
         <LoadMeter />
       </div>
-      {running ? (
-        <div className="flex items-center gap-1.5 px-2 xl:px-2.5 h-full text-[11px] text-fg2" title="Engine running">
-          <Dot tone="ok" />
-          <span className="hidden xl:inline">Engine</span>
-        </div>
-      ) : (
+      {/* The engine starts with the app: its lamp shows only when it is down. */}
+      {running === false && (
         <button
           onClick={() => restartEngine()}
           className="flex items-center gap-1.5 px-2.5 h-full text-[11px] text-bad font-semibold hover:bg-bad/15 rounded-r-lg"

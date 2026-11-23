@@ -435,7 +435,7 @@ function patchItems(ids: Set<string>, patch: Partial<LibraryItem>) {
 async function label(items: LibraryItem[], patch: LabelPatch, optimistic: Partial<LibraryItem>) {
   if (!items.length) return;
   if (!hubUp()) {
-    toast('Labels need the content hub — start it from the Hub lamp', 'warn');
+    toast('Labels need the MCP server — start it from the MCP lamp', 'warn');
     return;
   }
   const ids = new Set(items.map((i) => i.render_id));

@@ -152,7 +152,7 @@ export function ModChip({
   return (
     <div
       className={
-        'h-[26px] rounded-[5px] border text-[10px] font-semibold tracking-wide flex items-stretch min-w-0 ' +
+        'h-[20px] rounded-[5px] border text-[8px] font-semibold tracking-wide flex items-stretch min-w-0 ' +
         (driver
           ? 'border-mod/60 bg-mod/15 text-mod'
           : disabled

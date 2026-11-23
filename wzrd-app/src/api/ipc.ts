@@ -91,7 +91,8 @@ export type DeckPayload = {
   two_leg: boolean;
 };
 
-type ProbeThresholds = { a_ms: number; b_ms: number; limit_ms: number };
+/** `bake_limit_ms`: a bake (`fn prepare`) over it is refused; fixed, not a dial. */
+type ProbeThresholds = { a_ms: number; b_ms: number; limit_ms: number; bake_limit_ms?: number };
 
 /** Perf-monitor PM1 — p50/p95/max in ms over the engine's last ~300 frames. */
 export type PerfPct = { p50: number; p95: number; max: number };

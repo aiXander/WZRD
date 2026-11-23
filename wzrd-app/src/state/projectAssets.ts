@@ -31,7 +31,7 @@ export function refreshProjectInfo(project: string): Promise<void> {
   if (running) return running;
   const p = (async () => {
     if (!hubUp()) {
-      useInfos.setState((s) => ({ errors: { ...s.errors, [project]: 'The content hub is down' } }));
+      useInfos.setState((s) => ({ errors: { ...s.errors, [project]: 'The MCP server is down' } }));
       return;
     }
     try {

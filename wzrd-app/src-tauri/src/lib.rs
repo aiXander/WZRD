@@ -30,6 +30,7 @@ mod midi;
 mod midi_relay;
 mod output;
 mod projects;
+mod rig;
 mod recovery;
 mod relink;
 mod rpc;
@@ -212,10 +213,8 @@ pub(crate) fn on_main<T: Send + 'static>(
     rx.recv().map_err(|_| "the main thread dropped the call".to_string())?
 }
 
-/// Resolve `--scene` from process args, env var `WZRD_SCENE`, or fall back
-/// to the bundled smoke example. The dev workflow expects the env var or a
-/// CLI arg so we don't have to teach the front-end to bootstrap before any
-/// scene is bound.
+/// Resolve `--scene` from process args or env var `WZRD_SCENE`; `None` when
+/// neither is given (boot then opens the last show, else the example show).
 ///
 /// Relative paths are tried first against the current CWD (matches a normal
 /// shell invocation) and then against the `wzrd-app/` directory — that lets
@@ -316,10 +315,12 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             // Scene: `WZRD_SCENE` / `--scene`, else the most recently opened
-            // project from settings.json (a Finder launch has no env).
+            // project from settings.json (a Finder launch has no env), else
+            // (first run) the example show.
             let scene_path = match resolve_scene_path() {
                 Ok(Some(p)) => Some(p),
-                Ok(None) => projects::last_opened(app.handle()),
+                Ok(None) => projects::last_opened(app.handle())
+                    .or_else(|| projects::example_show(app.handle())),
                 Err(e) => {
                     log::error!("{e}");
                     return Err(e.into());
@@ -457,6 +458,8 @@ pub fn run() {
             layout::ui_layout_write,
             led::led_get,
             led::led_set,
+            rig::rig_check,
+            rig::rig_fix,
             midi::midi_ports,
             midi::midi_send,
             midi::midi_templates,

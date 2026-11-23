@@ -1,16 +1,19 @@
 //! The LED link's setting (`render_core::led_out`): on/off and the
 //! `host:port` the engine sends the wall's colours to.
 //!
-//! The shell owns it, the way `output.rs` owns the output switch, but unlike
-//! the output target it **persists**, `enabled` included: per machine in
-//! `settings.json` → `led_out: { enabled, target }`, so a restart mid-show
-//! keeps the link. Not in `session.json`, which is per show: a project switch
-//! would drop the link. Every new engine (project switch, manual restart,
-//! crash restart) gets the saved value right after `Core::new`
-//! ([`apply_saved`]). A `settings.json` without the key means off.
+//! The shell owns it, the way `output.rs` owns the output switch. Only the
+//! **target** persists, per machine in `settings.json` → `led_out: { target }`
+//! (never in the repo: the operator types the controller's IP in the lamp's
+//! popover). **On/off never persists**: every launch starts with the link off
+//! and the operator turns it on from the lamp, so WZRD never sprays packets at
+//! a rig that isn't there. Within one run of the app it holds: every new
+//! engine (project switch, manual restart, crash restart) gets the current
+//! setting right after `Core::new` ([`apply_saved`]). An old `settings.json`
+//! with `enabled: true` is read for its target only.
 //!
 //! The link's status is the engine's `connectivity` telemetry (`led` cell).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use render_core::led_out::{LedLink, LedSetting};
@@ -22,45 +25,47 @@ use crate::AppState;
 
 const KEY: &str = "led_out";
 
-/// The setting in a `settings.json` document; off with no target when the
-/// key is missing or malformed (a file from before the link loads as off).
-fn read(doc: &Value) -> LedSetting {
-    let saved = doc.get(KEY);
-    LedSetting {
-        enabled: saved.and_then(|s| s.get("enabled")).and_then(Value::as_bool).unwrap_or(false),
-        target: saved.and_then(|s| s.get("target")).and_then(Value::as_str).unwrap_or_default().to_string(),
-    }
+/// On/off for this run of the app only (see the module doc).
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// The saved target in a `settings.json` document; '' when the key is
+/// missing or malformed.
+fn read_target(doc: &Value) -> String {
+    doc.get(KEY).and_then(|s| s.get("target")).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
-fn write(doc: &mut Value, setting: &LedSetting) {
-    doc[KEY] = json!({ "enabled": setting.enabled, "target": setting.target });
+fn write_target(doc: &mut Value, target: &str) {
+    doc[KEY] = json!({ "target": target });
 }
 
 pub fn saved(app: &AppHandle) -> LedSetting {
-    read(&projects::read_settings(app))
+    LedSetting { enabled: ON.load(Ordering::Relaxed), target: read_target(&projects::read_settings(app)) }
 }
 
-/// Give a new engine the saved setting (`EngineHandle::start_in_process`).
+/// Give a new engine the current setting (`EngineHandle::start_in_process`):
+/// nothing at launch, the running link after a restart within the run.
 pub fn apply_saved(app: &AppHandle, link: &LedLink) {
     let s = saved(app);
-    if !s.enabled && s.target.is_empty() {
+    if !s.enabled {
         return;
     }
-    match link.set(Some(s.enabled), Some(&s.target)) {
-        Ok(_) if s.enabled => log::info!("LED link on → {}", s.target),
-        Ok(_) => {}
-        Err(e) => log::warn!("LED link: the saved setting was refused: {e}"),
+    match link.set(Some(true), Some(&s.target)) {
+        Ok(_) => log::info!("LED link on → {}", s.target),
+        Err(e) => log::warn!("LED link: the setting was refused: {e}"),
     }
 }
 
-/// Change either field, hand it to the running engine and persist it. A
-/// target the engine refuses changes nothing.
+/// Change either field and hand it to the running engine; the target is
+/// saved, on/off is not. A target the engine refuses changes nothing.
 pub fn set(app: &AppHandle, state: &AppState, enabled: Option<bool>, target: Option<String>) -> Result<LedSetting, String> {
     let current = saved(app);
     let next = LedSetting {
         enabled: enabled.unwrap_or(current.enabled),
-        target: target.map(|t| t.trim().to_string()).unwrap_or(current.target),
+        target: target.map(|t| t.trim().to_string()).unwrap_or_else(|| current.target.clone()),
     };
+    if next.enabled && next.target.is_empty() {
+        return Err("Give the LED controller's IP address first.".into());
+    }
     match state.session().engine.as_ref() {
         // Inline in the engine: no wait on the render thread.
         Some(engine) => {
@@ -73,9 +78,12 @@ pub fn set(app: &AppHandle, state: &AppState, enabled: Option<bool>, target: Opt
             LedLink::new().set(None, Some(&next.target))?;
         }
     }
-    let mut doc = projects::read_settings(app);
-    write(&mut doc, &next);
-    projects::write_settings(app, &doc)?;
+    ON.store(next.enabled, Ordering::Relaxed);
+    if next.target != current.target {
+        let mut doc = projects::read_settings(app);
+        write_target(&mut doc, &next.target);
+        projects::write_settings(app, &doc)?;
+    }
     Ok(next)
 }
 
@@ -98,18 +106,19 @@ pub fn led_set(
 mod tests {
     use super::*;
 
-    /// Old files load forever: a `settings.json` from before the link (no
-    /// `led_out` key) reads as off, and what `led_set` writes reads back
-    /// without touching the document's other keys.
+    /// The link never comes back on by itself: a `settings.json` saved while
+    /// it was on (`enabled: true`) yields only its target, and writing a
+    /// target keeps the document's other keys and drops the old flag.
     #[test]
-    fn settings_without_the_key_read_as_off_and_a_written_setting_reads_back() {
-        let mut doc = json!({ "projects_root": "/shows", "output": { "display": "EPSON PJ" } });
-        assert_eq!(read(&doc), LedSetting { enabled: false, target: String::new() });
-        assert_eq!(read(&json!({ "led_out": "garbage" })), LedSetting { enabled: false, target: String::new() });
-        let on = LedSetting { enabled: true, target: "ledpi.local:9100".into() };
-        write(&mut doc, &on);
-        assert_eq!(read(&doc), on);
+    fn a_saved_on_flag_is_ignored_and_only_the_target_is_written() {
+        let mut doc = json!({
+            "projects_root": "/shows",
+            "led_out": { "enabled": true, "target": "ledpi.local:9100" },
+        });
+        assert_eq!(read_target(&doc), "ledpi.local:9100");
+        assert_eq!(read_target(&json!({ "led_out": "garbage" })), "");
+        write_target(&mut doc, "ledpi.local");
+        assert_eq!(doc["led_out"], json!({ "target": "ledpi.local" }));
         assert_eq!(doc["projects_root"], "/shows");
-        assert_eq!(doc["output"]["display"], "EPSON PJ");
     }
 }

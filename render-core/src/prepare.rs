@@ -57,7 +57,7 @@ const GROWTH: u64 = 4;
 const TIMED_GROWTH: f64 = 2.0;
 /// A runtime refusal (no probe price) waits for a timed tile this big: smaller ones
 /// don't fill the GPU, so their time per pixel overstates the cost.
-const THROUGHPUT_PX: u64 = 65_536;
+pub(crate) const THROUGHPUT_PX: u64 = 65_536;
 /// Timestamp slots in flight (a tile's time reads back 2–3 frames later).
 const TIMING_SLOTS: usize = 4;
 
@@ -356,6 +356,15 @@ impl Bake {
             Stage::Refused(why) => Some(why.clone()),
             _ => None,
         }
+    }
+
+    /// What its refusal priced the whole bake at, GPU ms (P2: over [`REFUSE_MS`]).
+    pub fn refused_ms(&self) -> Option<f64> {
+        let p = self.progress();
+        if !matches!(p.stage, Stage::Refused(_)) {
+            return None;
+        }
+        self.cost(&p).map(|ns| ns * self.key.px() as f64 / 1e6)
     }
 
     /// Tiles run so far.
@@ -849,12 +858,15 @@ impl Bakes {
             match stage {
                 Stage::Tiles { next, col } => {
                     let (w, h) = bake.key.size();
-                    // A sliver first to price it, then the rest in one go (or refused); a
-                    // row left part-done by the frame loop is finished first.
+                    // Two slivers first to price it, then the rest in one go (or refused);
+                    // a row left part-done by the frame loop is finished first. Two: the
+                    // first draw also pays the pipeline's first use (snowfall: ~90 ms of
+                    // wall clock on a 2 ms sliver, which refused its 33 ms bake).
+                    let priced = bake.progress().tiles;
                     let rect = if col > 0 {
                         [col, next, w, next + 1]
-                    } else if next == 0 {
-                        [0, 0, w, (h / 16).max(1)]
+                    } else if priced < 2 {
+                        [0, next, w, (next + (h / 16).max(1)).min(h)]
                     } else {
                         [0, next, w, h]
                     };
@@ -870,14 +882,16 @@ impl Bakes {
                             p.stage = after_tile(rect, (w, h));
                         }
                     }
-                    // Wall-clock, so one sample is enough to refuse in a tool.
+                    // Wall-clock, so the better of the two slivers prices it (`best` keeps the min).
                     let mut p = bake.progress();
                     // Wall clock over a sliver of the box: it fills the GPU on any real box,
                     // so it counts as a throughput tile here.
                     let px = (rect[2] - rect[0]) as u64 * (rect[3] - rect[1]) as u64;
                     Bake::record(&mut p, px.max(THROUGHPUT_PX), ms * px.max(THROUGHPUT_PX) as f64 / px as f64);
                     p.spent_ms += ms;
-                    bake.refuse_if_heavy(&mut p);
+                    if p.tiles >= 2 {
+                        bake.refuse_if_heavy(&mut p);
+                    }
                     if let Stage::Refused(why) = &p.stage {
                         refused.push(why.clone());
                     }

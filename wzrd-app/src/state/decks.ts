@@ -958,7 +958,7 @@ export const clipLayerRows = (): { row: string; name: string }[] =>
 async function planImport(paths: string[]): Promise<{ good: ImportEntry[]; skipped: ImportEntry[]; slots: Slot[] } | null> {
   if (!hubUp()) await ensureHub();
   if (!hubUp()) {
-    toast('Importing clips needs the content hub — it is not running', 'bad');
+    toast('Importing clips needs the MCP server — it is not running', 'bad');
     return null;
   }
   toast(paths.length === 1 ? 'Importing clip…' : `Importing ${paths.length} items…`, 'info');
@@ -1160,7 +1160,7 @@ export async function startAlignmentClip(showDir: string, image: string, maps?: 
   const out = image.replace(/(_lit)?\.png$/i, '') + '_alignment.mov';
   try {
     if (!hubUp()) await ensureHub();
-    if (!hubUp()) throw new Error('the content hub is not running');
+    if (!hubUp()) throw new Error('the MCP server is not running');
     const { clip } = await hubCall<{ clip: string; job: string | null }>('POST', '/api/surface/alignment', { image, out, ...(maps ? { maps } : {}) });
     await call('deck_place', { dir: showDir, row: CANVAS_TARGET, slot: { path: clip, id: null, fp: null }, replaceSuffix: '_alignment.mov' });
     refreshJobs();
@@ -1284,7 +1284,7 @@ export function isBakedSeamless(path: string): boolean {
 async function bake(body: Record<string, unknown>, what: string): Promise<string | null> {
   if (!hubUp()) await ensureHub();
   if (!hubUp()) {
-    toast(`${what} needs the content hub — it is not running`, 'bad');
+    toast(`${what} needs the MCP server — it is not running`, 'bad');
     return null;
   }
   const r = await hubCall<{ clip: string; action: 'ready' | 'running'; job: string | null }>('POST', '/api/clips/smooth', body);

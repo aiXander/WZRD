@@ -346,7 +346,10 @@ stores its render id + fingerprint, so resolution follows a moved file:
 stored path on disk → the id's / fingerprint's current file in
 `library.db` → `exists: false`. A "Save as" copy keeps the source show's
 absolute paths, so resolution first tries the same relative path inside
-*this* show. **`asset:<name>` works as any media argument of any tool**:
+*this* show. A relative stored path is relative to the show: the shipped
+example show (`library/shows/fey`, written by `scripts/example_show.py`) pins
+that way, and `wzrd/conditioning.py` + `wzrd/depth_tune.py`, which read
+`assets.json` directly, join it the same way. **`asset:<name>` works as any media argument of any tool**:
 `logged_tool` expands every str arg (and str in a list arg) that starts with
 `asset:` against the call's project *before* the body runs and before the
 args are captured, so bodies and render records only ever see real paths;

@@ -1,0 +1,315 @@
+{
+  "active": "agent_glitch_shaders",
+  "cadence": 1,
+  "decks": [
+    {
+      "name": "Main",
+      "rows": {
+        "_unassigned": [],
+        "layer:clip_region_4": [],
+        "layer:fx__canvas": [
+          {
+            "fp": null,
+            "generator": "grainLight",
+            "id": null,
+            "params": {
+              "grain": 0.05049210502689524,
+              "map": 0,
+              "map_amount": 0.6246907552083333,
+              "map_mode": 3,
+              "scale": 0.6439160260274851,
+              "speed": 0.8748046875,
+              "tint": "#bb0000"
+            },
+            "path": "generator:e1d4de0f"
+          },
+          null,
+          {
+            "fp": null,
+            "generator": "noisePath",
+            "id": null,
+            "params": {
+              "audio": 0.9999364837398372,
+              "blur": 2.8995807926829267,
+              "curl": 0.15480500508130082,
+              "cycle": 8.378286966463413,
+              "focus": -0.007789633972229572,
+              "gain": 0.99926956300813,
+              "grow": 0.8445915904471545,
+              "hue": 0,
+              "map": 5,
+              "map_amount": 0,
+              "map_mode": 3,
+              "pulse": 1.0805386178861789,
+              "size": 0.8815945835539889,
+              "tint": 0,
+              "width": 2.8250285823170733
+            },
+            "path": "generator:35c4587f"
+          },
+          {
+            "fp": null,
+            "generator": "snowfall",
+            "id": null,
+            "params": {
+              "map": 5,
+              "map_amount": 0,
+              "map_mode": 1,
+              "melt": 0.4056445368740242,
+              "pile": 22.0560546875,
+              "snowfall": 1.1148274739583333,
+              "sparkle": 0.05406900867819786,
+              "speed": 1.6123046875,
+              "tint": "#ffffff"
+            },
+            "path": "generator:fc16a711"
+          }
+        ],
+        "layer:fx__canvas_2": [
+          {
+            "fp": null,
+            "generator": "ledGrid",
+            "id": null,
+            "params": {
+              "cell_size": 0.010190809568305571,
+              "source": 0,
+              "speed": 1.7323803191489362
+            },
+            "path": "generator:43197020"
+          },
+          {
+            "fp": null,
+            "generator": "ledGrid",
+            "id": null,
+            "params": {
+              "bloom": 0.114404296875,
+              "cell_size": 0.00800000037997961,
+              "depth_size": 1,
+              "dot_size": 0.5777864599062014,
+              "frame": 1,
+              "hue": 4.271703705750406,
+              "map": 5,
+              "map_amount": 1,
+              "map_mode": 3,
+              "palette": 0,
+              "roundness": 0.5782063802083334,
+              "softness": 0.021712239583333338,
+              "source": 2,
+              "speed": 1.8117838541666669,
+              "threshold": 0.1729142230906291,
+              "variant": 15
+            },
+            "path": "generator:0a96a62b"
+          },
+          null,
+          {
+            "fp": null,
+            "generator": "surfaceWarp",
+            "id": null,
+            "params": {
+              "amount": 0.026094304466849617,
+              "angle": 0,
+              "black": 0.06960588160569106,
+              "centre_x": 0.5,
+              "comp_blur": 0,
+              "compensate": 0,
+              "contrast": 0.7920517339939025,
+              "edges": 1.1802591463414631,
+              "far": 0.19185086382113825,
+              "focus": 0.5,
+              "gain": 0.9486471036585366,
+              "hue": 0,
+              "light_at_rest": 1,
+              "lit_dark": 0,
+              "map": 11,
+              "map_amount": 0,
+              "map_mode": 0,
+              "near": 0.20004446138211385,
+              "pin_edges": 0.08235677083333333,
+              "play": 1,
+              "relief": 0.7139862804878049,
+              "saturation": 1.1048653455284554,
+              "scale": 2.1579981181088996,
+              "smooth": 0.035983549824814554,
+              "speed": 1.003429889678955,
+              "stagger": 0,
+              "wall_colour": 1,
+              "warp": 5
+            },
+            "path": "generator:4ae822c9"
+          },
+          {
+            "fp": null,
+            "generator": "easedBars",
+            "id": null,
+            "params": {
+              "balance": 0.19752604166666668,
+              "black_point": 0.1847573115113885,
+              "crest_width": 0.2128859236096969,
+              "glow": 0.45570146276595747,
+              "gradient_pow": 0.23838172404842872,
+              "hue": 0.6144586657801419,
+              "map": 5,
+              "map_amount": 0.6953540558510638,
+              "map_mode": 3,
+              "odd_flip": 0,
+              "palette": 2,
+              "relief_shade": 0.6329233156028369
+            },
+            "path": "generator:34df9a5f"
+          },
+          {
+            "fp": null,
+            "generator": "easedBars",
+            "id": null,
+            "params": {
+              "beat_sync": 0,
+              "frame": 0,
+              "gap": 0.12541556349420485,
+              "hue": 0.9046847296099292,
+              "hue_spread": 0.28453291223404253,
+              "map": 15,
+              "mirror": 1,
+              "palette": 3
+            },
+            "path": "generator:0cefd802"
+          },
+          {
+            "fp": null,
+            "generator": "mossBloom",
+            "id": null,
+            "params": {
+              "field": 15,
+              "front_color": "#2da200",
+              "moss": "#6d0000"
+            },
+            "path": "generator:3a317342",
+            "thumb": "660f2268018ab.jpg"
+          }
+        ],
+        "layer:fx_region_3": [
+          {
+            "fp": null,
+            "generator": "ledGrid",
+            "id": null,
+            "params": {
+              "cell_size": 0.00800000037997961,
+              "softness": 0
+            },
+            "path": "generator:dfc50410"
+          }
+        ]
+      }
+    },
+    {
+      "name": "agent_glitch_shaders",
+      "rows": {
+        "_unassigned": [],
+        "layer:fx__canvas": [
+          {
+            "fp": null,
+            "generator": "sliceStrobe",
+            "id": null,
+            "path": "generator:9942bbd7"
+          },
+          {
+            "fp": null,
+            "generator": "regionStutter",
+            "id": null,
+            "params": {},
+            "path": "generator:2fd7bad8",
+            "thumb": "660f2234fe6f3.jpg"
+          },
+          {
+            "fp": null,
+            "generator": "outlineShatter",
+            "id": null,
+            "params": {
+              "cracks": 0.5244625443262412,
+              "idle": 0.3621592420212766,
+              "reach": 0.028711353533766512,
+              "shard": 0.017786340594964083,
+              "split": 0.6046653368794326,
+              "spread": 0.4680989583333333
+            },
+            "path": "generator:ca5164db"
+          },
+          {
+            "fp": null,
+            "generator": "reliefStrobe",
+            "id": null,
+            "path": "generator:388e0083"
+          },
+          {
+            "fp": null,
+            "generator": "insetRings",
+            "id": null,
+            "path": "generator:13edbaef"
+          }
+        ],
+        "layer:fx__canvas_2": [
+          {
+            "fp": null,
+            "generator": "scanBloom",
+            "id": null,
+            "params": {
+              "dash": 0.051750886524822695,
+              "field": 20,
+              "jitter": 0.1695063164893617,
+              "pitch": 2,
+              "speed": 0.06898900017604748
+            },
+            "path": "generator:4d8a9318"
+          },
+          {
+            "fp": null,
+            "generator": "laserScan",
+            "id": null,
+            "path": "generator:83d54329"
+          },
+          {
+            "fp": null,
+            "generator": "emberFlutes",
+            "id": null,
+            "params": {},
+            "path": "generator:6d80ea9b"
+          },
+          {
+            "fp": null,
+            "generator": "thermalHalo",
+            "id": null,
+            "params": {},
+            "path": "generator:ac2aa92c"
+          }
+        ]
+      }
+    }
+  ],
+  "layers": {
+    "clip_region_4": {
+      "label": "Doorway",
+      "select": {
+        "region": "region_4"
+      }
+    },
+    "fx__canvas": {
+      "label": "Main2",
+      "select": {
+        "canvas": true
+      }
+    },
+    "fx__canvas_2": {
+      "label": "Main",
+      "select": {
+        "canvas": true
+      }
+    },
+    "fx_region_3": {
+      "label": "Windows",
+      "select": {
+        "region": "region_3"
+      }
+    }
+  },
+  "schema": 1
+}

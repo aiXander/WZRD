@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "projector_resolution": [
+    1376,
+    768
+  ],
+  "source_capture": "references/photo.jpg",
+  "surface": "surface.png",
+  "regions": [
+    {
+      "id": "region_1",
+      "mask": "masks/000_region_1.png",
+      "label": "roof",
+      "bbox": [
+        0,
+        0,
+        1376,
+        313
+      ],
+      "centroid": [
+        684.1109979791378,
+        131.02436467354016
+      ],
+      "area_px": 269454,
+      "parent": null,
+      "z": 0,
+      "source_box": [
+        1,
+        -136,
+        1376,
+        449
+      ]
+    },
+    {
+      "id": "region_2",
+      "mask": "masks/001_region_2.png",
+      "label": "facade_bright",
+      "bbox": [
+        0,
+        306,
+        1376,
+        768
+      ],
+      "centroid": [
+        682.5966596917577,
+        482.14983054980485
+      ],
+      "area_px": 232975,
+      "parent": null,
+      "z": 1,
+      "source_box": [
+        1,
+        242,
+        1376,
+        826
+      ]
+    },
+    {
+      "id": "region_3",
+      "mask": "masks/002_region_3.png",
+      "label": "windows",
+      "bbox": [
+        88,
+        107,
+        1292,
+        728
+      ],
+      "centroid": [
+        744.2662872604419,
+        443.3238215350954
+      ],
+      "area_px": 146545,
+      "parent": null,
+      "z": 2,
+      "source_box": [
+        91,
+        78,
+        1285,
+        752
+      ]
+    },
+    {
+      "id": "region_4",
+      "mask": "masks/003_region_4.png",
+      "label": "doorway",
+      "bbox": [
+        541,
+        308,
+        857,
+        754
+      ],
+      "centroid": [
+        698.0625418172427,
+        544.11194252779
+      ],
+      "area_px": 117214,
+      "parent": null,
+      "z": 3,
+      "source_box": [
+        531,
+        309,
+        863,
+        748
+      ]
+    },
+    {
+      "id": "region_5",
+      "mask": "masks/004_region_5.png",
+      "label": "clock",
+      "bbox": [
+        376,
+        1,
+        1026,
+        309
+      ],
+      "centroid": [
+        698.2743150299634,
+        185.6186387893723
+      ],
+      "area_px": 104148,
+      "parent": null,
+      "z": 4,
+      "source_box": [
+        342,
+        1,
+        1059,
+        305
+      ]
+    },
+    {
+      "id": "region_6",
+      "mask": "masks/005_region_6.png",
+      "label": "facade_dark",
+      "bbox": [
+        0,
+        320,
+        1376,
+        734
+      ],
+      "centroid": [
+        669.5517217841816,
+        501.4177037209008
+      ],
+      "area_px": 106395,
+      "parent": null,
+      "z": 5,
+      "source_box": [
+        3,
+        231,
+        1374,
+        817
+      ]
+    },
+    {
+      "id": "region_7",
+      "mask": "masks/006_region_7.png",
+      "label": "bushes",
+      "bbox": [
+        0,
+        592,
+        1376,
+        768
+      ],
+      "centroid": [
+        603.3941660903321,
+        703.8656316963059
+      ],
+      "area_px": 79338,
+      "parent": null,
+      "z": 6,
+      "source_box": [
+        1,
+        387,
+        1376,
+        973
+      ]
+    }
+  ],
+  "region_count": 7,
+  "groups": [],
+  "surface_lit": "surface_lit.png"
+}

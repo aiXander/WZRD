@@ -602,7 +602,7 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 4. Read the `perf` channel for 60 s with the preview visible (Debug room): `preview.present` p95 / max, and the spike log. Restart with `WZRD_PREVIEW_VSYNC=1` and repeat. Look at the preview for tearing.
 5. Align: open Show setup over it, press arrows: the warp doesn't move.
 6. Save-as the show: the UI stays responsive during the copy, then the fork opens. Capture a thumbnail on an effect (picker right-click).
-7. Studio: grid tiles don't re-render on the 2 s poll (React profiler); restart the hub from the Hub lamp: job tiles and queue cards clear.
+7. Studio: grid tiles don't re-render on the 2 s poll (React profiler); restart the hub from the MCP lamp: job tiles and queue cards clear.
 
 **Pass criteria:** each step as stated; in 4, the default run's `preview.present` max is under 5 ms and no spike names it, while the VSYNC run may show the old ~30 ms spikes; no tearing; the wall's pacing shows no repeated frames.
 
@@ -838,8 +838,8 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Commands** (repo root, wrapped in `caffeinate -dims`):
 
 1. Fresh setting: note `led_out` in `~/Library/Application Support/build.gigabrain.wzrd/settings.json` (absent on a first run). Launch with `WZRD_AUDIO=0`; the LED lamp is grey. Screenshot the TopBar.
-2. Open the lamp, type `127.0.0.1`, Set, tick the switch. Within 2 s the dot is green and the status line reads `127.0.0.1:9100 · ~30 packets/s` (OUTPUT off). Screenshot the popover. Type `127.0.0.1:x`, Set: the popover shows the refusal and the target is unchanged. Set OUTPUT to `window`: the rate goes to about 60. Listener: both addresses arrive.
-3. Persistence: quit and relaunch: the lamp is green without a click and `settings.json` holds `led_out: {enabled: true, target: "127.0.0.1"}`. Switch to another project (ProjectMenu): still green, packets still arrive. Engine restart from the TopBar: same.
+2. Open the lamp: it asks for the IP. Type `127.0.0.1`, Connect. Within 2 s the dot is green and the status line reads `127.0.0.1:9100 · ~30 packets/s` (OUTPUT off). Screenshot the popover. Stop, then Connect with `127.0.0.1:x`: the popover shows the refusal and the link stays off. Set OUTPUT to `window`: the rate goes to about 60. Listener: both addresses arrive.
+3. Persistence: switch to another project (ProjectMenu): still green, packets still arrive. Engine restart from the TopBar: same. Then quit and relaunch: the lamp is greyed out and nothing arrives at the listener; `settings.json` holds `led_out: {target: "127.0.0.1"}` (no `enabled`), and opening the lamp shows `127.0.0.1` prefilled.
 4. `ledctl` follows the wall:
 
         cd ~/Documents/GitHub/animated_LED
@@ -998,6 +998,16 @@ Then open the `agent_afk_variations` deck tab and screenshot it; click the first
 **Results:** _(filled by the runner)_
 
 **After the run:** a fail goes in `docs/TODO/backlog.md`; delete this block and its runbook row.
+
+
+## LED lamp rig check (needs the Pi and the Gledopto powered, not the screen)
+
+**Owner:** [led-sync.md](led-sync.md) (the LED popover's rig check, `wzrd-app/src-tauri/src/rig.rs`; reference: `operator-ui.md` "The rig check"). Built 2026-11-23 while the Pi was offline: the remote half never ran against the real Pi. **Duration:** ≈ 10 min.
+
+1. Rig on, release build. Click the greyed-out LED lamp: within ~3 s the rows fill; the Pi row names the address and the path; the IP field holds that address. Screenshot the popover.
+2. Connect: the Wall row turns green on the next Check (packets/s). Stop ledctl on the Pi (`sudo systemctl stop ledctl`), Check: ledctl row red with Start; click Start: green after ~6 s. If `sudo -n` refuses (no passwordless sudo), note it: the fix needs a sudoers line.
+3. Pull the Gledopto's ethernet cable, Check: LEDs row red "Pi's ethernet is down". Re-plug.
+4. Wrong login (`nobody@nowhere`), Check: Pi row red within ~6 s, the desk never freezes (`ui_stalls.py`).
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

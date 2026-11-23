@@ -49,7 +49,7 @@ _ENGINE_WS = os.environ.get("WZRD_ENGINE_WS", "ws://127.0.0.1:9123")
 # noisy `drivers`/`audio` channels (one-shot subscribed when the drivers
 # facet is read).
 # Channel names: mirror of render-core/src/telemetry.rs, the source of truth — keep in step.
-_STANDING_CHANNELS = ["hot_reload", "connectivity", "fps", "deck", "masters", "changes"]
+_STANDING_CHANNELS = ["hot_reload", "connectivity", "fps", "deck", "masters", "changes", "bakes"]
 
 _FACETS = ("regions", "layers", "effects", "drivers")
 
@@ -364,6 +364,13 @@ class EngineClient:
             )
             ok = "ok" if hot.get("ok") else f"FAIL ({hot.get('message')})"
             parts.append(f"last apply [{hot.get('target')}]: {ok}{verdict}")
+        bakes = self.sticky.get("bakes") or {}
+        heavy = [(leg, r) for leg in ("design", "live") for r in bakes.get(leg) or []]
+        if heavy:
+            parts.append("TOO HEAVY, bake refused (the layer stays dark; a smaller target or a cheaper "
+                         "`fn prepare` fixes it): " + "; ".join(
+                             f"{leg} {r.get('layer')} ({r.get('effect')}) ≈{r.get('ms', 0) / 1000:.1f}s "
+                             f"> {r.get('limit_ms', 0) / 1000:.1f}s" for leg, r in heavy))
         masters = self.sticky.get("masters") or {}
         d = masters.get("design") or {}
         if d:

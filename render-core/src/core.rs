@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use serde_json::{json, Value};
 
 use crate::alignment::{self, AlignmentDoc, AlignmentState};
 use crate::compositor::{image_jobs_for, resolve_effect_def, BuildExtras, Carry, ImageOpens, PassPlan};
@@ -314,6 +315,8 @@ pub struct Core {
     // Telemetry emit pacing.
     last_drivers_emit: Instant,
     last_audio_emit: Instant,
+    /// The `bakes` payload last sent (sticky, sent on change; checked every 500 ms).
+    last_bakes: (Instant, Value),
 
     /// Frame-pacing state. `frame_budget` is the minimum time we want between
     /// consecutive frames (derived from `--frame-cap-hz`);
@@ -661,6 +664,7 @@ impl Core {
             last_file_uniforms: None,
             last_drivers_emit: Instant::now(),
             last_audio_emit: Instant::now(),
+            last_bakes: (Instant::now(), Value::Null),
             frame_budget,
             last_redraw_request: None,
             perf,
@@ -2132,6 +2136,20 @@ impl Core {
     /// subscribes (the operator UI demands them per visible control —
     /// `wzrd-app` `telemetry_demand`); none is sticky, so a skipped emit
     /// loses nothing a late subscriber would replay.
+    /// `bakes` (sticky): the layers whose bake was refused, per leg, so the desk can say
+    /// why one stays dark (shader-memory P2). Sent only when the list changes.
+    fn emit_bakes(&mut self) {
+        let leg = |plan: Option<&PassPlan>| plan.map(PassPlan::bake_refusals).unwrap_or_default();
+        let payload = json!({
+            "live": leg(self.plan.as_ref()),
+            "design": leg(self.design.as_ref().and_then(|d| d.plan.as_ref())),
+        });
+        if payload != self.last_bakes.1 {
+            self.bus.emit("bakes", payload.clone());
+        }
+        self.last_bakes = (Instant::now(), payload);
+    }
+
     fn emit_periodic_telemetry(&mut self, connectivity_heartbeat: bool) {
         if self.last_audio_emit.elapsed() >= Duration::from_millis(33) {
             if self.bus.subscriber_count("audio") > 0 {
@@ -2184,6 +2202,10 @@ impl Core {
                 self.bus.emit_drivers(DriverSnapshot { drivers: rows });
             }
             self.last_drivers_emit = Instant::now();
+        }
+
+        if self.last_bakes.0.elapsed() >= Duration::from_millis(500) {
+            self.emit_bakes();
         }
 
         // Deck trickle while a fade ramps (~10 Hz) so the UI's mix readout

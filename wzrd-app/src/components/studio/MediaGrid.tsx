@@ -680,7 +680,7 @@ function DeleteScored({ shown }: { shown: ScoreRange | null }) {
         // delete files the range hides.
         const byPath = new Map((useStudio.getState().listing?.items ?? []).map((i) => [i.path, i.score]));
         if (would.some((p) => { const sc = byPath.get(p); return sc != null && sc < range[0]; })) {
-          useStore.getState().toast('The content hub is out of date (ignores the range minimum) — restart it, then delete', 'bad');
+          useStore.getState().toast('The MCP server is out of date (ignores the range minimum) — restart it, then delete', 'bad');
           return;
         }
         setArmed({ range, count: would.length || (r?.count ?? 0) });

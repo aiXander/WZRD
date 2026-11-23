@@ -1,0 +1,57 @@
+{
+  "maps": {
+    "growth_show_1": {
+      "label": "Regions near\u2192far, centres out",
+      "slug": "seq_regions_near_centres_out",
+      "batch": "growth_masks_v2",
+      "what": "Region after region, nearest first; each fills from its centre outward."
+    },
+    "growth_show_2": {
+      "label": "Pieces roof\u2192ground, rims in",
+      "slug": "seq_pieces_top_down_rims_in",
+      "batch": "growth_masks_v2",
+      "what": "Islands in turn from the roof down, each closing from its outline inward."
+    },
+    "growth_show_3": {
+      "label": "Regions close rim-in (together)",
+      "slug": "region_rims_in",
+      "batch": "growth_masks",
+      "what": "regions_distance black first: every region's outline lights first and closes to its centre."
+    },
+    "growth_show_4": {
+      "label": "Lines race first",
+      "slug": "race_the_lines",
+      "batch": "growth_masks",
+      "what": "One central seed; the drawing's lines conduct (gain -3), so the line work lights first, then fills."
+    },
+    "growth_show_5": {
+      "label": "Palest stone first",
+      "slug": "palest_first",
+      "batch": "growth_masks",
+      "what": "surface_reflectance as the order: the palest stone lights first, dark slate and foliage last."
+    },
+    "growth_show_6": {
+      "label": "Outlines relay from the clock",
+      "slug": "outline_relay_clock",
+      "batch": "growth_masks_v2",
+      "what": "Same relay along the region outlines, starting at the clock."
+    },
+    "growth_show_7": {
+      "label": "Pieces ground\u2192roof, climbing",
+      "slug": "seq_pieces_bottom_up_climb",
+      "batch": "growth_masks_v2",
+      "what": "Islands in turn from the ground up, each climbing from its own bottom edge along its lines."
+    },
+    "growth_show_8": {
+      "label": "Nearest first, per region",
+      "slug": "depth_by_region",
+      "batch": "growth_masks_v2",
+      "what": "Inside every region its nearest parts light first, all regions in sync."
+    }
+  },
+  "skip": [
+    "growth_regions",
+    "growth_wall",
+    "growth_rise"
+  ]
+}

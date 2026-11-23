@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "calibration": {
+    "region_gain": {
+      "facade_dark": 0.65,
+      "roof": 0.12,
+      "bushes": 0.35
+    },
+    "reflectance_contrast": 1.0,
+    "projector_white": [0.79, 0.92, 1.0]
+  },
+  "updated": "2026-11-05T04:15:00"
+}

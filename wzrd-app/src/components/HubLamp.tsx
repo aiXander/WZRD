@@ -9,9 +9,9 @@ import { Btn, Dot } from '../ui/primitives';
 import { Popover } from '../ui/Popover';
 
 const WORD: Record<string, string> = {
-  up: 'Hub',
-  starting: 'Hub…',
-  down: 'Hub down',
+  up: 'MCP',
+  starting: 'MCP…',
+  down: 'MCP down',
   foreign: 'Port taken',
 };
 
@@ -29,8 +29,8 @@ export function HubLamp() {
         onClick={() => setOpen((o) => !o)}
         title={
           state === 'up'
-            ? `Content hub running (pid ${status?.pid ?? '?'}) — renders, library, labels`
-            : `Content hub ${state}${status?.error ? ': ' + status.error : ''}`
+            ? `MCP server running (pid ${status?.pid ?? '?'}) — renders, library, labels`
+            : `MCP server ${state}${status?.error ? ': ' + status.error : ''}`
         }
         className={
           'flex items-center gap-1.5 px-2 xl:px-2.5 h-8 shrink-0 rounded-lg bg-bg border border-line text-[11px] ' +
@@ -42,7 +42,7 @@ export function HubLamp() {
       </button>
       {open && (
         <Popover anchor={anchor.current} onClose={() => setOpen(false)} width={320}>
-          <div className="label px-1 pb-1.5">Content hub</div>
+          <div className="label px-1 pb-1.5">MCP server</div>
           <div className="px-1 text-[12px] leading-snug">
             {state === 'up' && (
               <>
@@ -51,8 +51,8 @@ export function HubLamp() {
               </>
             )}
             {state === 'starting' && 'Starting…'}
-            {state === 'down' && 'Not running. Studio still browses the library; renders and labels need the hub.'}
-            {state === 'foreign' && 'Something else holds port 8787 — quit it, then start the hub.'}
+            {state === 'down' && 'Not running. Studio still browses the library; renders and labels need the MCP server.'}
+            {state === 'foreign' && 'Something else holds port 8787 — quit it, then start the MCP server.'}
           </div>
           {status?.error && state !== 'up' && (
             <div className="mt-1.5 px-1 text-[10px] text-fg3 break-words">{status.error}</div>
@@ -68,13 +68,13 @@ export function HubLamp() {
                 size="sm"
                 disabled={busy}
                 onClick={() => restartHub()}
-                title="Stop the hub and start a fresh one. Running renders are lost."
+                title="Stop the MCP server and start a fresh one. Running renders are lost."
               >
-                Restart hub
+                Restart MCP
               </Btn>
             ) : (
-              <Btn size="sm" disabled={busy} onClick={() => ensureHub()} title="Attach to a running hub, or start one">
-                {busy ? 'Starting…' : 'Start hub'}
+              <Btn size="sm" disabled={busy} onClick={() => ensureHub()} title="Attach to a running MCP server, or start one">
+                {busy ? 'Starting…' : 'Start MCP'}
               </Btn>
             )}
           </div>

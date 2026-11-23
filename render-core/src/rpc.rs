@@ -647,9 +647,7 @@ pub fn dispatch(
 
         // §5.6 probe thresholds — inline like the masters (venue state,
         // written from the GUI, persisted in the session sidecar).
-        "probe.getThresholds" => {
-            Ok(serde_json::to_value(ctx.probe_thresholds.snapshot()).expect("thresholds"))
-        }
+        "probe.getThresholds" => Ok(thresholds_reply(&ctx.probe_thresholds)),
 
         "probe.setThresholds" => {
             #[derive(Deserialize)]
@@ -665,7 +663,7 @@ pub fn dispatch(
             }
             .map_err(|e| RpcError::message(format!("{e:#}")))?;
             session::touch(&ctx.session_dirty);
-            Ok(serde_json::to_value(ctx.probe_thresholds.snapshot()).expect("thresholds"))
+            Ok(thresholds_reply(&ctx.probe_thresholds))
         }
 
         // The LED link — inline: both touch only the shared link state. The
@@ -1585,6 +1583,14 @@ pub mod parking_lot_lite {
     }
 }
 
+/// The cost thresholds (venue state) plus the one limit that isn't a dial: a bake
+/// (`fn prepare`) over `bake_limit_ms` of GPU is refused (shader-memory P2).
+fn thresholds_reply(t: &crate::probe::ProbeThresholds) -> Value {
+    let mut v = serde_json::to_value(t.snapshot()).expect("thresholds");
+    v["bake_limit_ms"] = json!(crate::prepare::REFUSE_MS);
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1702,3 +1708,4 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 }
+

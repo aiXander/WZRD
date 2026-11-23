@@ -7,7 +7,10 @@
 > `~/Documents/GitHub/Realtime_PyAudio_FFT/docs/TODO/audio-level.md` (the audio server's gig
 > runbook). WZRD builds nothing for audio: one audio server on the Mac sends to both machines.
 >
-> **Settled by Xander (2026-11-13), do not reopen:** "link on" persists across restarts;
+> **Settled by Xander (2026-11-13), do not reopen:** ~~"link on" persists across restarts~~
+> (reversed by Xander 2026-11-23: every launch starts off, the lamp asks for the controller's IP;
+> only the IP is saved, and "on" holds only within one run of the app; the same popover now
+> runs the rig check that `scripts/rig_connect.sh` used to, see `operator-ui.md`);
 > alignment test patterns never reach the LEDs; the link counts as demand for the live leg
 > while the OUTPUT switch is off; master brightness and saturation travel to the LEDs (each
 > switchable on the `ledctl` side); flashes reach the LEDs two ways (the shared audio onsets,

@@ -3,6 +3,19 @@
 
 use super::*;
 
+/// A layer whose bake was refused (P2: its `fn prepare` over [`crate::prepare::REFUSE_MS`]
+/// of GPU on the layer's box). `layer` is the engine id: a layer's or a stage's.
+/// `dark`: it has nothing to draw; else it keeps the bake it showed before (an edit).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct BakeRefusal {
+    pub layer: String,
+    pub effect: String,
+    pub ms: f64,
+    pub limit_ms: f64,
+    pub dark: bool,
+    pub why: String,
+}
+
 impl Integrator {
     /// Carries the integral of the same layer + effect + dial on the same clock from the
     /// plan this one follows ([`Carry::Replace`], and [`Carry::Mirror`]: pull and the
@@ -173,11 +186,23 @@ impl PassPlan {
         }
     }
 
-    /// Why a layer of this plan still has no bake to draw: its bake was refused (P2).
-    pub fn bake_refusals(&self) -> Vec<String> {
-        let own = self.bakes.iter().filter(|b| b.shown.is_none()).filter_map(|b| b.want.refused());
-        let retiring = self.retiring.iter().flat_map(|r| r.plan.bake_refusals());
-        own.chain(retiring).collect()
+    /// This plan's layers whose bake was refused (P2), for the `bakes` telemetry: the
+    /// operator sees why a layer stays dark instead of a log line.
+    pub fn bake_refusals(&self) -> Vec<BakeRefusal> {
+        self.bakes
+            .iter()
+            .filter_map(|b| {
+                let why = b.want.refused()?;
+                Some(BakeRefusal {
+                    layer: b.layer_id.clone(),
+                    effect: b.effect.clone(),
+                    ms: b.want.refused_ms().unwrap_or(0.0).round(),
+                    limit_ms: crate::prepare::REFUSE_MS,
+                    dark: b.shown.is_none(),
+                    why,
+                })
+            })
+            .collect()
     }
 
     /// Memory `m`'s textures, made (zeroed) and bound to its passes if it has none yet:

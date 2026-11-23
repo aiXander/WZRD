@@ -879,6 +879,7 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 | `perf` | 2 Hz | §2.9 — the frame-profiler aggregate (headroom, per-stage p50/p95/max, per-pass GPU p50/p95 (`gpu`, null when GPU timing is off/unsupported), threads, clips, latency, process, telemetry bytes/s). Not sticky. |
 | `perf_spike` | on a frame over the trigger (≤ 1 per 2 s) | §2.9 — that frame ± 5 neighbours with per-stage ms and what ran in each (sticky). |
 | `feeds` | on change | §2.11: `{<name>: {playing, cued, reading, layers, overrides}}` (sticky; `{}` until a feed exists). `playing`, `cued`: ids or null. `reading` = the **live** leg has a reader drawing it. `layers`, `overrides`: the playing piece's, empty when nothing plays. |
+| `bakes` | on change (checked 2 Hz) | shader-memory P2: `{live: [..], design: [..]}`, each a layer whose bake was refused: `{layer, effect, ms, limit_ms, dark, why}` (`compositor::BakeRefusal`; `layer` is the engine id, a stage's for a fired generator; `dark` = nothing draws, else the pre-edit bake stays). Sticky. The desk's TOO HEAVY row tag and the hub's status header read it; without it a refused bake was a log line and a dark layer. `probe.getThresholds` carries the fixed limit as `bake_limit_ms`. |
 | `alignment` | at boot, on every accepted mutation, on output resize | §2.8 — the whole document (incl. `flip_h`, `flip_v`, `fit`, `edge_fade`) plus `weights` and `{output, points_max, test_pattern, solve_ok}` (sticky, so the Align tab hydrates from `lastPayload` and an external camera script sees the UI's edits). |
 
 ### 2.4 Effect WGSL contract
@@ -1076,6 +1077,10 @@ divisor), so `layer_box` means one thing to `sample_feedback` and `sample_prepar
   so that layer goes dark until it lands. The probe prices `prepare` in growing tiles
   with **GPU timestamps** (`prepare_ms`, `prepare_tiles`): wall-clock pricing of a small
   tile swung one shader 60 ms ↔ 2.4 s. Over 1 s is refused ("belongs offline").
+  **A price comes only from a tile that fills the GPU** (`THROUGHPUT_PX`, shared by the
+  probe and the runtime refusal): a latency-bound tile reads ~1.3 ms at any size, so the
+  first readable one priced snowfall's 22 ms bake at ~6 s and refused it — a silent
+  black layer (pinned by `probe::tests::prepare_prices_on_a_tile_that_fills_the_gpu`).
 - **Tile cost floor (accepted):** a shader with a long serial loop per pixel costs
   ≈ 1.3 ms per tile whatever its size (one pixel's latency), and an idle 60 Hz GPU clocks
   down, so heavy bakes' tiles read p95 2–3.7 ms against P2's ≤ 2 ms; live's frame-interval
@@ -1086,7 +1091,9 @@ divisor), so `layer_box` means one thing to `sample_feedback` and `sample_prepar
 - **Dropped once no plan uses it (P3):** the cache holds `Weak`, plans the `Arc`, so the
   last plan (design, live, retiring, feed) to let go frees it; live coding makes a new bake
   per edit (≈ 11 MB canvas-sized), so a cache that held them would grow without bound.
-- `--still` blocks on `Core::finish_bakes` (a refused bake becomes a warning).
+- `--still` blocks on `Core::finish_bakes` (a refused bake becomes a warning). It prices
+  on wall clock, from the better of two slivers: the first draw pays the pipeline's first
+  use (~90 ms on a 2 ms sliver).
 - Pinned by `a_bake_lands_tile_by_tile_and_reads_at_canvas_uv`,
   `a_wide_box_bakes_in_row_spans_to_the_right_texels`,
   `an_edit_keeps_the_old_bake_drawing_until_the_new_one_lands`,
@@ -2764,7 +2771,7 @@ A second unit test, `worker_sends_both_contract_messages`, sends one job through
 
 **The tap** (`LedTap`, built on the first frame the link is on): `fs_led` in `final_pass.wgsl` binds the final pass's own bind group (so it follows a resize and reads the crossfade mix from the projector's uniform) and box-averages the composite into 256 × 144; a second small pass takes the exact 8 × 8 mean into a 32 × 18 `Rgba16Float` target, which is copied into one of three pooled buffers and mapped with `PollType::Poll`, never a wait. Its own encoder and submit, after the preview's. The pixels of frame N leave at frame N+1, about when N reaches the projector. Thread `led-out` extracts and sends; thread `led-resolve` owns the address (on a change, every 5 s, after a send error) and takes the first IPv4 result, because an mDNS name often resolves to IPv6 first and a lookup of an absent `.local` name blocks for seconds.
 
-**RPC, status, persistence.** `led.get` / `led.set {enabled?, target?}` are inline (they touch only the shared `LedLink`). Status is the `led` cell of the sticky `connectivity` channel: `off`, `ok` (packets leaving), `warn` (host not resolved, send errors, nothing captured), `down` (the tap hit a GPU error and stays off until the next `led.set`; the wall is not affected). UDP has no reply, so "received" shows only in the receiver's UI. The engine persists nothing: headless the setting lasts the run; the app keeps it per machine in `settings.json` (`led_out`, `src-tauri/src/led.rs`) and applies it to every new engine right after `Core::new`, so it survives a restart, a project switch and a crash restart. Not in `session.json`, which is per show.
+**RPC, status, persistence.** `led.get` / `led.set {enabled?, target?}` are inline (they touch only the shared `LedLink`). Status is the `led` cell of the sticky `connectivity` channel: `off`, `ok` (packets leaving), `warn` (host not resolved, send errors, nothing captured), `down` (the tap hit a GPU error and stays off until the next `led.set`; the wall is not affected). UDP has no reply, so "received" shows only in the receiver's UI. The engine persists nothing: headless the setting lasts the run; the app saves only the target per machine in `settings.json` (`led_out.target`, `src-tauri/src/led.rs`; the controller's IP is never in the repo). On/off lasts one run of the app: every launch starts off, and the operator turns it on from the desk's LED lamp by giving the IP; within the run the app applies the setting to every new engine right after `Core::new`, so it survives a project switch and a crash restart. An old `settings.json` with `enabled: true` is read for its target only. Not in `session.json`, which is per show.
 
 **Traps:**
 - **A small render target is one GPU tile.** `fs_led` straight into 32 × 18 cost 3 ms of GPU on a 1080p composite, as much as the composite, because its ~300k reads ran on one core. The 256 × 144 step spreads them (0.2 ms). Don't fold the two passes back into one.
@@ -3096,11 +3103,13 @@ All **§5.x** references in this doc resolve there (numbering preserved).
 ## 6. Working agreements for agents in this repo
 
 - **Verify headless first.** `cd render-core && cargo run -- --scene
-  examples/phase3_smoke.scene.json --windowed --no-osc`. The example pack is
-  built by `python ../test.py pack`. Then the shell:
-  `cd wzrd-app && WZRD_SCENE=... pnpm tauri dev` (the engine compiles in as
-  a library — no separate render-core build step for the shell since the
-  collapse; without `WZRD_SCENE` it opens the most recent project).
+  ../projects/fey/scene.json --effects ../library/effects --windowed --no-osc`
+  (the example show's copy; `cp -R ../library/shows/fey ../projects/fey` if
+  the app never ran) or `--still` on it. `examples/phase3_smoke.scene.json`
+  is the perf and test fixture (its pack: `python ../test.py pack`). Then
+  the shell: `cd wzrd-app && pnpm tauri dev` (the engine compiles in as a
+  library; without `WZRD_SCENE` it opens the most recent project, else the
+  example show).
 - **Anything a `Core` owns must die with it.** The shell re-roots the
   engine in-process (project switch / restart, §1b), so a new thread,
   socket, watcher or global a `Core` creates must stop and release on

@@ -130,12 +130,12 @@ export function Dials({ layer, leg, hideImage }: { layer: Layer; leg: LegName; h
 export function OptionPicker({ input, value, onChange }: { input: EffectInput; value: number; onChange: (v: number) => void }) {
   const options = input.ui!.options!.flatMap((label, i) => (label == null ? [] : [{ id: String(i), label }]));
   return (
-    <div className="flex items-center gap-2 h-[26px] min-w-0">
-      <span className="text-[11px] text-fg2 shrink-0 w-[72px] truncate">{prettify(input.name)}</span>
+    <div className="flex items-center gap-2 h-[20px] min-w-0">
+      <span className="text-[9px] text-fg2 shrink-0 w-[72px] truncate">{prettify(input.name)}</span>
       {options.length <= 3 ? (
         <Seg size="xs" value={String(value)} onChange={(v) => onChange(Number(v))} options={options} />
       ) : (
-        <select value={value} onChange={(e) => onChange(Number(e.target.value))} className="flex-1 min-w-0 h-6 text-[11px]">
+        <select value={value} onChange={(e) => onChange(Number(e.target.value))} className="flex-1 min-w-0 h-[20px] text-[9px]">
           {options.map((o) => (
             <option key={o.id} value={o.id}>
               {o.label}
@@ -236,25 +236,25 @@ function MapRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: 
   };
 
   const name = current ? label(current) : `Map ${value}`;
-  const arrow = 'shrink-0 w-5 h-6 rounded text-[11px] text-fg3 hover:text-fg hover:bg-panel2 disabled:opacity-30';
+  const arrow = 'shrink-0 w-5 h-[20px] rounded text-[9px] text-fg3 hover:text-fg hover:bg-panel2 disabled:opacity-30';
   return (
-    <div className="flex items-center gap-2 h-[26px] min-w-0">
-      <span className="text-[11px] text-fg2 shrink-0 w-[72px] truncate">{prettify(input.name)}</span>
+    <div className="flex items-center gap-2 h-[20px] min-w-0">
+      <span className="text-[9px] text-fg2 shrink-0 w-[72px] truncate">{prettify(input.name)}</span>
       <div className="flex-1 min-w-0 flex items-center gap-0.5">
         <button className={arrow} disabled={!usable.length} onClick={() => step(-1)} title="Previous map (←)">
           ‹
         </button>
         <button
           className={
-            'flex-1 min-w-0 flex items-center gap-1.5 h-[26px] pl-0.5 pr-1.5 rounded-[5px] border bg-panel2 text-left ' +
+            'flex-1 min-w-0 flex items-center gap-1.5 h-[20px] pl-0.5 pr-1.5 rounded-[5px] border bg-panel2 text-left ' +
             (menu ? 'border-line2' : 'border-line hover:border-line2')
           }
           onClick={(e) => open(e.currentTarget)}
           onKeyDown={onKey}
           title={current ? `${current.what}${lacks(current) ? ' (this show has no such map)' : ''}` : 'Not a map in the catalog'}
         >
-          <MapThumb id={current?.id ?? null} missing={lacks(current)} w={36} h={20} />
-          <span className={'flex-1 truncate text-[11px] ' + (lacks(current) || !current ? 'text-fg3 line-through' : 'text-fg')}>
+          <MapThumb id={current?.id ?? null} missing={lacks(current)} w={29} h={16} />
+          <span className={'flex-1 truncate text-[9px] ' + (lacks(current) || !current ? 'text-fg3 line-through' : 'text-fg')}>
             {name}
           </span>
           {lacks(current) && <span className="shrink-0 text-[9px] text-amber">missing</span>}
@@ -311,9 +311,9 @@ function SurfaceBaseRow({ layer }: { layer: Layer }) {
   const clip: string | null = value && typeof value === 'object' ? value.clip ?? null : null;
   if (!clip) return null;
   return (
-    <div className="flex items-center gap-2 h-[26px] min-w-0">
-      <span className="text-[11px] text-fg2 shrink-0 w-[72px]">Photo</span>
-      <span className="num truncate flex-1 text-[11px] text-fg" title={clip}>
+    <div className="flex items-center gap-2 h-[20px] min-w-0">
+      <span className="text-[9px] text-fg2 shrink-0 w-[72px]">Photo</span>
+      <span className="num truncate flex-1 text-[9px] text-fg" title={clip}>
         {clip.split('/').pop()}
       </span>
       <button className="text-[10px] text-fg3 hover:text-fg" onClick={() => setSceneParam(layer.id, 'image', undefined)}>
@@ -420,6 +420,7 @@ const ScalarRow = memo(function ScalarRow({
   if (slider) {
     control = (
       <Fader
+        size="dial"
         label={label}
         value={liveValue ?? slider.default ?? 0}
         min={min}
@@ -433,6 +434,7 @@ const ScalarRow = memo(function ScalarRow({
   } else if (modded && pinned == null) {
     control = (
       <RangeFader
+        size="dial"
         label={label}
         from={range![0]}
         to={range![1]}
@@ -447,6 +449,7 @@ const ScalarRow = memo(function ScalarRow({
   } else if (leg === 'design' && !modded) {
     control = (
       <Fader
+        size="dial"
         label={
           <>
             {label}
@@ -478,6 +481,7 @@ const ScalarRow = memo(function ScalarRow({
     const value = pinned ?? (modded ? liveValue ?? sceneVal : sceneVal);
     control = (
       <Fader
+        size="dial"
         label={
           <>
             {label}
@@ -542,16 +546,16 @@ function ColorRow({ layer, input, inert }: { layer: Layer; input: EffectInput; i
           setPicker((p) => (p ? null : el));
         }}
         className={
-          'relative flex items-center gap-2 h-[26px] rounded-[5px] border bg-panel2 px-2 text-left ' +
+          'relative flex items-center gap-2 h-[20px] rounded-[5px] border bg-panel2 px-2 text-left ' +
           (picker ? 'border-fg3 ' : 'border-line ') +
           'hover:border-line2 cursor-pointer'
         }
         title={inert ?? 'Pick a colour'}
       >
-        <span className="text-[11px] text-fg2 flex-1 truncate">{prettify(input.name)}</span>
+        <span className="text-[9px] text-fg2 flex-1 truncate">{prettify(input.name)}</span>
         {dark && <span className="text-[9px] text-amber" title="Black adds no light on an additive surface">no light</span>}
-        <span className="num text-[10px] text-fg3">{hex}</span>
-        <span className="w-8 h-4 rounded-sm border border-line2" style={{ background: hex }} />
+        <span className="num text-[8px] text-fg3">{hex}</span>
+        <span className="w-7 h-3 rounded-sm border border-line2" style={{ background: hex }} />
       </button>
       <div />
       {picker && (

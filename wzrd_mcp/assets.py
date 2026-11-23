@@ -16,7 +16,8 @@ render id and fingerprint are stored and a moved file is followed:
 resolution = the stored path if it is on disk, else the render id's / the
 fingerprint's current file in `library.db`, else not found. A show copied
 with "Save as" keeps the source show's absolute paths; resolution prefers the
-same relative path inside *this* show when it exists.
+same relative path inside *this* show when it exists. A relative path is
+relative to the show (the example show in `library/shows/` ships that way).
 
 `map:<id>` is the same idea for the show's conditioning maps
 (`<show>/conditioning/<id>.png`, `wzrd.conditioning`): no pins, the file name
@@ -108,7 +109,7 @@ def _in_this_show(stored: Path, show_dir: Path) -> Optional[Path]:
 def _follow(entry: dict, show_dir: Path) -> tuple[str, bool]:
     from . import library
 
-    stored = Path(entry.get("path") or "")
+    stored = show_dir / (entry.get("path") or "")
     if entry.get("path"):
         local = _in_this_show(stored, show_dir)
         if local:
@@ -125,7 +126,7 @@ def _follow(entry: dict, show_dir: Path) -> tuple[str, bool]:
         if hits:
             mine = [p for p in hits if Path(p).is_relative_to(show_dir)]
             return (mine or hits)[0], True
-    return str(stored), False
+    return (str(stored) if entry.get("path") else ""), False
 
 
 def _public(name: str, entry: dict, show_dir: Path) -> dict:

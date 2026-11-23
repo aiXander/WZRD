@@ -23,6 +23,7 @@ mod shader_memory;
 pub(crate) mod tests;
 
 pub use build::BuildExtras;
+pub use shader_memory::BakeRefusal;
 pub use images::{fresh_image_jobs, image_jobs_for, ImageOpens};
 use build::*;
 use images::*;

@@ -5,6 +5,7 @@
 // handling on purpose: the mouse wheel always scrolls the panel.
 
 import { useRef, useState } from 'react';
+import { SIZES, type FaderSize } from './Fader';
 import { defaultFormat, taper } from './faderScale';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -21,6 +22,7 @@ export function RangeFader({
   disabled,
   title,
   curve,
+  size = 'md',
 }: {
   from: number;
   to: number;
@@ -28,6 +30,7 @@ export function RangeFader({
   max: number;
   live?: number | null;
   label?: React.ReactNode;
+  size?: FaderSize;
   onChange: (from: number, to: number) => void;
   /** Double-click (e.g. a trim back to the whole clip). */
   onReset?: () => void;
@@ -101,7 +104,9 @@ export function RangeFader({
       onLostPointerCapture={up}
       onDoubleClick={disabled ? undefined : onReset}
       className={
-        'relative h-[26px] rounded-[5px] bg-panel2 border border-line overflow-hidden touch-none select-none ' +
+        'relative rounded-[5px] bg-panel2 border border-line overflow-hidden touch-none select-none ' +
+        SIZES[size][0] +
+        ' ' +
         (disabled ? 'opacity-60' : 'hover:border-line2')
       }
     >
@@ -125,8 +130,8 @@ export function RangeFader({
         />
       )}
       <div className="absolute inset-0 flex items-center justify-between px-2 pointer-events-none gap-2">
-        <span className="truncate text-[11px] text-fg2">{label}</span>
-        <span className="num shrink-0 text-[11px] text-fg2">
+        <span className={'truncate text-fg2 ' + SIZES[size][1]}>{label}</span>
+        <span className={'num shrink-0 text-fg2 ' + SIZES[size][1]}>
           {fmt(f)} <span className="text-mod">→</span> {fmt(t)}
         </span>
       </div>

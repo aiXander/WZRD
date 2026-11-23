@@ -1616,6 +1616,17 @@ def test_mcp():
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_mcp_"))
     env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
 
+    # Re-tagging replaces the embedded tag: a tool output that started as a copy of a
+    # tagged file must read as its own render, and the old record must not linger.
+    from PIL import Image
+    from wzrd_mcp import identity
+    for name in ("t.png", "t.jpg"):
+        p = tmp / name
+        Image.new("RGB", (8, 8)).save(p)
+        identity.write_tag(p, {"id": "r_old"})
+        identity.write_tag(p, {"id": "r_new"})
+        assert identity.read_tag(p)["id"] == "r_new" and b"r_old" not in p.read_bytes(), name
+
     async def run():
         async with Client(mcp) as c:
             tools = {t.name: t for t in await c.list_tools()}

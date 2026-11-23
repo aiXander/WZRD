@@ -70,3 +70,9 @@ library/effects/.seeded.json
 
 # The surface-reads bench fixture's conditioning maps (made by `python test.py pack`)
 render-core/perf/scenes/surface/conditioning/
+
+# The example show ships its setup, sidecars included (scripts/example_show.py)
+!library/shows/*/captures/
+!library/shows/*/session.json
+!library/shows/*/alignment.json
+!library/shows/*/.wzrd/

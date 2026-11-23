@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "pack": "packs/main",
+  "transport": {
+    "bpm": 120
+  },
+  "layers": [
+    {
+      "id": "fx__canvas_2",
+      "select": {
+        "canvas": true
+      },
+      "effect": "glyphs",
+      "params": {
+        "set": 8,
+        "size": 4.637735843658447,
+        "shuffle": 0,
+        "entropy": 0.045350611209869385,
+        "edges": 0.6000000238418579,
+        "dot": 0,
+        "jitter": 0,
+        "churn": 0,
+        "motion": 2,
+        "speed": 0.3460492789745331,
+        "amount": 0.18487995862960815,
+        "equalize": 0,
+        "contrast": 1.5,
+        "blacks": 0.025581173598766327,
+        "colorize": 0,
+        "tint": "#000000",
+        "accent": 0.591495156288147,
+        "accent_color": "#ffffff",
+        "gain": 1.0048589706420898,
+        "map": 3,
+        "map_mode": 0,
+        "map_amount": 0
+      },
+      "stages": [
+        {
+          "id": "gen_6d80ea9b",
+          "effect": "emberFlutes",
+          "params": {}
+        }
+      ]
+    },
+    {
+      "select": {
+        "canvas": true
+      },
+      "effect": "videoClip",
+      "params": {
+        "gain": 1
+      },
+      "id": "fx__canvas"
+    },
+    {
+      "id": "clip_region_4",
+      "select": {
+        "region": "region_4"
+      },
+      "effect": "videoClip",
+      "params": {
+        "gain": 1
+      }
+    },
+    {
+      "id": "fx_region_3",
+      "select": {
+        "region": "region_3"
+      },
+      "effect": "videoClip",
+      "params": {
+        "gain": 1
+      }
+    }
+  ],
+  "post": [
+    {
+      "id": "master_noiseresolve",
+      "effect": "noiseResolve",
+      "params": {
+        "threshold": 0.0005376909911335728,
+        "decay": 0.030640514184397165,
+        "boil": 1,
+        "block": 0.00007808999712851428,
+        "levels": 255,
+        "per_channel": 1,
+        "noise_gain": 1.2278922872340425,
+        "noise_where": 0,
+        "noise_color": 0,
+        "base": 1,
+        "gain": 1,
+        "start_mode": 0,
+        "react": 0.66619570035461,
+        "map": 8,
+        "map_mode": 3,
+        "map_amount": 0,
+        "tint": "#7fe0ff"
+      }
+    },
+    {
+      "id": "master_echo",
+      "effect": "lightTrails",
+      "params": {
+        "threshold": 0.5,
+        "decay": 0.427166445035461,
+        "rise": 25,
+        "curl": 18,
+        "cool": 0.6000000238418579,
+        "dust": 0.5,
+        "base": 1,
+        "gain": 1,
+        "map": 8,
+        "map_mode": 0,
+        "map_amount": 0,
+        "trail": "#ffd9a0"
+      }
+    }
+  ]
+}

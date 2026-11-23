@@ -107,11 +107,23 @@ def _png_chunk(kind: bytes, data: bytes) -> bytes:
 
 
 def _png_with_tag(data: bytes, text: str) -> bytes:
+    """*data* with its `wzrd` chunk(s) replaced by one holding *text*. A stale tag
+    must go: the reader returns the first one (a copied file keeps its source's)."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("not a PNG")
-    iend = data.rfind(b"IEND") - 4
-    itxt = TAG_KEY.encode() + b"\x00\x00\x00\x00\x00" + text.encode("utf-8")
-    return data[:iend] + _png_chunk(b"iTXt", itxt) + data[iend:]
+    out, i, key = [data[:8]], 8, TAG_KEY.encode() + b"\x00"
+    while i + 8 <= len(data):
+        length, kind = struct.unpack(">I", data[i:i + 4])[0], data[i + 4:i + 8]
+        end = i + 12 + length
+        if kind == b"IEND":
+            itxt = key + b"\x00\x00\x00\x00" + text.encode("utf-8")
+            out.append(_png_chunk(b"iTXt", itxt))
+        if not (kind == b"iTXt" and data[i + 8:i + 8 + len(key)] == key):
+            out.append(data[i:end])
+        if kind == b"IEND":
+            return b"".join(out)
+        i = end
+    raise ValueError("PNG without IEND")
 
 
 def _jpeg_with_tag(data: bytes, text: str) -> bytes:
@@ -123,7 +135,15 @@ def _jpeg_with_tag(data: bytes, text: str) -> bytes:
     i = 2
     while i + 4 <= len(data) and data[i] == 0xFF and 0xE0 <= data[i + 1] <= 0xEF:  # skip APPn
         i += 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
-    return data[:i] + b"\xff\xfe" + struct.pack(">H", len(payload) + 2) + payload + data[i:]
+    # Drop any older tag (a COM segment with our prefix) up to the image data.
+    head, j = [], i
+    while j + 4 <= len(data) and data[j] == 0xFF and data[j + 1] != 0xDA:
+        end = j + 2 + struct.unpack(">H", data[j + 2:j + 4])[0]
+        if not (data[j + 1] == 0xFE and data[j + 4:end].startswith(_JPEG_PREFIX)):
+            head.append(data[j:end])
+        j = end
+    comment = b"\xff\xfe" + struct.pack(">H", len(payload) + 2) + payload
+    return data[:i] + comment + b"".join(head) + data[j:]
 
 
 def _png_tag(path: Path) -> Optional[str]:

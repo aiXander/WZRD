@@ -1,0 +1,127 @@
+{
+  "source_resolution": [
+    1376,
+    768
+  ],
+  "regions": [
+    {
+      "region_mask": "region_mask_001_color_fdfe10.webp",
+      "source_box": {
+        "x": 1,
+        "y": -136,
+        "width": 1375,
+        "height": 585
+      },
+      "area_pixels": 269454,
+      "area_fraction": 0.25498,
+      "color": "#fdfe10",
+      "crop_filename": "region_crop_001_color_fdfe10.webp",
+      "standard_aspect": "21:9",
+      "surface_filename": "region_crop_001_color_fdfe10_surface.webp",
+      "id": "region_1",
+      "label": "roof"
+    },
+    {
+      "region_mask": "region_mask_002_color_07ff03.webp",
+      "source_box": {
+        "x": 1,
+        "y": 242,
+        "width": 1375,
+        "height": 584
+      },
+      "area_pixels": 232975,
+      "area_fraction": 0.22046,
+      "color": "#07ff03",
+      "crop_filename": "region_crop_002_color_07ff03.webp",
+      "standard_aspect": "21:9",
+      "surface_filename": "region_crop_002_color_07ff03_surface.webp",
+      "id": "region_2",
+      "label": "facade_bright"
+    },
+    {
+      "region_mask": "region_mask_003_color_00fbf9.webp",
+      "source_box": {
+        "x": 91,
+        "y": 78,
+        "width": 1194,
+        "height": 674
+      },
+      "area_pixels": 146545,
+      "area_fraction": 0.13867,
+      "color": "#00fbf9",
+      "crop_filename": "region_crop_003_color_00fbf9.webp",
+      "standard_aspect": "16:9",
+      "surface_filename": "region_crop_003_color_00fbf9_surface.webp",
+      "id": "region_3",
+      "label": "windows"
+    },
+    {
+      "region_mask": "region_mask_004_color_fd0800.webp",
+      "source_box": {
+        "x": 531,
+        "y": 309,
+        "width": 332,
+        "height": 439
+      },
+      "area_pixels": 117214,
+      "area_fraction": 0.11092,
+      "color": "#fd0800",
+      "crop_filename": "region_crop_004_color_fd0800.webp",
+      "standard_aspect": "3:4",
+      "surface_filename": "region_crop_004_color_fd0800_surface.webp",
+      "id": "region_4",
+      "label": "doorway"
+    },
+    {
+      "region_mask": "region_mask_005_color_fa10fb.webp",
+      "source_box": {
+        "x": 342,
+        "y": 1,
+        "width": 717,
+        "height": 304
+      },
+      "area_pixels": 104148,
+      "area_fraction": 0.09855,
+      "color": "#fa10fb",
+      "crop_filename": "region_crop_005_color_fa10fb.webp",
+      "standard_aspect": "21:9",
+      "surface_filename": "region_crop_005_color_fa10fb_surface.webp",
+      "id": "region_5",
+      "label": "clock"
+    },
+    {
+      "region_mask": "region_mask_006_color_0008fc.webp",
+      "source_box": {
+        "x": 3,
+        "y": 231,
+        "width": 1371,
+        "height": 586
+      },
+      "area_pixels": 106395,
+      "area_fraction": 0.10068,
+      "color": "#0008fc",
+      "crop_filename": "region_crop_006_color_0008fc.webp",
+      "standard_aspect": "21:9",
+      "surface_filename": "region_crop_006_color_0008fc_surface.webp",
+      "id": "region_6",
+      "label": "facade_dark"
+    },
+    {
+      "region_mask": "region_mask_007_color_fcfefe.webp",
+      "source_box": {
+        "x": 1,
+        "y": 387,
+        "width": 1375,
+        "height": 586
+      },
+      "area_pixels": 79338,
+      "area_fraction": 0.07508,
+      "color": "#fcfefe",
+      "crop_filename": "region_crop_007_color_fcfefe.webp",
+      "standard_aspect": "21:9",
+      "surface_filename": "region_crop_007_color_fcfefe_surface.webp",
+      "id": "region_7",
+      "label": "bushes"
+    }
+  ]
+}

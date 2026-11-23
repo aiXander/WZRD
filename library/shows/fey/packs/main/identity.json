@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "groups": {
+    "fx_region_3": [
+      "region_2",
+      "region_3"
+    ]
+  },
+  "labels": {}
+}

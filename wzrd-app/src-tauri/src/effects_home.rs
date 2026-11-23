@@ -77,7 +77,7 @@ fn fill(home: &Path, shipped: &Path, own: Option<&Path>) -> std::io::Result<()> 
             }
             let to = home.join(&name);
             if !to.exists() {
-                copy_dir(&from, &to)?;
+                crate::files::copy_dir(&from, &to)?;
             }
         }
     }
@@ -86,19 +86,6 @@ fn fill(home: &Path, shipped: &Path, own: Option<&Path>) -> std::io::Result<()> 
     }
     if known.len() != before {
         std::fs::write(&manifest, serde_json::to_string_pretty(&known)?)?;
-    }
-    Ok(())
-}
-
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)?.flatten() {
-        let (src, dst) = (entry.path(), to.join(entry.file_name()));
-        if src.is_dir() {
-            copy_dir(&src, &dst)?;
-        } else {
-            std::fs::copy(&src, &dst)?;
-        }
     }
     Ok(())
 }

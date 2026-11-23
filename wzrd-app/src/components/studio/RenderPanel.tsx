@@ -283,7 +283,7 @@ export function RenderPanel() {
   });
 
   if (!hubUp) {
-    return <div className="p-3 text-[12px] text-fg3">Rendering needs the content hub — start it from the Hub lamp.</div>;
+    return <div className="p-3 text-[12px] text-fg3">Rendering needs the MCP server — start it from the MCP lamp.</div>;
   }
 
   const missing =
@@ -291,7 +291,7 @@ export function RenderPanel() {
       ? args
         ? null
         : !P
-        ? 'Loading the TextureFlow spec from the hub…'
+        ? 'Loading the TextureFlow spec from the MCP server…'
         : 'Pick a recipe or drop style images in the tray'
       : !prompt.trim()
       ? 'Write a prompt'

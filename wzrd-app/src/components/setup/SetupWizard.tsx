@@ -123,7 +123,7 @@ function SetupWizard() {
     if (hubState !== 'up') {
       return (
         <div className="p-6 max-w-[520px] flex flex-col gap-3">
-          <Note tone="warn">Show setup runs its tools in the content hub, which isn't running.</Note>
+          <Note tone="warn">Show setup runs its tools in the MCP server, which isn't running.</Note>
           <div>
             <Btn tone="deck" active disabled={hubState === 'starting'} onClick={() => ensureHub()}>
               {hubState === 'starting' ? (
@@ -131,7 +131,7 @@ function SetupWizard() {
                   <Spinner /> Starting…
                 </>
               ) : (
-                'Start the hub'
+                'Start the MCP server'
               )}
             </Btn>
           </div>

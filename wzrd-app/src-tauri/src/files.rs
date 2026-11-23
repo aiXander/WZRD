@@ -1,7 +1,7 @@
 //! Show-file helpers every shell module shares: the atomic write (temp +
 //! rename, so a crash never leaves half a file and the engine's watcher sees
-//! one complete file), JSON reads, timestamps, and the walk over every `"clip"`
-//! string in a scene-shaped document.
+//! one complete file), JSON reads, folder copies, timestamps, and the walk over
+//! every `"clip"` string in a scene-shaped document.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +37,20 @@ pub fn write_json_atomic(path: &Path, doc: &Value) -> Result<(), String> {
 /// The file parsed as JSON; `None` when it is missing or doesn't parse.
 pub fn read_json(path: &Path) -> Option<Value> {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// Copy the folder `from` into `to` (created), files and subfolders alike.
+pub fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if src.is_dir() {
+            copy_dir(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
 }
 
 /// `read_json`, kept only when it is an object.

@@ -91,7 +91,7 @@ export function RecentlyDeleted({ className = '' }: { className?: string }) {
         ref={btn}
         disabled={!up}
         onClick={() => setOpen((v) => !v)}
-        title={up ? `Recently deleted — restorable for ${TRASH_MINUTES} min` : 'The trash needs the content hub'}
+        title={up ? `Recently deleted — restorable for ${TRASH_MINUTES} min` : 'The trash needs the MCP server'}
         className={
           'h-6 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 ' +
           (open ? 'bg-raised text-fg border-line2' : 'bg-panel2 text-fg2 border-line hover:text-fg hover:border-line2') +

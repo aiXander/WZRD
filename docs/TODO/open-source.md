@@ -10,8 +10,8 @@
   carry the Vertex project id, Tailscale IP or ssh alias (`GOOGLE_CLOUD_PROJECT` is now required for the Vertex path).
   `gitleaks` over all history and the uncommitted diff: no leaks. **Still personal, Xander to decide:** `CLAUDE.md`
   (vault paths, gig names, his bio), `docs/` (local repo paths such as `~/Documents/GitHub/...`, the crowd add-on's
-  Vercel/Neon project names), `Makefile` (`GIG`, the crowd URL), `scripts/rig_connect.sh` (`animated_LED` default
-  path). The WZRD repo and `textureflow-lab` are private; `Realtime_PyAudio_FFT` (audio server) is public.
+  Vercel/Neon project names), `Makefile` (`GIG`, the crowd URL), `wzrd-app/src-tauri/src/rig.rs` (ledctl's
+  checkout path on the Pi, `~/audio_LED/Animated_LED`). The WZRD repo and `textureflow-lab` are private; `Realtime_PyAudio_FFT` (audio server) is public.
 - **Engine is portable in fact, not only by rule:** `render-core` `cargo check --release` passes for
   `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. Never built, linked or run there.
 - **App shell (`wzrd-app/src-tauri`) unverified off macOS.** Cross-check from a Mac fails only on GTK / SQLite C build

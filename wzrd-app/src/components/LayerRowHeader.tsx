@@ -16,6 +16,8 @@
 // A click aims the layer; double-click the name (or right-click → Rename) renames it,
 // on either leg: the name is a display name (`decks.ts::layerName`), the id stays.
 // "lights" is a chip that opens the target popover (`LayerTargetPopover.tsx`).
+// TOO HEAVY: the engine refused the bake of the row's effect or one of its stages (the
+// `bakes` channel), so the layer stays dark; hover says why, a click opens the limits.
 // Drag a header by its name or lights line to reorder the rows (`rowDrag.ts`).
 
 import { memo, useRef, useState } from 'react';
@@ -27,7 +29,8 @@ import { holdLabel, RowAutoPlayPopover } from './AutoPlayControls';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
 import { readChain } from '../state/fxChain';
 import { BLEND_MODES, layerFeed, layerHow, layerHue, layerTitle, type BlendMode, type Layer } from '../state/scene';
-import { useControlLeg, useStore } from '../state/store';
+import { useControlLeg, useStore, type BakeRefusal } from '../state/store';
+import { showEngineLimits } from '../routes/Debug';
 import { NEW_LAYER_TITLE, openLayerTarget, openNewLayer } from '../state/targetPicker';
 import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyLayerRef } from '../ui/agentRef';
 import { ContextMenu } from '../ui/ContextMenu';
@@ -54,6 +57,30 @@ function autoplayTitle(a: Autopilot | null): string {
   return autoplayOn(a)
     ? `Auto-play on: ${how}. Click: off · ▾: order and play time`
     : 'Auto-play off. Click: on, the row plays its next tile each time one’s time is up (skipping NEW and skipped tiles) · ▾: order and play time';
+}
+
+/** The row's refused bake, on either leg: its layer's own effect or one of its stages. */
+function useBakeRefusal(draft: Layer | null, live: Layer | null): BakeRefusal | null {
+  return useStore((s) => {
+    const hit = (layer: Layer | null, list: BakeRefusal[]) => {
+      if (!layer || !list.length) return null;
+      const ids = new Set([layer.id, ...(layer.stages ?? []).map((st) => st.id)]);
+      return list.find((r) => ids.has(r.layer)) ?? null;
+    };
+    return hit(live, s.bakes.live) ?? hit(draft, s.bakes.design);
+  });
+}
+
+function tooHeavyTitle(r: BakeRefusal, lights: string): string {
+  const s = (ms: number) => `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
+  return (
+    'This shader is too resource-intensive for its current settings.\n' +
+    `${effectLabel(r.effect)}'s one-time setup (its bake) would take ≈ ${s(r.ms)} of GPU over this layer's area ` +
+    `(lights: ${lights}), past the engine's ${s(r.limit_ms)} limit, so ` +
+    (r.dark ? 'the layer stays dark.' : 'the layer keeps its look from before the edit.') +
+    '\nTry a smaller area (a region instead of the full frame) or a lighter shader.' +
+    '\nClick: the engine limits (Debug room)'
+  );
 }
 
 /** "Windows · as one", "all regions", "Full frame". */
@@ -113,6 +140,7 @@ export const LayerRowHeader = memo(function LayerRowHeader({
   const autoOn = autoplayOn(pilot);
   const [autoMenu, setAutoMenu] = useState<HTMLElement | null>(null);
   const otherLegOnly = !onLeg && !row.dormant;
+  const refusal = useBakeRefusal(draft, live);
   const ride = (fn: () => void) => () => {
     if (onLeg && controlLeg() === leg) fn();
   };
@@ -173,6 +201,19 @@ export const LayerRowHeader = memo(function LayerRowHeader({
             <span className={'shrink-0 text-[8px] font-bold tracking-wider px-1 rounded-sm ' + TAG_STYLE[tag].cls} title={TAG_STYLE[tag].title}>
               {tag}
             </span>
+          )}
+          {refusal && (
+            <button
+              className="shrink-0 text-[8px] font-bold tracking-wider px-1 rounded-sm bg-bad text-black hover:brightness-110"
+              title={tooHeavyTitle(refusal, lightsLabel(shown ?? row, pack))}
+              onClick={(e) => {
+                e.stopPropagation();
+                showEngineLimits();
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              TOO HEAVY
+            </button>
           )}
           {!row.dormant && (
             <button

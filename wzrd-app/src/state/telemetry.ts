@@ -50,6 +50,7 @@ const CHANNELS: Record<string, (b: Batch, payload: any) => void> = {
   connectivity: plain('connectivity'),
   masters: (b, p) => (b.patch.masters = mergeMastersEcho(p)),
   feeds: plain('feeds'),
+  bakes: (b, p) => (b.patch.bakes = { live: p?.live ?? [], design: p?.design ?? [] }),
   preview: plain('preview'),
   audio_features: (b, p) => (b.patch.audioFeatures = p?.features ?? []),
   drivers: (b, p) => (b.patch.drivers = p?.drivers ?? []),

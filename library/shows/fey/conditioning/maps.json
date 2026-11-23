@@ -1,0 +1,35 @@
+{
+  "pack": "packs/main",
+  "maps": [
+    "edges_canny",
+    "edges_direction",
+    "lineart_xdog",
+    "surface_soft",
+    "surface_pale",
+    "regions_color",
+    "regions_outline",
+    "regions_distance",
+    "depth_normals",
+    "depth_contours",
+    "surface_reflectance",
+    "growth_show_1",
+    "growth_show_2",
+    "growth_show_3",
+    "growth_show_4",
+    "growth_show_5",
+    "growth_show_6",
+    "growth_show_7",
+    "growth_show_8",
+    "depth_relief"
+  ],
+  "labels": {
+    "growth_show_1": "Regions near\u2192far, centres out",
+    "growth_show_2": "Pieces roof\u2192ground, rims in",
+    "growth_show_3": "Regions close rim-in (together)",
+    "growth_show_4": "Lines race first",
+    "growth_show_5": "Palest stone first",
+    "growth_show_6": "Outlines relay from the clock",
+    "growth_show_7": "Pieces ground\u2192roof, climbing",
+    "growth_show_8": "Nearest first, per region"
+  }
+}

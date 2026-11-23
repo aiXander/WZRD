@@ -674,10 +674,11 @@ def set_show_maps(show: PathLike, maps: Sequence[dict], skip: Sequence[str] = ()
 def _show_asset(show: Path, name: str) -> Optional[str]:
     """The path pinned as the show's *name* asset (assets.json), if it exists."""
     try:
-        p = json.loads((show / "assets.json").read_text())["assets"][name]["path"]
+        raw = json.loads((show / "assets.json").read_text())["assets"][name]["path"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return p if Path(p).is_file() else None
+    p = show / raw if raw else None  # a relative pin is relative to the show
+    return str(p) if p and p.is_file() else None
 
 
 def _show_depth(show: Path) -> Optional[str]:

@@ -45,8 +45,9 @@ export type FaderProps = {
   /** CSS colour for the fill (e.g. `rgb(var(--deck))`). */
   color?: string;
   orientation?: 'h' | 'v';
-  /** `xs` is the slim second bar of a mixer row (the layer stack's wall fader). */
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  /** `xs` is the slim second bar of a mixer row (the layer stack's wall fader);
+   *  `dial` an effect's dials and `strength` its strength bar (`SIZES`). */
+  size?: FaderSize;
   step?: number;
   /** Detents for a pointer drag: maps the dragged value onto a nearby one it
    *  should stick to. Arrow-key nudges skip it, so a fine nudge can always leave one. */
@@ -68,6 +69,19 @@ export type FaderProps = {
 };
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** Bar height + text per size. An effect's strength bar and its dials sit one above
+ *  the other, so they differ on purpose: the dials are compact (`dial`, ~20% under
+ *  `md`), the strength ~20% over `sm` (operator feedback 2026-11-23). */
+export const SIZES = {
+  xs: ['h-[14px]', 'text-[9px]'],
+  dial: ['h-[20px]', 'text-[9px]'],
+  sm: ['h-[20px]', 'text-[10px]'],
+  strength: ['h-[24px]', 'text-[12px]'],
+  md: ['h-[26px]', 'text-[11px]'],
+  lg: ['h-[34px]', 'text-[11px]'],
+} as const;
+export type FaderSize = keyof typeof SIZES;
 
 export function Fader({
   value,
@@ -247,8 +261,7 @@ export function Fader({
     );
   }
 
-  const h = size === 'xs' ? 'h-[14px]' : size === 'sm' ? 'h-[20px]' : size === 'lg' ? 'h-[34px]' : 'h-[26px]';
-  const text = size === 'xs' ? 'text-[9px]' : size === 'sm' ? 'text-[10px]' : 'text-[11px]';
+  const [h, text] = SIZES[size];
   return (
     <div
       {...common}

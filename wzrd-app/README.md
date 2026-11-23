@@ -53,17 +53,15 @@ external clients.
 ## Dev workflow
 
 ```bash
-cd wzrd-app
-pnpm install
-WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json \
-  pnpm tauri dev
+wzrd          # = cd wzrd-app && pnpm tauri dev (on the PATH after `scripts/wzrd setup`)
 ```
 
 No separate engine build step — `render-core` compiles in as a Cargo path
 dependency. The scene path comes from `WZRD_SCENE` env var or
 `--scene <path>` passed through to `wzrd-app`; with neither, the app opens
 the most recently opened project (per-machine `settings.json` in the app
-config dir). Switch projects or restart a crashed engine from the TopBar
+config dir), and on a first run the example show (`library/shows/fey`,
+copied to `projects/fey`). Switch projects or restart a crashed engine from the TopBar
 project menu — the engine re-roots in-process in a few hundred ms.
 `uv run python wzrd-app/scripts/fixture_projects.py` (from the repo root)
 builds two test projects with HAP clips for the project menu and the clip

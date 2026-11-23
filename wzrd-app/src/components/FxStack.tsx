@@ -531,7 +531,7 @@ export function EntryTools({
         onReset={() => onStrength(strength < 1 ? 1 : 0)}
         format={(v) => (v <= 0 ? 'off' : `${Math.round(v * 100)}%`)}
         color={strengthColor(strength)}
-        size="sm"
+        size="strength"
         title={title}
         midi={midi}
         className="flex-1 min-w-[64px]"

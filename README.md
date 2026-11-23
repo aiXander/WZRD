@@ -66,11 +66,10 @@ From the regions and depth, WZRD derives about fifteen **conditioning maps** of 
 ```bash
 git clone https://github.com/aiXander/WZRD.git
 cd WZRD
-uv sync --all-extras                  # Python toolkit + MCP server + engine-authoring client
-cp .env.example .env                  # API keys go here (step 3); every key is optional
-cd wzrd-app && pnpm install && cd ..
-uv run python test.py pack            # builds the example pack the sample scene plays
+scripts/wzrd setup
 ```
+
+`setup` checks the prerequisites, installs the Python toolkit and the app's packages, creates your `.env` (step 3), and puts two commands on your PATH (in `~/.local/bin`): **`wzrd-show`** and **`wzrd`**. Run it again after a pull that changes dependencies.
 
 ### 3. API keys (optional)
 
@@ -103,12 +102,13 @@ The app starts it at every boot and stops it on close. It looks for the checkout
 ### The app
 
 ```bash
-cd wzrd-app
-WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json pnpm tauri dev   # dev build, hot-reloading UI
-pnpm gig                                                                     # release build for playing a show
+wzrd-show   # the app: start here, and play every show on it
+wzrd        # the app in development mode (hot-reloading UI), for working on WZRD itself
 ```
 
-`WZRD_SCENE` is optional (otherwise the most recent show opens). The **projector output starts off**: switch it on with the OUTPUT button in the top bar, or at boot with `WZRD_OUTPUT=window` (a window) or `WZRD_OUTPUT=display:1` (fullscreen on a second display). Play real shows on `pnpm gig`, never on `tauri dev`: the dev build is much slower.
+The first `wzrd-show` compiles the app, which takes a while; after that it rebuilds only when the code changed. `wzrd help` lists the rest. Play real shows on `wzrd-show`, never on `wzrd`: the development build is much slower.
+
+The first launch opens the **example show**, *fey*: a real facade with its surface photo, seven regions, a depth map, conditioning maps, a scene and two decks of generators, ready to play. It ships in `library/shows/fey/`; the app copies it to `projects/fey/` and opens that copy, so your edits never touch the tracked folder. After that the most recent show opens, or the one `WZRD_SCENE=path/to/scene.json` names. The **projector output starts off**: switch it on with the OUTPUT button in the top bar, or at boot with `WZRD_OUTPUT=window wzrd-show` (a window) or `WZRD_OUTPUT=display:1 wzrd-show` (fullscreen on a second display).
 
 The rooms: **Studio** (`⌘0`: the media library and renders), **Show** (`⌘1`: decks, FX stack, masters), **Align** (`⌘3`: warp the output onto the real surface, once per venue) and **Debug** (`⌘4`). In the Show room, a clip tile's top half **fires** it on the wall, its bottom strip **cues** it on the draft, and **TAKE** sends the cues to the wall.
 
@@ -130,9 +130,12 @@ A show is a folder under `projects/` (gitignored; move the root with `WZRD_PROJE
 No UI: for quick shader iteration, or a show that runs from a file.
 
 ```bash
+[ -d projects/fey ] || cp -R library/shows/fey projects/fey   # once, from the repo root (the app does this on first launch)
 cd render-core
-cargo run --release -- --scene examples/phase3_smoke.scene.json --windowed --no-osc
+cargo run --release -- --scene ../projects/fey/scene.json --effects ../library/effects --windowed --no-osc
 ```
+
+Play a copy, not `library/shows/fey/` itself: the engine writes `session.json` and `alignment.json` next to the scene.
 
 - `--windowed` opens a window instead of borderless fullscreen; `--display 1` picks a monitor.
 - `--no-osc` skips the audio server: clocks still tick, `audio.*` drivers return 0.

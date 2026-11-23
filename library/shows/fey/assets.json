@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "assets": {
+    "photo_ambient": {
+      "path": "captures/PXL_20261103_143210118.jpg",
+      "id": "r_01M6J1NTTCY1MA8ED139BRTHCS",
+      "fp": "4048828-21ca4cbe46f7fe604a91",
+      "kind": "image",
+      "note": "",
+      "pinned": "2026-11-04T02:09:50",
+      "by": "app"
+    },
+    "surface_lit": {
+      "path": "surfaces/20261104-021122_lit.png",
+      "id": "r_01M6J1RN4HPJY9NW7REK2JTXJ8",
+      "fp": "1699715-3d583ac66f3dcc86cfbd",
+      "kind": "image",
+      "note": "",
+      "pinned": "2026-11-04T02:11:22",
+      "by": "app"
+    },
+    "surface": {
+      "path": "surfaces/20261104-021122_surface.png",
+      "id": "r_01M6J1RN5A8RJEZSXNTWBYWY70",
+      "fp": "1341613-ca9d331c273d2e3a0868",
+      "kind": "image",
+      "note": "",
+      "pinned": "2026-11-04T02:11:22",
+      "by": "app"
+    },
+    "segmentation": {
+      "path": "segmentation/nano_banana_20261104-030210.jpg",
+      "id": "r_01M6J4NNV4MEAYZFZKA3TT3WBD",
+      "fp": "1134488-057484380bf7eb38beec",
+      "kind": "image",
+      "note": "",
+      "pinned": "2026-11-04T03:02:30",
+      "by": "app"
+    },
+    "depth": {
+      "path": "surfaces/20261104-021122_depth_tuned.png",
+      "id": "fp_1286662-97add8b9fec7dcc3530a",
+      "fp": "1286995-5eea720fb662648fddc6",
+      "kind": "image",
+      "note": "",
+      "pinned": "2026-11-23T12:24:39",
+      "by": "app"
+    },
+    "depth_model": {
+      "path": "surfaces/20261104-021122_depth.png",
+      "id": "fp_1513560-ed2c7210b5372f3762af",
+      "fp": "1513560-ed2c7210b5372f3762af",
+      "kind": "image",
+      "note": "",
+      "pinned": "2026-11-23T12:24:39",
+      "by": "app"
+    },
+    "relief": {
+      "path": "surfaces/20261104-021122_relief.png",
+      "id": "fp_1457914-ea3f475e2b0fee494686",
+      "fp": "1458247-9db3670ec56c0e6309d9",
+      "kind": "image",
+      "note": "",
+      "pinned": "2026-11-23T12:24:39",
+      "by": "app"
+    }
+  }
+}
