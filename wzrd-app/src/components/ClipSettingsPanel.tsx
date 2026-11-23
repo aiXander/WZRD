@@ -9,16 +9,16 @@
 // "More like this ×N" re-runs the render that made it, filed back into this
 // deck and row as NEW (`state/moreLike.ts`); a paid one shows its cost first.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { libraryRecord, openInOs, type LibraryItem, type RenderRecord } from '../api/hub';
-import { CLIP_FILLS, type ClipSettings } from '../state/clips';
+import { CLIP_FILLS, clipPlayerOf, type ClipSettings } from '../state/clips';
 import {
   DROP_DEFAULTS,
   UNASSIGNED,
   activeDeck,
-  isSeamless,
+  isBakedSeamless,
   removeSlot,
-  setSeamless,
+  setLoop,
   setSlotThumb,
   smoothAvailable,
   smoothClip,
@@ -32,11 +32,13 @@ import {
 import { DETENT, cadence, exactSpeed, snapSpeed, useOutputHz } from '../state/cadence';
 import { showName } from '../state/hub';
 import { useProjectInfo } from '../state/projectAssets';
-import { targetOfSelect } from '../state/scene';
+import { rowLayer } from '../state/deckRows';
+import { sceneJsonFor, targetOfSelect } from '../state/scene';
 import { canMoreLike, moreEstimate, moreLikeThis } from '../state/moreLike';
 import { RESET_THUMB_TITLE, THUMB_LABEL, THUMB_TITLE, retakeTileThumbnail } from '../state/tileThumbnail';
 import { TileAutoPlay } from './AutoPlayControls';
-import { useStore } from '../state/store';
+import { ClipTransport } from './ClipTransport';
+import { useControlLeg, useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
 import { AGENT_REF_LABEL, AGENT_REF_TITLE, copySlotRef } from '../ui/agentRef';
 import { copyPaths } from '../ui/media/copyPath';
@@ -51,6 +53,11 @@ import { TRASH_MINUTES } from '../ui/media/trash';
 const posToSpeed = (p: number) => Math.round(((9 ** p - 1) / 2) * 1000) / 1000;
 const speedToPos = (v: number) => Math.log(2 * v + 1) / Math.log(9);
 const SMOOTH_FACTORS = [2, 4, 8];
+// A seamless loop's Fade dial, seconds: the engine's default (`effects.rs::DEFAULT_SEAM_SEC`),
+// the dial's range, and its taper (cubed: 1 s sits at 40 % of the bar, 2 s near half).
+const SEAM_DEFAULT = 2;
+const SEAM_MAX = 15;
+const SEAM_CURVE = 3;
 /** The shortest trim the in/out control allows. */
 const MIN_TRIM = 0.005;
 /** Where it docks: the Show room's side-column panes, except the deck (TAKE stays reachable). */
@@ -205,6 +212,11 @@ export function ClipSettingsPanel({
   }, []);
   const s: ClipSettings = slot.settings ?? {};
   const set = (patch: ClipSettings) => updateClipSettings(slot.path, patch);
+  // The FX stack's timeline, while this very clip plays on the leg you aim at.
+  const leg = useControlLeg();
+  const legScene = useStore((st) => sceneJsonFor(st, leg));
+  const layer = rowLayer(row);
+  const player = useMemo(() => (layer ? clipPlayerOf(legScene, layer, slot.path) : null), [legScene, layer, slot.path]);
 
   const rate = s.rate ?? 1;
   const speed = Math.abs(rate);
@@ -213,10 +225,16 @@ export function ClipSettingsPanel({
   const [tIn, tOut] = [s.in ?? 0, s.out ?? 1];
   const duration = info?.duration_s ?? null;
   const span = duration ? duration * (tOut - tIn) : null;
-  const seamless = isSeamless(slot.path);
-  const bounce = !seamless && s.loop === 'bounce';
-  // A bounce plays the window twice per cycle.
-  const cycle = span != null && speed > 0 ? (span * (bounce ? 2 : 1)) / speed : null;
+  // An old baked seamless copy shows as Seamless; any change moves it back to its file.
+  const loop = isBakedSeamless(slot.path) ? 'seamless' : (s.loop ?? 'loop');
+  const seam = s.seam ?? SEAM_DEFAULT;
+  // The engine caps a seamless fade at half the trimmed clip.
+  const seamMax = span != null ? span / 2 : Infinity;
+  // A bounce plays the window twice per cycle; a seamless loop is its fade shorter.
+  const cycle =
+    span != null && speed > 0
+      ? (loop === 'bounce' ? 2 * span : loop === 'seamless' ? span - Math.min(seam, seamMax) : span) / speed
+      : null;
   // Speeds whose frames land evenly on the output's refreshes (`state/cadence.ts`).
   const hz = useOutputHz();
   const fps = info?.fps ?? null;
@@ -265,6 +283,7 @@ export function ClipSettingsPanel({
             Reset
           </Btn>
         </div>
+        {player && <ClipTransport layerId={player} leg={leg} clip={slot.path} />}
 
         <div className="flex flex-col gap-3">
             <Section title="Picture">
@@ -373,26 +392,37 @@ export function ClipSettingsPanel({
             <Row label="Loop">
               <Seg<'loop' | 'bounce' | 'seamless'>
                 size="xs"
-                value={seamless ? 'seamless' : (s.loop ?? 'loop')}
-                onChange={(loop) => {
-                  if (loop === 'seamless') void setSeamless(slot, true);
-                  else if (seamless) void setSeamless(slot, false, loop);
-                  else set({ loop });
-                }}
+                value={loop}
+                onChange={(l) => void setLoop(slot, { loop: l })}
                 options={[
                   { id: 'loop', label: 'Loop', title: 'Jump back to the start at the end', disabled: !!baking },
                   { id: 'bounce', label: 'Bounce', title: 'Play back and forth, with no seam', disabled: !!baking },
                   {
                     id: 'seamless',
-                    label: baking === 'seamless' ? 'Seamless…' : 'Seamless',
+                    label: 'Seamless',
                     title:
-                      'For a clip that doesn’t loop: bakes a copy beside it whose last second cross-fades into its first, so the loop has no jump. ' +
-                      'The copy is a second shorter and plays whole, untrimmed. Loop or Bounce goes back to the clip as it was made; both files stay.',
+                      'For a clip that doesn’t loop: its end cross-fades into its start, so the loop has no jump. ' +
+                      'Live, in the engine (no copy is made): the loop gets the fade shorter, and works with a trim.',
                     disabled: !!baking,
                   },
                 ]}
               />
             </Row>
+            {loop === 'seamless' && (
+              <Fader
+                label="Fade"
+                title="How long the end cross-fades into the start, in seconds of clip; finer at the short end. The engine plays at most half the trimmed clip. 0 = a plain loop. Double-click: 2 s."
+                value={seam}
+                min={0}
+                max={SEAM_MAX}
+                step={0.01}
+                curve={SEAM_CURVE}
+                defaultValue={SEAM_DEFAULT}
+                size="sm"
+                format={(v) => (v > seamMax ? `${v.toFixed(1)} s → ${seamMax.toFixed(1)}` : `${v < 10 ? v.toFixed(2) : v.toFixed(1)} s`)}
+                onChange={(v) => void setLoop(slot, { loop: 'seamless', seam: v })}
+              />
+            )}
             <RangeFader
               label="Trim"
               from={tIn}

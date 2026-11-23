@@ -307,9 +307,12 @@ impl ImagePlace {
     }
 }
 
+/// A seamless loop's cross-fade when the `image` param names none (seconds of clip).
+pub const DEFAULT_SEAM_SEC: f64 = 2.0;
+
 /// The parsed `image` param of a layer (gig plan C5):
 /// `{ "clip": "<path rel. to scene dir>", "placement"?, "fit"?, "rate"?,
-/// "rotate"?, "rotate_auto"?, "loop"?, "in"?, "out"?, "restart"?, "zoom"?, "pan"?,
+/// "rotate"?, "rotate_auto"?, "loop"?, "seam"?, "in"?, "out"?, "restart"?, "zoom"?, "pan"?,
 /// "flip_h"?, "flip_v"?, "mirror_blend"? }`,
 /// or `{ "feed": "<name>" }`: a named picture the engine renders itself
 /// (`feeds.rs`). Its own key, never a `clip` value: tools rewrite every `clip`
@@ -362,12 +365,12 @@ impl ImageParam {
         for k in m.keys() {
             if !matches!(
                 k.as_str(),
-                "clip" | "placement" | "fit" | "rotate" | "rotate_auto" | "rate" | "loop" | "in" | "out" | "restart" | "zoom" | "pan"
-                    | "flip_h" | "flip_v" | "mirror_blend"
+                "clip" | "placement" | "fit" | "rotate" | "rotate_auto" | "rate" | "loop" | "seam" | "in" | "out" | "restart" | "zoom"
+                    | "pan" | "flip_h" | "flip_v" | "mirror_blend"
             ) {
                 bail!(
                     "image param has no key {k:?}; expected clip / feed / placement / fit / rotate / rotate_auto / rate / \
-                     loop / in / out / restart / zoom / pan / flip_h / flip_v / mirror_blend"
+                     loop / seam / in / out / restart / zoom / pan / flip_h / flip_v / mirror_blend"
                 );
             }
         }
@@ -422,12 +425,19 @@ impl ImageParam {
         if !(0.0 <= start && start < end && end <= 1.0) {
             bail!("image in/out must be fractions of the clip with 0 <= in < out <= 1, got {start} / {end}");
         }
-        let bounce = match m.get("loop") {
-            None | Some(Value::Null) => false,
-            Some(Value::String(s)) if s == "loop" => false,
-            Some(Value::String(s)) if s == "bounce" => true,
-            Some(other) => bail!("image loop must be \"loop\" or \"bounce\", got {other}"),
+        let (bounce, seamless) = match m.get("loop") {
+            None | Some(Value::Null) => (false, false),
+            Some(Value::String(s)) if s == "loop" => (false, false),
+            Some(Value::String(s)) if s == "bounce" => (true, false),
+            Some(Value::String(s)) if s == "seamless" => (false, true),
+            Some(other) => bail!("image loop must be \"loop\", \"bounce\" or \"seamless\", got {other}"),
         };
+        // Read whatever the loop, so a seamless loop's fade survives a switch to
+        // Loop and back; it only plays under "seamless".
+        let seam = number("seam", DEFAULT_SEAM_SEC)?;
+        if seam < 0.0 {
+            bail!("image seam must be seconds of cross-fade, 0 or more, got {seam}");
+        }
         let zoom = number("zoom", 1.0)? as f32;
         if zoom <= 0.0 {
             bail!("image zoom must be above 0, got {zoom}");
@@ -458,7 +468,7 @@ impl ImageParam {
                 mirror_blend,
             },
             rate,
-            window: ClipWindow { start, end, bounce },
+            window: ClipWindow { start, end, bounce, seam: if seamless { seam } else { 0.0 } },
             restart: flag("restart")?,
         })
     }

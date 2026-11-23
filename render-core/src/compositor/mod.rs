@@ -243,6 +243,9 @@ pub struct LayerImage {
     /// The texture shows the playhead frame (set in `tick`): passes bind
     /// it only then, so a stream waking from idle never flashes old frames.
     current: bool,
+    /// A seamless loop's blend weight this tick (`LayerParamsGpu::seam`): 0
+    /// between fades, and while the seam stream's frame hasn't landed.
+    seam_mix: f32,
     /// The deck row this layer is aimed at exactly (a region id or
     /// `group:<id>`, the app's `targetOfSelect`), for `clip.energy`.
     target: Option<String>,
@@ -253,9 +256,9 @@ pub struct LayerImage {
     /// (never in scene.json); carried across rebuilds and TAKE like the
     /// position, dropped when the layer binds another file.
     paused: Option<f64>,
-    /// A `clip.transport` seek is in flight: the frame on screen stays bound
-    /// until the decoder reaches the new playhead, so a scrub never blinks
-    /// the clip transparent.
+    /// A `clip.transport` seek, or a rebuild that changed the clip's window, is
+    /// in flight: the frame on screen stays bound until the decoder reaches the
+    /// new playhead, so a scrub or a dial move never blinks the clip transparent.
     seeking: bool,
 }
 
@@ -513,6 +516,10 @@ struct RunLayer {
     fed: bool,
     /// A master effect: its `feeds` is the next one (none for the last).
     post: bool,
+    /// The scene layer whose chain this entry is (a layer's own id; a master
+    /// effect's own): a clip moving along it, as an effect is added or taken off
+    /// in front of it, keeps its stream ([`images::image_target`]).
+    chain: String,
 }
 
 /// A `clip.energy` param and the clip on its target (`None` = nothing plays
@@ -689,8 +696,13 @@ impl PassPlan {
         // nothing else of the layer's (the soft image itself is its target).
         let soften = pass.soft.map(|_| {
             let (image, from) = self.pass_images(pass);
+            let textures = PassTextures {
+                image_seam: image.as_ref().and_then(|s| s.seam_view()),
+                image_from_seam: from.as_ref().and_then(|s| s.seam_view()),
+                ..Default::default()
+            };
             let (image, from) = (image.as_ref().map(|s| s.view()), from.as_ref().map(|s| s.view()));
-            self.uniforms.bind_group(gpu, pass.binding(), image, from, PassTextures::default())
+            self.uniforms.bind_group(gpu, pass.binding(), image, from, textures)
         });
         let pass = &mut self.layer_passes[k];
         pass.bind_group = main;
@@ -720,7 +732,14 @@ impl PassPlan {
         let prepared = pass.bake.and_then(|b| self.bakes[b].shown.as_ref()).map(|b| b.view());
         let (source, from) = self.pass_images(pass);
         let soft = pass.soft.map(|s| self.softs[s].soft.view());
-        let textures = PassTextures { feedback, prepared, slots, soft };
+        let textures = PassTextures {
+            feedback,
+            prepared,
+            slots,
+            soft,
+            image_seam: source.as_ref().and_then(|s| s.seam_view()),
+            image_from_seam: from.as_ref().and_then(|s| s.seam_view()),
+        };
         let (image, from) = (source.as_ref().map(|s| s.view()), from.as_ref().map(|s| s.view()));
         self.uniforms.bind_group(gpu, pass.binding(), image, from, textures)
     }
@@ -755,7 +774,7 @@ impl PassPlan {
     pub fn feed_clips(&mut self) {
         for (img, &drawn) in self.images.iter().zip(&self.drawn) {
             if drawn {
-                img.source().feed(img.playhead(self.clock_sec), img.window);
+                img.advance(None, self.clock_sec);
             }
         }
         for r in &mut self.retiring {
@@ -870,11 +889,14 @@ impl PassPlan {
         let mut draws_feeds = false;
         for (img, &drawn) in self.images.iter_mut().zip(&self.drawn) {
             img.step_sec = if img.paused.is_some() { 0.0 } else { (self.clock_sec - prev_clock) * img.rate as f64 };
-            let playhead = img.playhead(self.clock_sec);
             let source = img.source.lock().unwrap_or_else(|e| e.into_inner());
-            let on_playhead = source.is_current(playhead, img.step_sec, img.window);
-            // A seek keeps the old frame up until the decoder lands (no blink).
-            img.current = on_playhead || (img.seeking && source.has_frame());
+            let (on_playhead, seam) = img.shows(&source, self.clock_sec);
+            // A clip binds once mid-fade only with both of its pictures up (no
+            // jump from one to the blend); once bound, a seam frame late by a
+            // frame or two only holds the blend back. A seek keeps the old
+            // frame up until the decoder lands (no blink).
+            img.current = (on_playhead && (seam.is_some() || img.current)) || (img.seeking && source.has_frame());
+            img.seam_mix = seam.unwrap_or(0.0);
             img.seeking &= !on_playhead;
             // A reader counts: the feed renders only when it does, and the feed's
             // decoders need a per-frame playhead just the same.
@@ -882,6 +904,10 @@ impl PassPlan {
             draws_feeds |= drawn && img.feed.is_some();
             drop(source);
             ready &= !drawn || img.current;
+        }
+        for out in self.fades.iter_mut().flatten().filter_map(|f| f.outgoing.as_mut()) {
+            let seam = out.shows(&out.source(), self.clock_sec).1;
+            out.seam_mix = seam.unwrap_or(0.0);
         }
         self.clips_ready = ready;
         self.draws_clips = draws_clips;
@@ -1005,6 +1031,7 @@ impl PassPlan {
             if let Some((i, b, enc)) = pass.image {
                 if self.images[i].current {
                     params = params.with_image(b, enc);
+                    params.seam[0] = self.images[i].seam_mix;
                 }
             }
             params.sdf = gpu.surface.sdf_params(&pass.sdf_shape);
@@ -1022,6 +1049,7 @@ impl PassPlan {
                     params = if fade.enters {
                         params.with_layer_fade(fade.mix, fade.mode, false)
                     } else {
+                        params.seam[1] = fade.outgoing.as_ref().map_or(0.0, |o| o.seam_mix);
                         params.with_fade(f.from, fade.mix, fade.mode)
                     };
                 }

@@ -13,7 +13,7 @@
     uv run scripts/perf_gate.py --status              # who is measuring, who waits, how loaded the machine is
 
 Which scenarios to add to a quick check, by what you changed:
-    video.rs, clip layers, HAP          clips-7 fabric-7 take-crossfade clip-fade fire-draft
+    video.rs, clip layers, HAP          clips-7 fabric-7 take-crossfade clip-fade fire-draft seamless-4
     compositor, effects, pass plan      layers-heavy fabric-7
     telemetry, preview                  preview-remote preview-clips studio-preview prepare-preview ui-rate
     warp, alignment, final pass         warp-64 overlay

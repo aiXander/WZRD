@@ -81,6 +81,10 @@ struct LayerParams {
     // The layer's blend's alpha (`scene.rs::BlendMode::alpha_code`), read only by
     // `fs_main`: 0 as returned, 1 clamped to 0..1, 2 the picture's luma.
     blend_alpha: f32,
+    // Seamless loops: how far the image's end has cross-faded into its start
+    // (binding 7), and the same for a clip fade's outgoing image (binding 16).
+    // 0 = one read. See `_clip_to` / `_clip_from`.
+    seam: vec2<f32>,
     // Integrated dials (D1), parallel to `params_f`: ∫ value · d(clock) for a dial
     // whose descriptor declares `integrate`, 0 for any other. Read with `i_param`.
     params_i: array<vec4<f32>, 8>,
@@ -104,6 +108,11 @@ struct LayerParams {
 @group(0) @binding(5) var image_sampler: sampler;
 // The clip a clip fade is leaving (a 1×1 transparent texture otherwise).
 @group(0) @binding(6) var image_from_tex: texture_2d<f32>;
+// A seamless loop's start, which its end cross-fades into, for the image (7)
+// and the clip a fade is leaving (16): the same file, a second stream, so the
+// same rect and encoding. A 1×1 transparent texture otherwise.
+@group(0) @binding(7) var image_seam_tex: texture_2d<f32>;
+@group(0) @binding(16) var image_from_seam_tex: texture_2d<f32>;
 // Binding 7 (the old depth map) folded into 11.
 // The layer's memory (shader-memory K1–K2), sized to `layer.layer_box`: last frame's
 // inside `update()`, this frame's inside `effect()`. A 1×1 zero texture without one.
@@ -399,12 +408,23 @@ fn _clip_read(tex: texture_2d<f32>, local: vec2<f32>, encoding: f32) -> vec4<f32
     return vec4<f32>(t.rgb * t.a, t.a);
 }
 
+// A seamless loop mixes its end and its start in linear light (two projectors'
+// worth of light adding, no mid-fade dip). The second read happens only during
+// the fade: `layer.seam` is uniform, so between fades a clip costs one tap.
 fn _clip_to(uv: vec2<f32>) -> vec4<f32> {
-    return _clip_tap(image_tex, uv, layer.image_box, layer.image_meta);
+    let c = _clip_tap(image_tex, uv, layer.image_box, layer.image_meta);
+    if (layer.seam.x <= 0.0) {
+        return c;
+    }
+    return mix(c, _clip_tap(image_seam_tex, uv, layer.image_box, layer.image_meta), layer.seam.x);
 }
 
 fn _clip_from(uv: vec2<f32>) -> vec4<f32> {
-    return _clip_tap(image_from_tex, uv, layer.image_from_box, layer.image_from_meta);
+    let c = _clip_tap(image_from_tex, uv, layer.image_from_box, layer.image_from_meta);
+    if (layer.seam.y <= 0.0) {
+        return c;
+    }
+    return mix(c, _clip_tap(image_from_seam_tex, uv, layer.image_from_box, layer.image_from_meta), layer.seam.y);
 }
 
 // Perceptual brightness of a premultiplied colour (the sqrt undoes linear light

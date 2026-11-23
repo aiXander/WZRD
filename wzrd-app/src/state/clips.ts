@@ -58,7 +58,10 @@ export type ClipSettings = {
   placement?: 'region' | 'bounds' | 'canvas';
   /** Playhead rate; negative = reverse, 0 = held on its in point. */
   rate?: number;
-  loop?: 'loop' | 'bounce';
+  /** `seamless`: the end cross-fades into the start over `seam`, live in the engine (the loop gets that much shorter). */
+  loop?: 'loop' | 'bounce' | 'seamless';
+  /** A seamless loop's cross-fade, seconds of clip (unset = the engine's 2 s; capped at half the trimmed clip). */
+  seam?: number;
   /** Trim, as fractions of the clip. */
   in?: number;
   out?: number;
@@ -400,9 +403,10 @@ export function swapClipInScene(from: string, to: string) {
   });
 }
 
-/** The layer or stage of `layer`'s chain that plays a clip (for its transport), or null. */
-export function clipPlayerOf(sceneJson: string, layer: string): string | null {
+/** The layer or stage of `layer`'s chain that plays a clip (that slot `path`, when
+ *  given), for its transport; or null. */
+export function clipPlayerOf(sceneJson: string, layer: string, path?: string): string | null {
   const b = parseScene(sceneJson)?.layers?.find((x) => x.id === layer);
-  const x = b && [...(b.stages ?? []), b].find((y) => typeof y.params?.image?.clip === 'string');
+  const x = b && [...(b.stages ?? []), b].find((y) => typeof y.params?.image?.clip === 'string' && (path == null || playedBy(y) === path));
   return x ? x.id : null;
 }

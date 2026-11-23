@@ -109,12 +109,18 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
     }
   };
 
+  // Load the saved regions when there is no draft, or when the show plays
+  // another pack than the one the draft started from (something outside the
+  // wizard repointed scene.json): that draft, and its build note, are stale.
+  const scenePack = info.scene_pack ?? null;
+  const staleOrigin = !!origin && !!scenePack && origin.pack !== scenePack;
   useEffect(() => {
-    if (d.result || !info.has_scene || triedLoad.current) return;
+    if (!info.has_scene || triedLoad.current || busy) return;
+    if (d.result && !staleOrigin) return;
     triedLoad.current = true;
     void loadSaved();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d.result, info.has_scene]);
+  }, [d.result, info.has_scene, staleOrigin]);
 
   const backToSaved = () => {
     if (!armBack) return setArmBack(true);

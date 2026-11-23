@@ -443,7 +443,8 @@ effect input of type `image` takes an object, never a driver:
                          "fit": "contain",                 // "contain" (default) | "fill" | "mirror" | "stretch" | "original"
                          "rotate": 0,                      // 0 | 90 | -90 | 180, degrees clockwise, before the fit
                          "rate": 1.0,                      // playhead rate; negative = reverse
-                         "loop": "loop", "in": 0.0, "out": 1.0,   // "loop" | "bounce"; trim, fractions of the clip
+                         "loop": "loop", "in": 0.0, "out": 1.0,   // "loop" | "bounce" | "seamless"; trim, fractions of the clip
+                         "seam": 2.0,                      // "seamless" only: seconds the end cross-fades into the start
                          "restart": false,                 // a newly bound clip starts at its in point
                          "zoom": 1.0, "pan": [0, 0], "flip_h": false, "flip_v": false,
                          "mirror_blend": 0.0 },            // under "mirror": copies' overlap, 0..0.4 of the clip width
@@ -512,14 +513,37 @@ effect input of type `image` takes an object, never a driver:
   duration` — the speed master bends it, promote's clock copy keeps it
   continuous across TAKE, and the stream itself moves into live with the
   plan (it never reopens at TAKE). `offset` is 0 for a newly bound clip
-  (stateless) and only moves when a rebuild changes `rate`, so the
-  position holds and a rate slider bends playback instead of jumping it.
+  (stateless) and only moves when a rebuild changes `rate` or the window
+  (trim, loop mode, seamless fade: `ClipWindow::raw_continuing` keeps the
+  shown clip time), so a rate slider bends playback and a window dial never
+  jumps it (`rebuilds_carry_clips_without_reopening_or_jumping`).
   `video::ClipWindow` (trim + bounce) maps that raw playhead into the clip;
   a full-clip loop passes it through untouched. Frame arithmetic (staleness,
   prefetch, the ready ring) wraps inside the window, so a trimmed loop's seam
   behaves like a clip's end. Measure against the whole clip instead and every
   seam reads as stale, which unbinds the clip and blinks it transparent
   (`a_window_seam_does_not_read_as_stale`). A trim or fit edit keeps the stream.
+- **Seamless loop** (`"loop": "seamless"`, `ClipWindow::seam`): a clip made
+  without a loop in mind loops with no jump, live, at no disk cost. The playhead
+  plays `[in + seam, out)`; over its last `seam` seconds a **second stream on the
+  same file** (`video.rs` `SourceKind::Clip`'s `seam`, opened with the clip or by
+  `ensure_seam` when a carried clip turns seamless, kept until the clip leaves)
+  plays `[in, in + seam)`, reaching the in point's successor exactly at the wrap.
+  `sample_image` mixes the two in linear light (`_clip_to` / `_clip_from`,
+  bindings 7 / 16, weights in `LayerParams.seam`, the old padding, so the struct
+  stays 512 bytes), with an eased weight that is exactly one picture at both ends
+  (the baked version this replaced found a linear weight left a visible seam).
+  Cost: between fades the second stream holds its first frame, prefetched along
+  a window that wraps back to the in point (`ClipWindow::head_frames`), and the
+  shader branches on a uniform 0, so nothing extra runs; during a fade, one
+  extra decode, upload and tap per clip. `seamless-4` (four clips blending every
+  frame) measures about the same GPU time as seven plain clips. **Why live, not
+  baked:** the old Seamless re-encoded a `_seamless.mov` per clip (minutes, disk,
+  a fixed 1 s fade, no trim); old baked files still play. **Trap:** a clip binds
+  mid-fade only once both frames are up (`LayerImage::shows`), else it would pop
+  into the blend; once bound, a late seam frame only holds the weight at 0.
+  Pinned by `a_seamless_loop_blends_its_end_into_its_start` (GPU, end to end) and
+  `a_window_trims_and_bounces_the_playhead` (the window math, seek inverse).
   The operator's pause / scrub (`clip.transport`, §3) sits on top: a paused
   clip's raw playhead is frozen instead of computed from the clock.
   `restart` only sets the offset of a clip that has no predecessor, so a rebuild
@@ -534,8 +558,12 @@ effect input of type `image` takes an object, never a driver:
   Every plan build says what it inherits (`compositor::Carry`):
   `Replace(old)` for a same-leg rebuild (any design `scene.load`, effect
   save/upsert, `identity.setGroups`, headless hot-reload) hands the very
-  stream on for each (layer id, resolved file) the old plan played — no
-  reopen, no texture swap, no black frame; `Mirror(other leg)` (pull,
+  stream on for each (layer id, resolved file) the old plan played, or the
+  same file one step along the same layer's chain (`RunLayer::chain`: an FX
+  added or removed in front of a clip moves it between the layer and a stage)
+  — no reopen, no texture swap, no black frame. A carried clip that was bound
+  stays bound: a frame the decoder still owes after a window change holds the
+  old one (`LayerImage::seeking`, as a scrub), never blinks the layer dark; `Mirror(other leg)` (pull,
   design's rebuild after promote) opens own streams (never shared across
   legs) at the other leg's playhead; `Fresh` only at boot. Streams are
   `Arc<Mutex<ImageSource>>`, shared only between a plan and the one
@@ -2344,6 +2372,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `take-crossfade` | clip-set swap TAKE every 2 s (scene.load → promote 400 ms) | paced |
 | `probe-load` | `take-crossfade`'s legs while each scene.load brings an effect never measured (library + bundled, cheap to heavy; `perf/scenes/probe-load/`): the pre-flight probe on the wall, `inbound.probe` p95 < 1 ms, nothing dropped; the bench log carries each verdict | paced |
 | `clip-fade` | the whole clip set changes on design every 2 s, fading 1 s in luma mode: 14 decoders at the peak | paced |
+| `seamless-4` | four 1080p HAP seamless loops, fade at its cap so every frame blends: two decoders + two taps per clip, **stale = 0** | uncapped |
 | `ui-rate` | smoke + a DESIGN preview at 30 Hz: live 60/s, design 30/s (`gate.composite_hz`) | paced |
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |
 | `overlay` | smoke + `overlay.set` on: the §2.13 image's read in the final pass | uncapped |

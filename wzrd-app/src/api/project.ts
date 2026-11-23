@@ -50,6 +50,8 @@ export type ProjectInfo = {
   /** True once `scene.json` exists (the engine can open the show). */
   has_scene: boolean;
   scene_path: string;
+  /** Folder name of the pack `scene.json` plays; null = no scene or no pack. */
+  scene_pack?: string | null;
   existing_projects: string[];
 };
 

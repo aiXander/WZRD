@@ -1222,7 +1222,7 @@ export function updateClipSettings(path: string, patch: ClipSettings, replace = 
   });
 }
 
-// ---------- baked variants: Smooth (in-between frames, wzrd/interpolate.py) and Seamless (wzrd/clips.py) ----------
+// ---------- baked variants: Smooth (in-between frames, wzrd/interpolate.py) ----------
 
 let smoothKnown: boolean | null = null;
 /** Can this machine smooth a clip? The panel hides the action if not. Only a
@@ -1271,20 +1271,23 @@ async function swapSlots(from: string, to: string, original: string | null) {
 
 const JOB_POLL_MS = 2000;
 
-/** Is this file a seamless loop (`..._seamless.mov`, maybe smoothed after)? */
-export function isSeamless(path: string): boolean {
+/** A copy the old Seamless baked (`..._seamless.mov`, maybe smoothed after). The
+ *  engine now cross-fades any clip's loop live (`loop: 'seamless'`), so nothing
+ *  bakes these any more; they still play, and the first loop or smoothing change
+ *  moves the slot back to its original file (`rebake`). */
+export function isBakedSeamless(path: string): boolean {
   return /_seamless(_smooth\d+x)?\.mov$/.test(path);
 }
 
-/** One bake on the hub (`/api/clips/smooth` or `/api/clips/seamless`): the finished
- *  clip's path, once its job is done; null when it failed (toasted) or was cancelled. */
-async function bake(kind: 'smooth' | 'seamless', body: Record<string, unknown>, what: string): Promise<string | null> {
+/** One smoothing bake on the hub (`/api/clips/smooth`): the finished clip's path,
+ *  once its job is done; null when it failed (toasted) or was cancelled. */
+async function bake(body: Record<string, unknown>, what: string): Promise<string | null> {
   if (!hubUp()) await ensureHub();
   if (!hubUp()) {
     toast(`${what} needs the content hub — it is not running`, 'bad');
     return null;
   }
-  const r = await hubCall<{ clip: string; action: 'ready' | 'running'; job: string | null }>('POST', `/api/clips/${kind}`, body);
+  const r = await hubCall<{ clip: string; action: 'ready' | 'running'; job: string | null }>('POST', '/api/clips/smooth', body);
   if (!r.job) return r.clip;
   refreshJobs();
   toast(`${what} ${name(String(body.path))}`, 'info');
@@ -1301,12 +1304,12 @@ async function bake(kind: 'smooth' | 'seamless', body: Record<string, unknown>, 
   }
 }
 
-/** Swap a slot to its original file made seamless and/or smoothed, always baked in
- *  that order (`x_seamless_smooth4x.mov`), so changing one keeps the other. Each step
- *  reuses a file already made. The slot keeps playing its current file until the
- *  new one lands; closing the app mid-job loses only the swap: the next click finds
- *  the finished file. The new path, or null when nothing changed. */
-async function rebake(slot: NonNullable<Slot>, want: { seamless: boolean; factor: number | null }, what: string, done: string) {
+/** Swap a slot to its original file, smoothed by `factor` (null: as made), reusing a
+ *  file already made. The slot keeps playing its current file until the new one
+ *  lands; closing the app mid-job loses only the swap: the next click finds the
+ *  finished file. A slot on an old baked seamless copy keeps looping seamlessly,
+ *  now live. The new path, or null when nothing changed. */
+async function rebake(slot: NonNullable<Slot>, factor: number | null, what: string, done: string) {
   const from = slot.path;
   const original = slot.original ?? slot.path;
   if (useDecks.getState().baking[from]) return null;
@@ -1317,13 +1320,13 @@ async function rebake(slot: NonNullable<Slot>, want: { seamless: boolean; factor
       else delete baking[from];
       return { baking };
     });
-  setBaking(want.factor ? `smooth ${want.factor}×` : want.seamless ? 'seamless' : 'original');
+  setBaking(factor ? `smooth ${factor}×` : 'original');
   try {
     let clip: string | null = original;
-    if (want.seamless) clip = await bake('seamless', { path: original }, 'Making seamless');
-    if (clip && want.factor) clip = await bake('smooth', { path: clip, factor: want.factor }, `Smoothing ${want.factor}×`);
+    if (factor) clip = await bake({ path: clip, factor }, `Smoothing ${factor}×`);
     if (!clip || clip === from) return null;
     if (!(await swapSlots(from, clip, clip === original ? null : original))) return null;
+    if (isBakedSeamless(from)) updateClipSettings(clip, { loop: 'seamless' });
     toast(`${name(original)} ${done}`, 'ok');
     return clip;
   } catch (e) {
@@ -1334,23 +1337,22 @@ async function rebake(slot: NonNullable<Slot>, want: { seamless: boolean; factor
   }
 }
 
-/** Bake in-between frames into a slot's clip (a seamless one stays seamless). */
+/** Bake in-between frames into a slot's clip. */
 export function smoothClip(slot: NonNullable<Slot>, factor: number) {
-  return rebake(slot, { seamless: isSeamless(slot.path), factor }, 'Smoothing', `is now smoothed ${factor}×`);
+  return rebake(slot, factor, 'Smoothing', `is now smoothed ${factor}×`);
 }
 
 /** Back to the clip without in-between frames. The smoothed file stays. */
 export function unsmoothClip(slot: NonNullable<Slot>) {
-  return rebake(slot, { seamless: isSeamless(slot.path), factor: null }, 'Unsmoothing', 'is no longer smoothed');
+  return rebake(slot, null, 'Unsmoothing', 'is no longer smoothed');
 }
 
-/** Swap a slot to a copy of its clip whose end cross-fades into its start (it loops
- *  with no jump; `wzrd/clips.py::seamless_loop`), or back. Seamless plays the whole
- *  copy as a plain loop: a trim or a bounce would cut a new seam into it. */
-export async function setSeamless(slot: NonNullable<Slot>, on: boolean, loop: 'loop' | 'bounce' = 'loop') {
-  const what = on ? 'Making seamless' : 'Back to the plain clip';
-  const to = await rebake(slot, { seamless: on, factor: smoothFactor(slot.path) }, what, on ? 'now loops seamlessly' : 'is back to the plain clip');
-  if (to) updateClipSettings(to, on ? { loop: 'loop', in: 0, out: 1 } : { loop });
+/** How a slot's clip loops (`loop`, and a seamless loop's `seam` fade). A slot on an
+ *  old baked seamless copy first moves back to its original file. */
+export async function setLoop(slot: NonNullable<Slot>, patch: Pick<ClipSettings, 'loop' | 'seam'>) {
+  if (!isBakedSeamless(slot.path)) return updateClipSettings(slot.path, patch);
+  const to = await rebake(slot, smoothFactor(slot.path), 'Back to the plain clip', 'now loops live');
+  if (to) updateClipSettings(to, patch);
 }
 
 // ---------- dragging tiles (within a deck, and onto another deck's tab) ----------

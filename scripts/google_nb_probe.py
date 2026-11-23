@@ -35,7 +35,6 @@ BUILDING = STORY / "building.jpg"
 KASBAH = REPO / "test_imgs" / "morocco" / "kasbah" / "input_raw_darkened.jpg"
 CREATURES = sorted((REPO / "test_imgs" / "creatures").glob("*.jpg"))
 MODEL = "gemini-nano-banana-2.1"
-VERTEX_PROJECT = "gen-lang-client-0837456283"
 
 STYLE_LOCK = ("Keep the creature's exact design, proportions, glow and hand-drawn "
               "colored-pencil style.")
@@ -62,7 +61,7 @@ def _env() -> dict:
 ENV = _env()
 GEMINI = genai.Client(api_key=ENV["GEMINI_API_KEY"])
 VERTEX = genai.Client(vertexai=True, api_key=ENV["VERTEX_API_KEY"],
-                      project=VERTEX_PROJECT, location="global")
+                      project=ENV["GOOGLE_CLOUD_PROJECT"], location="global")
 SEM = asyncio.Semaphore(4)
 
 

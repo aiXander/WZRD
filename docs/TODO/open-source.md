@@ -6,11 +6,12 @@
 
 ## Survey findings (state on 2026-11-22)
 
-- **Personal residue is small.** Hardcoded personal values: the Vertex project id default (`google_tools.py`,
-  `scripts/google_nb_probe.py`), Xander's Tailscale IP + ssh alias in `.env.example` comments, `rednax-beast` in
-  `hubMock.ts`, the 3090 ETA samples file. No keys found in git history (pattern scan, not exhaustive: run
-  `gitleaks` before going public). The WZRD repo is private; `textureflow-lab` is private;
-  `Realtime_PyAudio_FFT` (audio server, both engines on `master`) is public.
+- **Personal residue (cleaned 2026-11-23).** Code, `.env.example`, `hubMock.ts` and the 3090 samples file no longer
+  carry the Vertex project id, Tailscale IP or ssh alias (`GOOGLE_CLOUD_PROJECT` is now required for the Vertex path).
+  `gitleaks` over all history and the uncommitted diff: no leaks. **Still personal, Xander to decide:** `CLAUDE.md`
+  (vault paths, gig names, his bio), `docs/` (local repo paths such as `~/Documents/GitHub/...`, the crowd add-on's
+  Vercel/Neon project names), `Makefile` (`GIG`, the crowd URL), `scripts/rig_connect.sh` (`animated_LED` default
+  path). The WZRD repo and `textureflow-lab` are private; `Realtime_PyAudio_FFT` (audio server) is public.
 - **Engine is portable in fact, not only by rule:** `render-core` `cargo check --release` passes for
   `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. Never built, linked or run there.
 - **App shell (`wzrd-app/src-tauri`) unverified off macOS.** Cross-check from a Mac fails only on GTK / SQLite C build
@@ -27,9 +28,10 @@
 
 ## Proposed work, in order
 
-1. **OS1 — Make a Mac clone work cold.** A fresh-account install test following `README.md` only; one
+1. **OS1 — Make a Mac clone work cold.** README rewritten for a newcomer 2026-11-23 (prerequisites, clone, keys,
+   audio server, show setup, screenshots in `assets/screenshots/`). Left: a fresh-account install test following `README.md` only; one
    `scripts/doctor` (uv, Rust via rustup, Node + pnpm, ffmpeg with `hap`, Xcode CLT, keys present → which tools are
-   live); per-OS ffmpeg hint in `clips.py`; strip the personal values above; `gitleaks` over history. (Licence: done.)
+   live); per-OS ffmpeg hint in `clips.py`; the still-personal files above. (Licence, gitleaks: done.)
    The free toolkit + engine + app must run with zero API keys, paid tools refusing with a clear message.
 2. **OS2 — TextureFlow for others.** Two routes, can coexist; both built in `textureflow-lab`, never here
    (CLAUDE.md blast radius).

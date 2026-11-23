@@ -39,7 +39,6 @@ from .server import tool
 # direct the same day (scripts/google_nb_probe.py: equal quality, no upload,
 # no FAL markup). The tool name is model-agnostic so the next swap is _MODEL.
 _MODEL = "gemini-nano-banana-2.1"
-_VERTEX_PROJECT_DEFAULT = "gen-lang-client-0837456283"
 
 _MAX_REFS = 14
 _REF_MAX_SIDE = 2048  # larger refs are shrunk in memory: payload size costs latency
@@ -100,7 +99,9 @@ def _client() -> tuple[genai.Client, str]:
     if key := os.getenv("VERTEX_API_KEY"):
         # Both project and location="global" are required: no location → 404
         # (us-central1), no project → 403.
-        project_id = os.getenv("GOOGLE_CLOUD_PROJECT", _VERTEX_PROJECT_DEFAULT)
+        project_id = os.getenv("GOOGLE_CLOUD_PROJECT")
+        if not project_id:
+            raise ToolError("VERTEX_API_KEY needs GOOGLE_CLOUD_PROJECT (your Google Cloud project id) in .env")
         return genai.Client(
             vertexai=True, api_key=key, project=project_id, location="global",
             http_options=http,

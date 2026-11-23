@@ -12,9 +12,10 @@ pub(super) fn run_order(scene: &SceneFile) -> Vec<RunLayer> {
                 feeds: Some(layer.stages.get(k + 1).map_or(&layer.id, |next| &next.id).clone()),
                 fed: k > 0,
                 post: false,
+                chain: layer.id.clone(),
             });
         }
-        out.push(RunLayer { spec: layer.clone(), feeds: None, fed: !layer.stages.is_empty(), post: false });
+        out.push(RunLayer { spec: layer.clone(), feeds: None, fed: !layer.stages.is_empty(), post: false, chain: layer.id.clone() });
     }
     // The master effects, each fed by the one before (the first by the composite).
     for (k, post) in scene.post.iter().enumerate() {
@@ -23,6 +24,7 @@ pub(super) fn run_order(scene: &SceneFile) -> Vec<RunLayer> {
             feeds: scene.post.get(k + 1).map(|next| next.id.clone()),
             fed: true,
             post: true,
+            chain: post.id.clone(),
         });
     }
     out
@@ -246,7 +248,7 @@ impl PassPlan {
             let image = image_param.as_ref().filter(|p| p.feed.is_none()).and_then(|param| {
                 let path = scene_dir.join(&param.clip);
                 let (prev, offset_sec, raw_playhead) =
-                    image_target(carry, phase, &layer.id, &path, param, clock_sec, 0.0);
+                    image_target(carry, phase, (&layer.id, &entry.chain), &path, param, clock_sec, 0.0);
                 let source = match (carry, prev) {
                     (Carry::Replace(_), Some(i)) => Ok(Arc::clone(&i.source)),
                     _ => opened[bi]
@@ -256,13 +258,18 @@ impl PassPlan {
                 };
                 match source {
                     Ok(source) => {
-                        let (encoding, size, duration_sec, current) = {
-                            let s = source.lock().unwrap_or_else(|e| e.into_inner());
-                            let duration_sec = s.clip_timing().map_or(0.0, |(_, _, d)| d);
-                            let playhead = param.window.map(raw_playhead, duration_sec);
-                            (s.encoding(), s.size(), duration_sec, s.is_current(playhead, 0.0, param.window))
+                        let (encoding, size, duration_sec, has_frame) = {
+                            let mut s = source.lock().unwrap_or_else(|e| e.into_inner());
+                            // A carried clip that just became a seamless loop.
+                            s.ensure_seam(gpu, param.window);
+                            (s.encoding(), s.size(), s.clip_timing().map_or(0.0, |(_, _, d)| d), s.has_frame())
                         };
-                        images.push(LayerImage {
+                        // The very stream the replaced plan showed: its picture stays
+                        // up through the rebuild. A frame the decoder still owes (a
+                        // new trim, a seamless fade's second stream) holds the old one
+                        // like a seek does, never blinks the layer dark.
+                        let held = matches!(carry, Carry::Replace(_)) && prev.is_some_and(|i| i.current) && has_frame;
+                        let mut image = LayerImage {
                             layer_id: layer.id.clone(),
                             path,
                             source,
@@ -271,14 +278,20 @@ impl PassPlan {
                             window: param.window,
                             duration_sec,
                             step_sec: prev.map_or(0.0, |i| i.step_sec),
-                            current,
+                            current: false,
+                            seam_mix: 0.0,
                             target: deck_target(&layer.select),
                             feed: None,
                             // A pause holds across any rebuild or TAKE (the same
                             // file on the same layer); `raw_playhead` is its frame.
                             paused: prev.and_then(|i| i.paused).map(|_| raw_playhead),
                             seeking: false,
-                        });
+                        };
+                        let (on, seam) = image.shows(&image.source(), clock_sec);
+                        image.current = (on && seam.is_some()) || held;
+                        image.seeking = held && !on;
+                        image.seam_mix = seam.unwrap_or(0.0);
+                        images.push(image);
                         Some((images.len() - 1, param.place, encoding, size))
                     }
                     Err(e) => {
@@ -528,7 +541,8 @@ impl PassPlan {
                     slice: draw_slice,
                     post: post.map(|p| p.spill),
                 };
-                let bind_group = uniforms.bind_group(gpu, binding, source.as_ref().map(|s| s.view()), None, pass_textures);
+                let textures = PassTextures { image_seam: source.as_ref().and_then(|s| s.seam_view()), ..pass_textures };
+                let bind_group = uniforms.bind_group(gpu, binding, source.as_ref().map(|s| s.view()), None, textures);
                 drop(source);
                 let sdf_shape = if is_stage || is_canvas || is_post || merged.is_some() { target_shape.clone() } else { vec![slice] };
                 let update_scissor = memory_index.map_or([0; 4], |m| {

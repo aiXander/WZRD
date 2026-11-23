@@ -17,6 +17,7 @@ impl LayerImage {
             duration_sec: 0.0,
             step_sec: 0.0,
             current: true,
+            seam_mix: 0.0,
             target: None,
             feed,
             paused: None,
@@ -30,6 +31,46 @@ impl LayerImage {
 
     pub(super) fn playhead(&self, clock_sec: f64) -> f64 {
         self.window.map(self.raw_playhead(clock_sec), self.duration_sec)
+    }
+
+    /// A seamless loop's second picture this tick: its clip time and blend
+    /// weight ([`ClipWindow::seam_at`]). `None` without a seam.
+    fn seam(&self, clock_sec: f64) -> Option<(f64, f32)> {
+        let reverse = self.paused.is_none() && self.rate < 0.0;
+        self.window.seam_at(self.raw_playhead(clock_sec), self.duration_sec, reverse)
+    }
+
+    /// Does `source` (this image's, locked) show this tick's picture: whether the
+    /// playhead frame is up, and the seam's blend weight, `None` while the fade
+    /// is on and its frame isn't up (0 between fades and without a seam).
+    pub(super) fn shows(&self, source: &ImageSource, clock_sec: f64) -> (bool, Option<f32>) {
+        let on = source.is_current(self.playhead(clock_sec), self.step_sec, self.window);
+        let seam = match self.seam(clock_sec) {
+            Some((head, mix)) if mix > 0.0 => source.seam_shows(head, self.step_sec, self.window).then_some(mix),
+            _ => Some(0.0),
+        };
+        (on, seam)
+    }
+
+    /// Ask the decoders for this tick's frames (the playhead's, and a seamless
+    /// loop's start) and, with an `encoder`, upload the freshest ready ones;
+    /// without one, a fed frame ([`ImageSource::feed`]).
+    pub(super) fn advance(&self, encoder: Option<&mut wgpu::CommandEncoder>, clock_sec: f64) {
+        let playhead = self.playhead(clock_sec);
+        let mut source = self.source();
+        let encoder = match encoder {
+            Some(enc) => {
+                source.encode_upload(enc, playhead, self.window);
+                Some(enc)
+            }
+            None => {
+                source.feed(playhead, self.window);
+                None
+            }
+        };
+        if let Some((head, _)) = self.seam(clock_sec) {
+            source.advance_seam(encoder, head, self.window);
+        }
     }
 
     pub(super) fn source(&self) -> MutexGuard<'_, ImageSource> {
@@ -124,11 +165,7 @@ impl PassPlan {
                 _ => {}
             }
             if let Some(t) = seek_sec.filter(|t| t.is_finite()) {
-                let w = img.window;
-                let (a, b) = (w.start * duration, w.end * duration);
-                // The raw playhead that shows `t`: a full clip passes it through,
-                // a trim counts from its in point (a bounce's forward half).
-                let raw = if w == ClipWindow::FULL { t.clamp(0.0, duration) } else { t.clamp(a, b) - a };
+                let raw = img.window.raw_at(t, duration);
                 match img.paused.as_mut() {
                     Some(p) => *p = raw,
                     None => img.offset_sec = raw - clock * img.rate as f64,
@@ -216,15 +253,14 @@ impl PassPlan {
         for (img, &drawn) in self.images.iter_mut().zip(&self.drawn) {
             // Muted / picked-out clips don't decode: no want, no upload.
             if drawn {
-                let playhead = img.playhead(self.clock_sec);
-                let now_current = {
-                    let mut source = img.source();
-                    source.encode_upload(encoder, playhead, img.window);
-                    !img.current && source.is_current(playhead, img.step_sec, img.window)
-                };
-                if now_current {
-                    img.current = true;
-                    newly_current = true;
+                img.advance(Some(&mut *encoder), self.clock_sec);
+                if !img.current {
+                    let (on, seam) = img.shows(&img.source(), self.clock_sec);
+                    if let Some(mix) = seam.filter(|_| on) {
+                        img.current = true;
+                        img.seam_mix = mix;
+                        newly_current = true;
+                    }
                 }
             }
         }
@@ -235,7 +271,7 @@ impl PassPlan {
         // frame when it started, and a late one beats a blank.
         for fade in self.fades.iter().flatten().filter(|f| f.drawn) {
             if let Some(out) = &fade.outgoing {
-                out.source().encode_upload(encoder, out.playhead(self.clock_sec), out.window);
+                out.advance(Some(&mut *encoder), self.clock_sec);
             }
         }
         if newly_current {
@@ -260,7 +296,9 @@ impl PassPlan {
             if params.image_meta[0] != 0.0 {
                 continue; // bound at tick already
             }
-            self.uniforms.write(pass.slot, bytemuck::bytes_of(&params.with_image(b, enc)));
+            let mut params = params.with_image(b, enc);
+            params.seam[0] = self.images[i].seam_mix;
+            self.uniforms.write(pass.slot, bytemuck::bytes_of(&params));
             let s = pass.slot;
             range = Some(range.map_or((s, s), |(lo, hi)| (lo.min(s), hi.max(s))));
         }
@@ -319,8 +357,8 @@ impl PassPlan {
 }
 
 /// What a layer's image inherits from `carry`'s plan: the predecessor's
-/// image for the same layer + file (if any), the playhead offset that
-/// keeps its position, and the playhead now.
+/// image for the same layer + file (else the same file elsewhere on the same
+/// `chain`), the playhead offset that keeps its position, and the playhead now.
 ///
 /// `phase` is the other leg's plan, for a clip new to this leg: one the other
 /// leg already plays (the same layer + file) starts at that copy's position,
@@ -334,7 +372,7 @@ impl PassPlan {
 pub(super) fn image_target<'p>(
     carry: Carry<'p>,
     phase: Option<&PassPlan>,
-    layer_id: &str,
+    (layer_id, chain): (&str, &str),
     path: &Path,
     param: &ImageParam,
     clock_sec: f64,
@@ -343,8 +381,18 @@ pub(super) fn image_target<'p>(
     let rate = param.rate as f64;
     let clock_sec = clock_sec + lead_sec;
     let same = |i: &&LayerImage| i.layer_id == layer_id && i.path == path;
-    let prev = carry.plan().and_then(|p| p.images.iter().find(same));
+    // Else the same file one step along the layer's chain: an effect added or
+    // taken off in front of the clip moves it between the layer and its stages.
+    let moved = |p: &'p PassPlan| {
+        p.images.iter().find(|i| i.path == path && chain_of(&p.scene, &i.layer_id) == Some(chain))
+    };
+    let prev = carry.plan().and_then(|p| p.images.iter().find(same).or_else(|| moved(p)));
     let offset_sec = match prev {
+        // A new window (trim, loop mode, seamless fade) picks up on the clip time
+        // it showed; the same window keeps the raw playhead, cycle and all.
+        Some(i) if i.window != param.window => {
+            param.window.raw_continuing(&i.window, i.raw_playhead(clock_sec), i.duration_sec) - clock_sec * rate
+        }
         Some(i) => i.raw_playhead(clock_sec) - clock_sec * rate,
         None => {
             let other = phase
@@ -358,6 +406,11 @@ pub(super) fn image_target<'p>(
         }
     };
     (prev, offset_sec, clock_sec * rate + offset_sec)
+}
+
+/// The scene layer whose chain `id` (a layer or one of its stages) is.
+fn chain_of<'s>(scene: &'s SceneFile, id: &str) -> Option<&'s str> {
+    scene.layers.iter().find(|l| l.id == id || l.stages.iter().any(|s| s.id == id)).map(|l| l.id.as_str())
 }
 
 /// C5: open, in parallel, every image `PassPlan::build` would otherwise
@@ -434,7 +487,7 @@ fn image_jobs(
         let Ok(resolved) = LayerEffect::from_params(def, &layer.params) else { continue };
         let Some(param) = layer_image(&resolved, pack, &layer.id).filter(|p| p.feed.is_none()) else { continue };
         let path = scene_dir.join(&param.clip);
-        let (prev, _, playhead) = image_target(carry, phase, &layer.id, &path, &param, clock_sec, lead_sec);
+        let (prev, _, playhead) = image_target(carry, phase, (&layer.id, &entry.chain), &path, &param, clock_sec, lead_sec);
         if !matches!((carry, prev), (Carry::Replace(_), Some(_))) {
             jobs.push((bi, (path, playhead, param.window)));
         }

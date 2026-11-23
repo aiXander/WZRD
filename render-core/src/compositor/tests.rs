@@ -249,7 +249,7 @@ fn set_scalar_rewires_a_dial_on_the_running_plan() {
 /// A deck clip's `restart` + trim: triggered, it starts at its in point
 /// wherever the clock is, and is on screen at once (the frame it opens on
 /// is inside the window). A trim edit never moves it off the running
-/// stream; TAKE's mirror keeps its position.
+/// stream or jumps its picture; TAKE's mirror keeps its position.
 #[test]
 fn a_restart_clip_starts_at_its_in_point_and_stays_inside_its_trim() {
     let Some(mut gpu) = test_gpu() else {
@@ -280,11 +280,13 @@ fn a_restart_clip_starts_at_its_in_point_and_stays_inside_its_trim() {
     assert!((b.images[0].playhead(7.5) - 1.5).abs() < 1e-6);
     assert!((b.images[0].playhead(8.0) - 1.0).abs() < 1e-6, "wraps at the out point");
 
-    // Widening the trim on the playing clip: same stream, raw playhead held.
+    // Widening the trim on the playing clip: same stream, the picture held (1 s
+    // at 7 s on both), then on through the wider window.
     let wider = r#""rate":1,"restart":true,"in":0.25,"out":1.0"#;
     let c = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", wider), &registry, dir, Carry::Replace(&b)).unwrap();
     assert!(Arc::ptr_eq(&b.images[0].source, &c.images[0].source));
-    assert!((c.images[0].playhead(7.5) - 1.0).abs() < 1e-6, "{}", c.images[0].playhead(7.5));
+    assert!((c.images[0].playhead(7.0) - 1.0).abs() < 1e-6, "{}", c.images[0].playhead(7.0));
+    assert!((c.images[0].playhead(8.0) - 0.5).abs() < 1e-6, "wraps to the new in point");
 
     // The other leg opens its own stream at the same position.
     let d = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", wider), &registry, dir, Carry::Mirror(&c)).unwrap();
@@ -400,6 +402,68 @@ fn rebuilds_carry_clips_without_reopening_or_jumping() {
     assert!(!Arc::ptr_eq(&b.images[0].source, &d.images[0].source));
     assert!((d.images[0].playhead(1.0) - 2.0).abs() < 1e-9);
     assert!(d.images[0].current);
+
+    // An effect added in front of the clip moves it onto a stage of the same
+    // layer: the same stream plays on, so the effect fades in over the same moment.
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hap.mov");
+    let chained = SceneFile::parse(&format!(
+        r#"{{"version":1,"pack":"pack","layers":[{{"id":"c","select":{{"region":"a"}},"effect":"videoClip",
+           "stages":[{{"id":"c_clip","effect":"videoClip","params":{{"image":{{"clip":{fixture:?},"rate":2}}}}}}]}}]}}"#
+    ))
+    .unwrap();
+    let h = PassPlan::build(&mut gpu, &pack, &chained, &registry, dir, Carry::Replace(&b)).unwrap();
+    let staged = h.images.iter().find(|i| i.layer_id == "c_clip").unwrap();
+    assert!(Arc::ptr_eq(&b.images[0].source, &staged.source), "the clip keeps its stream");
+    assert!((staged.playhead(1.0) - 1.0).abs() < 1e-9 && staged.current);
+
+    // Dialing a seamless loop's Fade (or the trim) on the wall: the picture never
+    // goes dark and never jumps. A 20 s clip at 2 fps, so a jump is more frames
+    // than a stream's lag tolerance. Each frame: tick, upload, submit.
+    let clip = std::env::temp_dir().join(format!("wzrd-carry-window-{}.mov", std::process::id()));
+    crate::video::tests::write_solid_hap(&clip, &(0..40u16).map(|i| i * 1600).collect::<Vec<_>>());
+    let seamless = |extra: &str| {
+        SceneFile::parse(&format!(
+            r#"{{"version":1,"pack":"pack","layers":[{{"id":"c","select":{{"region":"a"}},"effect":"videoClip",
+               "params":{{"image":{{"clip":{clip:?},"loop":"seamless"{extra}}}}}}}]}}"#
+        ))
+        .unwrap()
+    };
+    let frame = |gpu: &GpuContext, plan: &mut PassPlan, t: f32| {
+        plan.tick(gpu, &ctx(t), &overrides, true);
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        plan.encode_uploads(gpu, &mut enc);
+        gpu.queue.submit(Some(enc.finish()));
+        plan.after_submit();
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    };
+    let mut e = PassPlan::build(&mut gpu, &pack, &seamless(r#","seam":1"#), &registry, dir, Carry::Fresh).unwrap();
+    for _ in 0..500 {
+        frame(&gpu, &mut e, 5.0);
+        if e.images[0].current {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    frame(&gpu, &mut e, 5.0); // the playhead at rest: a step of 0, the tightest lag tolerance
+    assert!(e.images[0].current);
+    // A longer fade: the same clip time (6 s), whose frame is already up.
+    let f = PassPlan::build(&mut gpu, &pack, &seamless(r#","seam":4"#), &registry, dir, Carry::Replace(&e)).unwrap();
+    assert!((f.images[0].playhead(5.0) - 6.0).abs() < 1e-9, "the fade dial doesn't jump the clip");
+    assert!(f.images[0].current, "nor blinks it dark");
+    // A trim past the playhead (in at 10 s) needs a frame the decoder doesn't
+    // have yet: the old one stays up until it lands.
+    let mut g = PassPlan::build(&mut gpu, &pack, &seamless(r#","seam":1,"in":0.5"#), &registry, dir, Carry::Replace(&f)).unwrap();
+    assert!(g.images[0].current && g.images[0].seeking);
+    for _ in 0..500 {
+        frame(&gpu, &mut g, 5.0);
+        assert!(g.images[0].current, "the old frame holds while the new one decodes");
+        if !g.images[0].seeking {
+            std::fs::remove_file(&clip).ok();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("the decoder never delivered the trimmed playhead's frame");
 }
 
 /// A clip whose upload lands this frame binds **this** frame (unmute,
@@ -459,6 +523,55 @@ fn a_clip_binds_on_the_frame_its_upload_makes_it_current() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     panic!("the decoder never delivered the wanted frame");
+}
+
+/// A seamless loop cross-fades its end into its start live, with no baked
+/// file: mid-fade the layer shows both in equal parts (two streams decoded,
+/// bound and mixed), and the loop is the fade shorter.
+#[test]
+fn a_seamless_loop_blends_its_end_into_its_start() {
+    let Some(mut gpu) = test_gpu() else {
+        eprintln!("no BC-capable adapter — skipping");
+        return;
+    };
+    // 4 s at 2 fps, red for 2 s, then blue; a 1 s fade. The loop plays 1 s..4 s
+    // and over its last second blue (3 s..4 s) fades into red (0 s..1 s).
+    let clip = std::env::temp_dir().join(format!("wzrd-seamless-{}.mov", std::process::id()));
+    let (red, blue) = (0xF800u16, 0x001Fu16);
+    crate::video::tests::write_solid_hap(&clip, &[red, red, red, red, blue, blue, blue, blue]);
+    let scene = SceneFile::parse(&format!(
+        r#"{{"version":1,"pack":"pack","layers":[{{"id":"c","select":{{"region":"a"}},"effect":"videoClip",
+           "params":{{"image":{{"clip":{clip:?},"placement":"canvas","fit":"stretch","loop":"seamless","seam":1}}}}}}]}}"#
+    ))
+    .unwrap();
+    let pack = test_pack();
+    let registry = EffectRegistry::new(None);
+    let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+    let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, Path::new("/"), Carry::Fresh).unwrap();
+    // The layer at raw playhead `t`, once both decoders have caught up.
+    let mut shows = |t: f32, want: [f32; 3], what: &str| {
+        let ctx = FrameContext { elapsed_sec: t, bpm: 120.0, beat_offset: 0.0, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+        let mut got = [0.0; 3];
+        for _ in 0..500 {
+            plan.tick(&gpu, &ctx, &overrides, true);
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            plan.encode_uploads(&gpu, &mut enc);
+            gpu.queue.submit(Some(enc.finish()));
+            plan.after_submit();
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            plan.tick(&gpu, &ctx, &overrides, true);
+            got = rgb_at(&render_composite(&gpu, &plan), 32);
+            if got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.02) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("{what}: got {got:?}, want {want:?}");
+    };
+    shows(1.0, BLUE, "the body, before the fade (3 s)");
+    shows(2.5, [0.5, 0.0, 0.5], "half way through the fade (3.5 s over 0.5 s)");
+    shows(3.2, RED, "after the wrap: 1.2 s, where a plain loop would be at 3.2 s");
+    std::fs::remove_file(&clip).ok();
 }
 
 #[test]

@@ -1,0 +1,11 @@
+{
+  "description": "Four 1080p HAP clips as seamless loops (videoClip, `loop: seamless`), each fade at its cap (half the 3 s clip), so every frame blends: two decoders, two uploads and two texture taps per clip, the most a seamless loop can cost. Compare clips-7 (seven plain clips).",
+  "scene": "../scenes/seamless4.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "gate": {
+    "steady": true,
+    "stale": "zero",
+    "media": "clips"
+  }
+}

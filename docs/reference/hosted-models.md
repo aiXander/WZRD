@@ -41,8 +41,7 @@ kasbah case (share of wall pixels changed: FAL 0.12, Google 0.12–0.16).
 
 **How the tool works** (`google_tools.py`):
 - `_client()` — Gemini API client if `GEMINI_API_KEY` is set, else Vertex
-  (`VERTEX_API_KEY`, project `GOOGLE_CLOUD_PROJECT` defaulting to
-  `gen-lang-client-0837456283`, `location="global"`). Keys are passed
+  (`VERTEX_API_KEY` + `GOOGLE_CLOUD_PROJECT`, both required, `location="global"`). Keys are passed
   explicitly: the SDK's env auto-detection would let `GOOGLE_API_KEY` win.
   408/429/5xx retries are the SDK's `HttpRetryOptions`; connection failures
   are `netwait` ([mcp-server.md](mcp-server.md), "Network outages"), because
@@ -108,8 +107,8 @@ pipeline depends on:
   (skills `image-prompting`, `video-prompting`).
 - Payload size costs latency, not failure (30 MB inline: accepted, 34 s).
 
-**Setup:** both keys live in Google Cloud project
-`gen-lang-client-0837456283` (created by AI Studio, billing linked; keys under
+**Setup:** both keys live in Xander's Google Cloud project (its id is
+`GOOGLE_CLOUD_PROJECT` in his `.env`; created by AI Studio, billing linked; keys under
 Console → APIs & Services → Credentials) and only in the repo's gitignored
 `.env`. The Vertex key is bound to service account `vertex-express@…`,
 restricted to "Agent Platform API" (Vertex AI's new name). As of 2026-10-09

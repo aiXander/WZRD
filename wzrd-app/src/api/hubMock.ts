@@ -221,7 +221,7 @@ function toJob(j: MockJob): Job {
 function backends(): TfBackends {
   const loc: LocalLane = {
     state: local.state,
-    detail: local.state === 'starting' ? 'textureflow-ctl start on rednax-beast' : null,
+    detail: local.state === 'starting' ? 'textureflow-ctl start on gpu-box' : null,
     gpu: 'RTX 3090',
     gpu_holder: null,
     vram_free_gb: local.state === 'busy' ? 3.1 : 21.4,

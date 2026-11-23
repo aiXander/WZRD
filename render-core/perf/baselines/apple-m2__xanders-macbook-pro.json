@@ -7,18 +7,18 @@
   "driver": "",
   "git": {
    "dirty": true,
-   "sha": "5dac7c5196af"
+   "sha": "fb073e2d05f2"
   },
   "os": "macos",
   "profile": "release",
   "hostname": "Xanders-MacBook-Pro"
  },
- "updated": "2026-11-13T17:40:56",
+ "updated": "2026-11-23T13:34:54",
  "git": {
-  "sha": "5dac7c5196af",
+  "sha": "fb073e2d05f2",
   "dirty": true
  },
- "reason": "LED link colour tap",
+ "reason": "seamless loops crossfade live in the engine (second clip stream + tap): new seamless-4 worst case",
  "scenarios": {
   "clips-7": {
    "actions.errors": 0,
@@ -1421,6 +1421,39 @@
    "monitor": 0.001,
    "resources.growth": 0,
    "rpc.led.set": 0.068,
+   "stale": 0
+  },
+  "seamless-4": {
+   "actions.errors": 0,
+   "composite_hz.design": 0.0,
+   "composite_hz.live": 1878.3616,
+   "cpu.acquire": 0.81,
+   "cpu.encode": 0.035,
+   "cpu.host": 0.0,
+   "cpu.inbound.cmds": 0.0,
+   "cpu.inbound.misc": 0.0,
+   "cpu.inbound.probe": 0.0,
+   "cpu.inbound.watch": 0.0,
+   "cpu.led_out": 0.0,
+   "cpu.pace": 0.0,
+   "cpu.present": 0.0,
+   "cpu.preview.jpeg": 0.0,
+   "cpu.preview.present": 0.0,
+   "cpu.submit": 0.022,
+   "cpu.telemetry": 0.0,
+   "cpu.tick.design": 0.001,
+   "cpu.tick.feeds": 0.0,
+   "cpu.tick.live": 0.021,
+   "cpu.work": 0.067,
+   "decode": 1.178,
+   "fps": 1878.4,
+   "frame.max": 0.381,
+   "gpu.composite.live": 0.312,
+   "gpu.final": 0.201,
+   "gpu.total": 0.537,
+   "knob→submit": null,
+   "monitor": 0.0,
+   "resources.growth": 0,
    "stale": 0
   }
  }

@@ -108,6 +108,7 @@ point is one sitting.
 | B45 | Blurred reads: the `soft-reads` baseline, and a blurred effect in the app (2026-11-20) | ≈ 8 min | the perf gate records the `soft-reads` baseline on a quiet machine; a bloom on a clip layer sweeps without steps, stays in the clip's box and holds 60 Hz |
 | B46 | depth tuning (2026-11-23) | ≈ 8 min | show setup's Depth step works in the Tauri webview (drag, live pictures, lock-in), and the wall picks the tuned depth + relief up without a restart |
 | B47 | agent deck delivery (2026-11-23) | ≈ 4 min | an agent's tuned generator variations land as separate NEW tiles with their own pictures and play their own dials |
+| B48 | live seamless loops (2026-11-23) | ≈ 8 min | a clip set to Seamless loops on the wall with no jump, its Fade dial visibly changes the blend, and an old baked `_seamless.mov` slot moves back to its file |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -983,6 +984,20 @@ Then open the `agent_afk_variations` deck tab and screenshot it; click the first
 **Results:** _(filled by the runner)_
 
 **After the run:** delete the `agent_afk_variations` deck in the app; a fail goes in `docs/TODO/backlog.md`; delete this block and its runbook row.
+
+### B48 — live seamless loops: the Fade dial on the wall
+
+**Owner:** the clip panel's Seamless (`docs/reference/render-engine.md` "Seamless loop", `docs/reference/operator-ui.md` "Seamless"). **Duration:** ≈ 8 min.
+
+**Preconditions:** show `fey` open in the app (`scripts/wzrd build`, `WZRD_OUTPUT=window`); a deck with a clip that does *not* loop (a Kling/Pika render whose last frame differs from its first); if any slot still plays a `*_seamless.mov`, note it.
+
+**Commands:** fire that clip on the wall; open its clip panel (right-click the tile), screenshot it and drag its timeline bar (under the clip name) once; pick **Seamless** (with no Fade set it should read 2.00 s); record 60 fps of the output window across two loop points (`scripts/fx_gate.py`'s capture helper) and run `check_frames` with `loop_seam` on the recording; then, recording 60 fps of the output window, drag **Fade** from its minimum to its maximum and back over ~5 s, drag **Trim**'s in point, add two FX to the clip from the FX stack and take them off again, screenshotting the panel and the wall at each end; finally pick **Loop** and record one loop point again. If a `*_seamless.mov` slot exists, open its panel and pick **Seamless**.
+
+**Pass criteria:** under Seamless the loop point's `seam_vs_step` is < 1.5 (under Loop it is a visible jump); the Fade readout and the "one loop N s" readout change with the dial and the wall shows longer / shorter blends; the clip never blinks dark at the wrap, and no frame of the dial/FX recording is a dark dip against its neighbours (mean brightness never drops > 30 % for 1–3 frames and recovers); the clip panel shows the timeline under the clip name and the wall follows its drag; no `ui-stall:` line; the old baked slot (if any) now plays its original file with Seamless picked.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a fail goes in `docs/TODO/backlog.md`; delete this block and its runbook row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

@@ -595,18 +595,6 @@ async def _clips_smooth(request, body):
     return await _derived_clip("smooth_clip", clip, {"video": str(src), "factor": factor})
 
 
-@api("/api/clips/seamless", ("POST",))
-async def _clips_seamless(request, body):
-    """POST {path}: a copy of the clip whose end cross-fades into its start, so it
-    loops without a jump; `ready` if the file exists, else its job. The deck swaps
-    its slot over when the file lands."""
-    from .media_tools import seamless_path
-
-    src = Path(body["path"]).resolve()
-    clip = await _thread(seamless_path, src)
-    return await _derived_clip("seamless_loop", clip, {"video": str(src)})
-
-
 async def _derived_clip(tool: str, clip: Path, args: dict) -> dict:
     """A clip baked from another by *tool* at *clip*: `ready` when the file is there,
     else the job writing it (a second click joins the running one)."""
@@ -799,9 +787,17 @@ def project_info(name: Optional[str] = None) -> dict:
     show = project.slugify(name) if name else project.active_show()
     if not show:  # the wizard's show picker still needs the list and the canvas choices
         return {"project": None, "project_dir": None, "exists": False, "canvas": None, "layout": {},
-                "assets": {}, "has_scene": False, "scene_path": None, **catalog}
-    scene = project.project_dir(show) / "scene.json"
-    return {**project.describe(show), **catalog, "has_scene": scene.is_file(), "scene_path": str(scene)}
+                "assets": {}, "has_scene": False, "scene_path": None, "scene_pack": None, **catalog}
+    from wzrd.pack import scene_pack
+
+    root = project.project_dir(show)
+    scene = root / "scene.json"
+    try:
+        pack = scene_pack(root)
+    except (OSError, ValueError):
+        pack = None
+    return {**project.describe(show), **catalog, "has_scene": scene.is_file(), "scene_path": str(scene),
+            "scene_pack": pack.name if pack else None}
 
 
 @api("/api/project")

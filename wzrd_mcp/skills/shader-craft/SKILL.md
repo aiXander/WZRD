@@ -94,7 +94,10 @@ the code for what repeats and what drifts).
 
 **Build an instrument.** The operator plays the shader with a hand on a knob. A good
 dial is a journey: it passes through distinct territories over its whole travel, has no
-dead zone, and its extremes are usable. The strongest dials are macros that move several
+dead zone, and its extremes are usable. A dial felt in ratios (a speed, a size, a blur, a
+time, a brightness) spends a linear bar's travel on its top end; its descriptor's
+`"ui": {"curve": k}` gives the low end the travel (value = min + span · position^k: 2
+slightly log-like, 3 strongly, and 0 stays reachable). The strongest dials are macros that move several
 internals together (one "tension" dial that tightens the form, speeds the motion and
 heats the colour). You find them by playing: the constants you kept reaching for while
 iterating are the dials. Three to six, named for what they do to the picture. Walk each

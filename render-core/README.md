@@ -155,7 +155,7 @@ Quick start:
 
 ```bash
 # Terminal 1 — the audio server (separate repo; Rust engine, opens its page)
-cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start
+cd /path/to/Realtime_PyAudio_FFT && make start   # github.com/aiXander/Realtime_PyAudio_FFT
 
 # Terminal 2 — the engine, from render-core/
 cargo run -- --scene examples/phase3_smoke.scene.json --windowed
@@ -238,7 +238,7 @@ fastest way to confirm the pack loads and the compositor is alive.
 uv run python test.py pack
 
 # 2. Optional — audio features over OSC (separate repo):
-cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start
+cd /path/to/Realtime_PyAudio_FFT && make start   # github.com/aiXander/Realtime_PyAudio_FFT
 
 # 3. Run, from render-core/:
 cargo run -- --scene examples/phase3_smoke.scene.json --windowed

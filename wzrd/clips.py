@@ -21,7 +21,6 @@ import logging
 import re
 import shutil
 import subprocess
-import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Union
@@ -344,134 +343,11 @@ def clip_master(clip: Path, stream: Dict) -> Path:
     return clip
 
 
-#: How long the end of a clip fades into its start in :func:`seamless_loop`.
-SEAMLESS_FADE_S = 1.0
-
-
-def seamless_loop(src: PathLike, dst: PathLike, fade_s: float = SEAMLESS_FADE_S,
-                  stop: Optional[threading.Event] = None) -> Dict:
-    """Write *dst*: *src* as a clip whose end flows into its start, so it loops without a jump.
-
-    The last *fade_s* seconds are cross-faded over the first *fade_s* (in linear light,
-    so the overlap adds up like two projectors instead of dipping darker), and the
-    clip gets that much shorter. The result starts *fade_s* in and ends on the
-    blend, so its last frame leads straight into its first. The fade is capped at a
-    third of the clip. Same codec as *src* (alpha and HAP Q kept); sides padded to
-    multiples of 4 (black, which projects as nothing); the audio track is dropped.
-
-    Args:
-        src: A clip or any video; a HAP / DXV is read from its `.mp4` master when one sits beside it.
-        dst: Output `.mov`, written to a temp file and renamed.
-        fade_s: Length of the cross-fade in seconds.
-        stop: Set it to abandon the run; raises `RuntimeError`, nothing lands.
-
-    Returns:
-        ``{"path", "codec", "size": [w, h], "fps", "frames", "fade_frames", "mb", "source"}``.
-    """
-    from collections import deque
-
-    import numpy as np
-
-    from .utils import srgb_decode, srgb_encode
-
-    src, dst = Path(src), Path(dst)
-    stream = clip_stream(src)
-    if not stream:
-        raise ValueError(f"no video stream in {src}")
-    num, den = frame_rate(stream)
-    if not num or not den:
-        raise ValueError(f"can't read the frame rate of {src}")
-    n = int(stream.get("nb_read_packets") or 0)
-    fade = min(round(fade_s * num / den), n // 3)
-    if fade < 2:
-        raise ValueError(f"{src.name} is too short to cross-fade into itself ({n} frames)")
-    codec = clip_codec_for(src)
-    encoder = encoder_args(codec)
-    width = (int(stream["width"]) + 3) // 4 * 4
-    height = (int(stream["height"]) + 3) // 4 * 4
-    source = clip_master(src, stream)
-    size = width * height * 4
-
-    def blend(tail: bytes, head: bytes, a: float) -> bytes:
-        t = np.frombuffer(tail, np.uint8).reshape(height, width, 4)
-        h = np.frombuffer(head, np.uint8).reshape(height, width, 4)
-        out = np.empty_like(t)
-        out[..., :3] = srgb_encode(srgb_decode(t[..., :3]) * (1 - a) + srgb_decode(h[..., :3]) * a)
-        out[..., 3] = np.round(t[..., 3] * (1 - a) + h[..., 3] * a).astype(np.uint8)
-        return out.tobytes()
-
-    tmp = dst.with_name(f".{dst.stem}.tmp{dst.suffix}")
-    procs: list = []
-    written = 0
-    try:
-        # Niced like make_playable: this may run while the engine plays a show.
-        decode = subprocess.Popen(
-            ["nice", "-n", "10", "ffmpeg", "-v", "error", "-i", str(source), "-map", "0:V:0", "-an",
-             "-vf", "pad=ceil(iw/4)*4:ceil(ih/4)*4:(ow-iw)/2:(oh-ih)/2:black", "-fps_mode", "passthrough",
-             "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        procs.append(decode)
-        encode = subprocess.Popen(
-            ["nice", "-n", "10", "ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba",
-             "-s", f"{width}x{height}", "-framerate", f"{num}/{den}", "-i", "pipe:0", *encoder, str(tmp)],
-            stdin=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        procs.append(encode)
-        # One pass, 2 x fade frames in memory: the head is kept for the end, the body
-        # streams through a fade-long delay, so what is left at EOF is the tail.
-        head: list = []
-        tail: deque = deque()
-        while (frame := decode.stdout.read(size)) and len(frame) == size:
-            if stop is not None and stop.is_set():
-                raise RuntimeError("cancelled")
-            if len(head) < fade:
-                head.append(frame)
-                continue
-            tail.append(frame)
-            if len(tail) > fade:
-                encode.stdin.write(tail.popleft())
-                written += 1
-        if len(tail) < fade:
-            raise ValueError(f"{src.name} ended early: {len(head) + len(tail)} frames, expected {n}")
-        # Eased, and exactly the original frame at both ends: the steps into and out of
-        # the blend are ordinary frame steps, with no trace of the other clip end
-        # (in linear light, even 4 % of a bright frame shows on a dark one).
-        for i, (t, h) in enumerate(zip(tail, head)):
-            x = i / (fade - 1)
-            encode.stdin.write(blend(t, h, x * x * (3 - 2 * x)))
-            written += 1
-        encode.stdin.close()
-        for label, p in (("decode", decode), ("encode", encode)):
-            if p.wait() != 0:
-                tail_err = p.stderr.read().decode(errors="replace").strip().splitlines()[-3:]
-                raise RuntimeError(f"{label} failed: {' | '.join(tail_err) or p.returncode}")
-        tmp.replace(dst)
-    finally:
-        for p in procs:
-            if p.poll() is None:
-                p.kill()
-            p.wait()
-            if p.stderr:
-                p.stderr.close()
-        tmp.unlink(missing_ok=True)
-    return {
-        "path": str(dst), "codec": codec, "size": [width, height], "fps": round(num / den, 3),
-        "frames": written, "fade_frames": fade, "mb": round(dst.stat().st_size / 1e6, 1), "source": str(source),
-    }
-
-
 def _cli() -> None:
     p = argparse.ArgumentParser(prog="python -m wzrd.clips", description="Video → playable .mov + thumbnail.")
     p.add_argument("video")
     p.add_argument("--codec", choices=CLIP_CODECS, help="default: DXV, unless the source needs alpha or HAP Q")
-    p.add_argument("--seamless", type=float, metavar="SECONDS",
-                   help="instead: write <stem>_seamless.mov, the end cross-faded into the start over SECONDS")
     args = p.parse_args()
-    if args.seamless:
-        src = Path(args.video)
-        print(json.dumps(seamless_loop(src, src.with_name(f"{src.stem}_seamless.mov"), args.seamless), indent=2))
-        return
     info = encode_clip(args.video, codec=args.codec)
     info["thumb"] = thumbnail(args.video, Path(info["path"]).with_suffix(".thumb.jpg"))
     print(json.dumps(info, indent=2))

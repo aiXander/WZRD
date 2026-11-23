@@ -243,6 +243,8 @@ def layout_entries() -> list[dict]:
         {"binding": 4, "visibility": vis, "texture": tex},
         {"binding": 5, "visibility": vis, "sampler": {"type": "filtering"}},
         {"binding": 6, "visibility": vis, "texture": tex},
+        {"binding": 7, "visibility": vis, "texture": tex},   # image_seam_tex: a seamless loop's start (unused here)
+        {"binding": 16, "visibility": vis, "texture": tex},  # image_from_seam_tex: the same for 6
         {"binding": 8, "visibility": vis, "texture": tex},   # feedback_tex: the layer's memory
         {"binding": 9, "visibility": vis, "texture": tex},   # prepared_tex: the layer's bake (P1)
         {"binding": 10, "visibility": vis, "texture": {"sample_type": "unfilterable-float"}},  # slots_tex (K12)
@@ -614,6 +616,9 @@ class Renderer:
             {"binding": 4, "resource": image.create_view()},
             {"binding": 5, "resource": self.sampler},
             {"binding": 6, "resource": (image_from or image).create_view()},
+            # A seamless loop's second picture: `LayerParams.seam` stays 0 here, so never read.
+            {"binding": 7, "resource": self.no_prepared.create_view()},
+            {"binding": 16, "resource": self.no_prepared.create_view()},
             {"binding": 8, "resource": (feedback or self.no_memory).create_view()},
             {"binding": 9, "resource": (self.bake or self.no_prepared).create_view()},
             {"binding": 10, "resource": (slots or self.no_slots).create_view()},

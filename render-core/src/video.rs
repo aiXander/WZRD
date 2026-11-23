@@ -60,10 +60,21 @@ pub struct ClipWindow {
     pub end: f64,
     /// Back and forth instead of wrapping.
     pub bounce: bool,
+    /// A seamless loop: seconds of clip over which the window's end cross-fades
+    /// into its start (capped at half the window), so the loop has no jump.
+    /// 0 = a plain loop. The playhead runs `[in + seam, out)`; over its last
+    /// `seam` seconds a second stream on the same file plays `[in, in + seam)`
+    /// and `sample_image` blends it in ([`Self::seam_at`]), so the loop is
+    /// `seam` shorter. Never with `bounce`, which has no seam to hide.
+    pub seam: f64,
 }
 
+/// A seamless loop's fade is at most this share of its window: at half, the
+/// whole loop is one long cross-fade.
+const MAX_SEAM_SHARE: f64 = 0.5;
+
 impl ClipWindow {
-    pub const FULL: Self = Self { start: 0.0, end: 1.0, bounce: false };
+    pub const FULL: Self = Self { start: 0.0, end: 1.0, bounce: false, seam: 0.0 };
 
     /// The clip time a raw playhead shows. The whole clip passes it through
     /// (`ClipInfo::frame_at` wraps), which keeps the stateless C5 playhead
@@ -77,6 +88,8 @@ impl ClipWindow {
         let t = if self.bounce {
             let p = raw_sec.rem_euclid(2.0 * len);
             if p < len { p } else { 2.0 * len - p }
+        } else if let Some((_, _, fade)) = self.seam_span(duration_sec) {
+            fade + raw_sec.rem_euclid(len - fade)
         } else {
             raw_sec.rem_euclid(len)
         };
@@ -84,8 +97,86 @@ impl ClipWindow {
         (a + t).min(b - 1e-6).max(a)
     }
 
-    /// `[lo, hi)`: the frames of `info` it covers.
+    /// The raw playhead that shows clip time `t` (seconds, clamped into the
+    /// window): the inverse of [`Self::map`], a bounce's forward half. A time
+    /// inside a seamless loop's head is shown by the fade, near its end.
+    pub fn raw_at(&self, t: f64, duration_sec: f64) -> f64 {
+        if *self == Self::FULL {
+            return t.clamp(0.0, duration_sec);
+        }
+        let (a, b) = (self.start * duration_sec, self.end * duration_sec);
+        let t = t.clamp(a, b);
+        match self.seam_span(duration_sec) {
+            Some((_, len, fade)) if t < a + fade => t - a + len - 2.0 * fade,
+            Some((_, _, fade)) => t - a - fade,
+            None => t - a,
+        }
+    }
+
+    /// Where a playhead picks up when this window replaces `from` (a trim, the
+    /// loop mode or a seamless fade changed): the raw playhead that keeps showing
+    /// the clip time `from` showed at `raw_sec`, so a dial move never jumps the
+    /// picture. A time inside a seamless loop's head, which only its fade shows,
+    /// plays on from the body's first frame, the nearest one the playhead shows.
+    pub fn raw_continuing(&self, from: &ClipWindow, raw_sec: f64, duration_sec: f64) -> f64 {
+        if duration_sec <= 0.0 {
+            return raw_sec;
+        }
+        // A whole-clip window passes the raw playhead through unwrapped.
+        let t = from.map(raw_sec, duration_sec).rem_euclid(duration_sec);
+        match self.seam_span(duration_sec) {
+            Some((a, _, fade)) => self.raw_at(t.max(a + fade), duration_sec),
+            None => self.raw_at(t, duration_sec),
+        }
+    }
+
+    /// A seamless loop's `(in point, window length, fade)` in seconds; `None`
+    /// for any other window.
+    fn seam_span(&self, duration_sec: f64) -> Option<(f64, f64, f64)> {
+        if self.seam <= 0.0 || self.bounce {
+            return None;
+        }
+        let len = ((self.end - self.start) * duration_sec).max(1e-6);
+        Some((self.start * duration_sec, len, self.seam.min(len * MAX_SEAM_SHARE)))
+    }
+
+    /// A seamless loop's second picture at a raw playhead: the clip time its
+    /// start plays at while the end fades into it, and the blend weight
+    /// (eased, so both ends of the fade are exactly one picture). Between
+    /// fades it waits on the frame the next fade starts from, with weight 0:
+    /// the in point, or the end of the fade for a clip playing in `reverse`.
+    /// `None` without a seam.
+    pub fn seam_at(&self, raw_sec: f64, duration_sec: f64, reverse: bool) -> Option<(f64, f32)> {
+        let (a, len, fade) = self.seam_span(duration_sec)?;
+        let s = raw_sec.rem_euclid(len - fade) - (len - 2.0 * fade);
+        if s <= 0.0 {
+            return Some((if reverse { a + fade - 1e-6 } else { a }, 0.0));
+        }
+        let x = (s / fade).min(1.0) as f32;
+        Some((a + s, x * x * (3.0 - 2.0 * x)))
+    }
+
+    /// `[lo, hi)`: the frames the playhead plays (a seamless loop's past its
+    /// head), so the stream's prefetch wraps where the playhead does.
     fn frames(&self, info: &ClipInfo) -> (u32, u32) {
+        let (lo, hi) = self.window_frames(info);
+        match self.seam_span(info.duration_sec()) {
+            Some((a, _, fade)) => (info.frame_at(a + fade).clamp(lo, hi - 1), hi),
+            None => (lo, hi),
+        }
+    }
+
+    /// `[lo, hi)`: the frames a seamless loop's second stream plays, its head
+    /// and the frame where the body takes over (the fade can end inside it).
+    /// Its prefetch wraps back to the in point, ready for the next fade.
+    fn head_frames(&self, info: &ClipInfo) -> (u32, u32) {
+        let (lo, hi) = self.window_frames(info);
+        let body = self.frames(info).0;
+        (lo, (body + 1).min(hi).max(lo + 1))
+    }
+
+    /// `[lo, hi)`: the frames of `info` the window covers.
+    fn window_frames(&self, info: &ClipInfo) -> (u32, u32) {
         let n = info.samples.len() as u32;
         if self.start <= 0.0 && self.end >= 1.0 {
             return (0, n);
@@ -112,7 +203,18 @@ enum SourceKind {
     /// A chain stage's output: the same texture is its target and the next
     /// stage's `image` (`PassPlan::encode_stages`).
     Stage { texture: wgpu::Texture },
-    Clip(Box<ClipStream>),
+    Clip {
+        stream: Box<ClipStream>,
+        /// A seamless loop's second stream on the same file ([`ClipWindow::seam`]),
+        /// opened when a window first asks for one and kept until the clip
+        /// leaves. Between fades it holds one frame and costs nothing.
+        seam: Option<Box<SeamStream>>,
+    },
+}
+
+struct SeamStream {
+    stream: ClipStream,
+    view: wgpu::TextureView,
 }
 
 impl ImageSource {
@@ -247,10 +349,7 @@ impl ImageSource {
     pub fn is_current(&self, playhead_sec: f64, step_sec: f64, window: ClipWindow) -> bool {
         match &self.kind {
             SourceKind::Still { .. } | SourceKind::Stage { .. } => true,
-            SourceKind::Clip(c) => c.current.is_some_and(|cur| {
-                let (lo, hi) = window.frames(&c.info);
-                near_playhead(cur, c.info.frame_at(playhead_sec), hi - lo, step_sec * c.info.fps())
-            }),
+            SourceKind::Clip { stream, .. } => stream.shows(playhead_sec, step_sec, window.frames(&stream.info)),
         }
     }
 
@@ -259,7 +358,7 @@ impl ImageSource {
     pub fn has_frame(&self) -> bool {
         match &self.kind {
             SourceKind::Still { .. } | SourceKind::Stage { .. } => true,
-            SourceKind::Clip(c) => c.current.is_some(),
+            SourceKind::Clip { stream, .. } => stream.current.is_some(),
         }
     }
 
@@ -267,8 +366,9 @@ impl ImageSource {
     /// ask for the frame at `playhead_sec` and encode the upload of the
     /// freshest ready one. No-op for stills.
     pub fn encode_upload(&mut self, encoder: &mut wgpu::CommandEncoder, playhead_sec: f64, window: ClipWindow) {
-        if let SourceKind::Clip(c) = &mut self.kind {
-            c.advance(Some(encoder), playhead_sec, window);
+        if let SourceKind::Clip { stream, .. } = &mut self.kind {
+            let frames = window.frames(&stream.info);
+            stream.advance(Some(encoder), playhead_sec, frames);
         }
     }
 
@@ -279,28 +379,64 @@ impl ImageSource {
     /// the decoder, the best one stays queued for the next render. Pair it
     /// with [`Self::after_submit`]. No-op for stills.
     pub fn feed(&mut self, playhead_sec: f64, window: ClipWindow) {
-        if let SourceKind::Clip(c) = &mut self.kind {
-            c.advance(None, playhead_sec, window);
+        if let SourceKind::Clip { stream, .. } = &mut self.kind {
+            let frames = window.frames(&stream.info);
+            stream.advance(None, playhead_sec, frames);
+        }
+    }
+
+    /// Open a seamless loop's second stream if `window` has a seam and this
+    /// clip has none yet. Cheap (a file handle, a texture, a staging ring and
+    /// an idle thread; nothing is decoded here), so a plan build may call it
+    /// on the render thread. A failure only warns: the loop then jumps.
+    pub fn ensure_seam(&mut self, gpu: &GpuContext, window: ClipWindow) {
+        open_seam(&mut self.kind, OpenGpu::of(gpu), window);
+    }
+
+    /// The seam stream's texture, for binding 7 / 16 (`sample_image`'s seamless loop).
+    pub fn seam_view(&self) -> Option<&wgpu::TextureView> {
+        match &self.kind {
+            SourceKind::Clip { seam: Some(s), .. } => Some(&s.view),
+            _ => None,
+        }
+    }
+
+    /// [`Self::encode_upload`] (with an encoder) or [`Self::feed`] (without) for
+    /// the seam stream at `head_sec` ([`ClipWindow::seam_at`]). No-op without one.
+    pub fn advance_seam(&mut self, encoder: Option<&mut wgpu::CommandEncoder>, head_sec: f64, window: ClipWindow) {
+        if let SourceKind::Clip { stream, seam: Some(s) } = &mut self.kind {
+            s.stream.advance(encoder, head_sec, window.head_frames(&stream.info));
+        }
+    }
+
+    /// The seam stream's texture holds (close to) the frame at `head_sec`.
+    pub fn seam_shows(&self, head_sec: f64, step_sec: f64, window: ClipWindow) -> bool {
+        match &self.kind {
+            SourceKind::Clip { stream, seam: Some(s) } => s.stream.shows(head_sec, step_sec, window.head_frames(&stream.info)),
+            _ => false,
         }
     }
 
     /// Render thread, after the frame's submit: hand consumed staging slots
     /// back to the decoder.
     pub fn after_submit(&mut self) {
-        if let SourceKind::Clip(c) = &mut self.kind {
-            c.recycle();
+        if let SourceKind::Clip { stream, seam } = &mut self.kind {
+            stream.recycle();
+            if let Some(s) = seam {
+                s.stream.recycle();
+            }
         }
     }
 
     pub fn is_clip(&self) -> bool {
-        matches!(self.kind, SourceKind::Clip(_))
+        matches!(self.kind, SourceKind::Clip { .. })
     }
 
     /// A clip's `(fps, frames, duration_sec)`; `None` for a still.
     pub fn clip_timing(&self) -> Option<(f64, u32, f64)> {
         match &self.kind {
             SourceKind::Still { .. } | SourceKind::Stage { .. } => None,
-            SourceKind::Clip(c) => Some((
+            SourceKind::Clip { stream: c, .. } => Some((
                 c.info.fps(),
                 c.info.samples.len() as u32,
                 c.info.duration_sec(),
@@ -309,16 +445,27 @@ impl ImageSource {
     }
 
     /// Perf-monitor PM1 GPU-MB inventory: the texture, plus a clip's
-    /// staging ring.
+    /// staging ring (and its seam stream's).
     pub fn gpu_bytes(&self) -> u64 {
         match &self.kind {
             SourceKind::Still { _texture } => crate::perf::texture_bytes(_texture),
             SourceKind::Stage { texture } => crate::perf::texture_bytes(texture),
-            SourceKind::Clip(c) => {
-                crate::perf::texture_bytes(&c.texture)
-                    + c.slots.iter().map(|b| b.size()).sum::<u64>()
+            SourceKind::Clip { stream, seam } => {
+                stream.gpu_bytes() + seam.as_ref().map_or(0, |s| s.stream.gpu_bytes())
             }
         }
+    }
+}
+
+/// [`ImageSource::ensure_seam`], also run by `open_clip` on its worker thread.
+fn open_seam(kind: &mut SourceKind, gpu: OpenGpu<'_>, window: ClipWindow) {
+    let SourceKind::Clip { stream, seam } = kind else { return };
+    if seam.is_some() || window.seam_span(stream.info.duration_sec()).is_none() {
+        return;
+    }
+    match stream.sibling(gpu) {
+        Ok((stream, view)) => *seam = Some(Box::new(SeamStream { stream, view })),
+        Err(e) => log::warn!("seamless loop: second stream won't open, the loop jumps: {e:#}"),
     }
 }
 
@@ -1050,6 +1197,10 @@ impl Layout {
 }
 
 struct ClipStream {
+    /// The file, its name and format: what a sibling stream ([`Self::sibling`]) opens.
+    path: PathBuf,
+    label: String,
+    format: BlockFormat,
     info: Arc<ClipInfo>,
     texture: wgpu::Texture,
     layout: Layout,
@@ -1113,6 +1264,39 @@ fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindo
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let (stream, view) = start_stream(gpu, path, file, Arc::new(info), format, layout, label, Some(start), raw, blocks)?;
+    log::info!(
+        "opened clip {}: {w}×{h} {} {:?}, {} frames @ {:.2} fps",
+        stream.label,
+        String::from_utf8_lossy(&stream.info.fourcc),
+        format,
+        stream.info.samples.len(),
+        stream.info.fps()
+    );
+    let mut kind = SourceKind::Clip { stream: Box::new(stream), seam: None };
+    open_seam(&mut kind, gpu, window);
+    Ok(ImageSource { kind, view, encoding: format.encoding(), size: (w, h) })
+}
+
+/// A running stream over `file`: its frame texture (and the view bind groups
+/// read), its staging ring and its decode thread. `first` = the frame already
+/// decoded into `blocks`, staged so the texture holds it after the first
+/// upload; without one the texture stays empty until the decoder delivers the
+/// first want (`current` is `None` until then, so nothing samples it).
+#[allow(clippy::too_many_arguments)]
+fn start_stream(
+    gpu: OpenGpu<'_>,
+    path: &Path,
+    file: File,
+    info: Arc<ClipInfo>,
+    format: BlockFormat,
+    layout: Layout,
+    label: String,
+    first: Option<u32>,
+    raw: Vec<u8>,
+    blocks: Vec<u8>,
+) -> Result<(ClipStream, wgpu::TextureView)> {
+    let (w, h) = (layout.width, layout.height);
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(&format!("clip frame [{label}]")),
         size: wgpu::Extent3d {
@@ -1144,20 +1328,26 @@ fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindo
             })
         })
         .collect();
-    write_slot(&slots[FIRST_SLOT], &blocks, layout);
-    slots[FIRST_SLOT].unmap();
+    // A slot unmapped here holds a frame for the render thread; the others stay
+    // mapped and go to the decoder.
+    let first_upload = first.map(|_| {
+        write_slot(&slots[FIRST_SLOT], &blocks, layout);
+        slots[FIRST_SLOT].unmap();
+        FIRST_SLOT
+    });
     let slots = Arc::new(slots);
 
     let (want_tx, want_rx) = crossbeam_channel::bounded::<Want>(8);
     let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Ready>(RING_SLOTS);
     let (free_tx, free_rx) = crossbeam_channel::bounded::<usize>(RING_SLOTS);
-    for i in (0..RING_SLOTS).filter(|&i| i != FIRST_SLOT) {
+    for i in (0..RING_SLOTS).filter(|&i| Some(i) != first_upload) {
         free_tx.send(i).expect("fresh channel");
     }
     let mut in_flight = [None; RING_SLOTS];
-    in_flight[FIRST_SLOT] = Some(start);
+    if let Some(slot) = first_upload {
+        in_flight[slot] = first;
+    }
 
-    let info = Arc::new(info);
     let stats = ClipStats::register(label.clone());
     let decoder = Decoder {
         info: Arc::clone(&info),
@@ -1169,10 +1359,10 @@ fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindo
         ready_tx,
         free_rx,
         in_flight,
-        // The texture already holds `start`: a first want for it decodes
+        // The texture already holds `first`: a first want for it decodes
         // nothing.
-        want_frame: Some(start),
-        served: Some(start),
+        want_frame: first,
+        served: first,
         raw,
         blocks,
         label: label.clone(),
@@ -1185,36 +1375,28 @@ fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindo
         .spawn(move || decoder.run())
         .context("spawning clip decode thread")?;
 
-    log::info!(
-        "opened clip {label}: {w}×{h} {} {:?}, {} frames @ {:.2} fps",
-        String::from_utf8_lossy(&info.fourcc),
+    let stream = ClipStream {
+        path: path.to_path_buf(),
+        label,
         format,
-        info.samples.len(),
-        info.fps()
-    );
-    Ok(ImageSource {
-        kind: SourceKind::Clip(Box::new(ClipStream {
-            info,
-            texture,
-            layout,
-            slots,
-            want_tx,
-            ready_rx,
-            free_tx,
-            ready: Vec::with_capacity(RING_SLOTS),
-            recycle: Vec::with_capacity(RING_SLOTS),
-            current: Some(start),
-            first_upload: Some(FIRST_SLOT),
-            last_want: None,
-            prev_playhead: None,
-            steps: [0.0; STEP_HISTORY],
-            step_i: 0,
-            stats,
-        })),
-        view,
-        encoding: format.encoding(),
-        size: (w, h),
-    })
+        info,
+        texture,
+        layout,
+        slots,
+        want_tx,
+        ready_rx,
+        free_tx,
+        ready: Vec::with_capacity(RING_SLOTS),
+        recycle: Vec::with_capacity(RING_SLOTS),
+        current: first,
+        first_upload,
+        last_want: None,
+        prev_playhead: None,
+        steps: [0.0; STEP_HISTORY],
+        step_i: 0,
+        stats,
+    };
+    Ok((stream, view))
 }
 
 /// Copy BC block rows into a mapped staging slot at the padded pitch.
@@ -1319,10 +1501,29 @@ impl ClipStream {
         );
     }
 
+    /// A second stream over the same file, starting empty (a seamless loop's
+    /// head, [`SourceKind::Clip`]'s `seam`).
+    fn sibling(&self, gpu: OpenGpu<'_>) -> Result<(ClipStream, wgpu::TextureView)> {
+        let file = File::open(&self.path).with_context(|| format!("opening {}", self.path.display()))?;
+        let label = format!("{} (seam)", self.label);
+        start_stream(gpu, &self.path, file, Arc::clone(&self.info), self.format, self.layout, label, None, Vec::new(), Vec::new())
+    }
+
+    /// The texture holds (close to) the frame at `playhead_sec` in a loop over `frames`.
+    fn shows(&self, playhead_sec: f64, step_sec: f64, (lo, hi): (u32, u32)) -> bool {
+        self.current
+            .is_some_and(|cur| near_playhead(cur, self.info.frame_at(playhead_sec), hi - lo, step_sec * self.info.fps()))
+    }
+
+    fn gpu_bytes(&self) -> u64 {
+        crate::perf::texture_bytes(&self.texture) + self.slots.iter().map(|b| b.size()).sum::<u64>()
+    }
+
     /// One frame of the stream: ask for the playhead frame, then with an
     /// `encoder` upload the best ready frame; without one (a fed, unrendered
-    /// frame) keep it queued and only drop what can never show.
-    fn advance(&mut self, mut encoder: Option<&mut wgpu::CommandEncoder>, playhead_sec: f64, window: ClipWindow) {
+    /// frame) keep it queued and only drop what can never show. `[lo, hi)` =
+    /// the frames it loops over ([`ClipWindow::frames`]).
+    fn advance(&mut self, mut encoder: Option<&mut wgpu::CommandEncoder>, playhead_sec: f64, (lo, hi): (u32, u32)) {
         // The frame the clip opened on, staged at open: always first, so a
         // newer frame chosen below lands on top of it.
         if let Some(enc) = encoder.as_deref_mut() {
@@ -1331,7 +1532,6 @@ impl ClipStream {
                 self.recycle.push(slot);
             }
         }
-        let (lo, hi) = window.frames(&self.info);
         let n = hi - lo; // distances wrap inside the window: its seam is a loop seam
         let wanted = self.info.frame_at(playhead_sec);
 
@@ -1585,7 +1785,7 @@ impl Decoder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn fixture(name: &str) -> std::path::PathBuf {
@@ -1733,6 +1933,23 @@ mod tests {
         fn parse(&self) -> Result<ClipInfo> {
             parse_bytes(&self.bytes())
         }
+    }
+
+    /// Write an 8×8 HAP clip at 2 fps, one solid colour per frame (RGB565 DXT1),
+    /// for tests that check what a playhead shows.
+    pub(crate) fn write_solid_hap(path: &Path, colors: &[u16]) {
+        let mut mdat = Vec::new();
+        for &c in colors {
+            mdat.extend([32, 0, 0, 0xAB]); // 32 bytes of uncompressed DXT1
+            for _ in 0..4 {
+                mdat.extend(c.to_le_bytes());
+                mdat.extend(c.to_le_bytes());
+                mdat.extend([0; 4]); // every texel colour 0
+            }
+        }
+        let n = colors.len() as u32;
+        let mov = Mov { stsz: (0, n, vec![36; n as usize]), stts: vec![(n, 1)], mdat, ..Mov::good() };
+        std::fs::write(path, mov.bytes()).unwrap();
     }
 
     fn parse_bytes(bytes: &[u8]) -> Result<ClipInfo> {
@@ -1911,7 +2128,7 @@ mod tests {
             let source = ImageSource::open(&gpu, &fixture(name), 1.25, ClipWindow::FULL).unwrap();
             assert_eq!(source.size(), size, "{name}");
             assert_eq!(source.encoding(), ImageEncoding::Rgba);
-            let SourceKind::Clip(c) = &source.kind else { panic!("clip expected") };
+            let SourceKind::Clip { stream: c, .. } = &source.kind else { panic!("clip expected") };
             assert_eq!(c.current, Some(5), "{name}");
         }
     }
@@ -1948,7 +2165,7 @@ mod tests {
         assert_eq!(ClipWindow::FULL.frames(&info), (0, 120));
 
         // Middle half, 1 s..3 s: wraps at 3 s, reverse wraps to the out point.
-        let w = ClipWindow { start: 0.25, end: 0.75, bounce: false };
+        let w = ClipWindow { start: 0.25, end: 0.75, bounce: false, seam: 0.0 };
         assert_eq!(w.frames(&info), (30, 90));
         assert_eq!(info.frame_at(w.map(0.0, d)), 30);
         assert_eq!(info.frame_at(w.map(1.0, d)), 60);
@@ -1965,8 +2182,25 @@ mod tests {
             assert!((30..90).contains(&f), "t={} frame {f}", i as f64 * 0.01);
         }
 
+        // Seamless over the middle half with a 0.5 s fade: the playhead runs
+        // 1.5 s..3 s, and over its last 0.5 s the start (1 s..1.5 s) fades in,
+        // all of it by the wrap, exactly where the playhead lands: no jump.
+        let s = ClipWindow { seam: 0.5, ..w };
+        assert_eq!((s.frames(&info), s.head_frames(&info)), ((45, 90), (30, 46)));
+        assert_eq!(s.map(0.0, d), 1.5);
+        assert_eq!(s.seam_at(0.5, d, false), Some((1.0, 0.0))); // waits on the in point
+        assert_eq!(s.seam_at(1.25, d, false), Some((1.25, 0.5)));
+        let (head, mix) = s.seam_at(1.5 - 1e-9, d, false).unwrap();
+        assert!((head - s.map(1.5, d)).abs() < 1e-6 && mix > 0.999, "{head} {mix}");
+        // A seek lands on what it asked for, in the body or the head.
+        assert!((s.map(s.raw_at(2.2, d), d) - 2.2).abs() < 1e-9);
+        assert!((s.seam_at(s.raw_at(1.2, d), d, false).unwrap().0 - 1.2).abs() < 1e-9);
+        // The fade is capped at half the window; bounce has no seam.
+        assert_eq!(ClipWindow { seam: 9.0, ..w }.map(0.0, d), 2.0);
+        assert_eq!(ClipWindow { bounce: true, ..s }.seam_at(1.25, d, false), None);
+
         // Bounce over the whole clip: the turn must not wrap to frame 0.
-        let whole = ClipWindow { start: 0.0, end: 1.0, bounce: true };
+        let whole = ClipWindow { start: 0.0, end: 1.0, bounce: true, seam: 0.0 };
         assert_eq!(info.frame_at(whole.map(4.0, d)), 119);
     }
 
@@ -1975,7 +2209,7 @@ mod tests {
     #[test]
     fn a_window_seam_does_not_read_as_stale() {
         let info = four_seconds_at_30();
-        let (lo, hi) = ClipWindow { start: 0.25, end: 0.75, bounce: false }.frames(&info);
+        let (lo, hi) = ClipWindow { start: 0.25, end: 0.75, bounce: false, seam: 0.0 }.frames(&info);
         assert!(near_playhead(89, 30, hi - lo, 0.5));
         assert!(!near_playhead(89, 30, 120, 0.5), "against the whole clip it would blink every loop");
         assert!(!near_playhead(60, 30, hi - lo, 0.5)); // a real gap still does
@@ -2003,7 +2237,7 @@ mod tests {
             return;
         };
         let source = ImageSource::open(&gpu, &fixture("hap.mov"), 1.25, ClipWindow::FULL).unwrap();
-        let SourceKind::Clip(c) = &source.kind else { panic!("clip expected") };
+        let SourceKind::Clip { stream: c, .. } = &source.kind else { panic!("clip expected") };
         assert_eq!(c.current, Some(5)); // 4 fps: 1.25 s → frame 5
         assert!(source.is_current(1.25, 0.0, ClipWindow::FULL));
     }
@@ -2027,7 +2261,7 @@ mod tests {
                 let mut encoder = gpu.device.create_command_encoder(&Default::default());
                 source.encode_upload(&mut encoder, playhead, ClipWindow::FULL);
                 gpu.queue.submit(std::iter::once(encoder.finish()));
-                let SourceKind::Clip(c) = &source.kind else { panic!("clip expected") };
+                let SourceKind::Clip { stream: c, .. } = &source.kind else { panic!("clip expected") };
                 if tick >= 10 {
                     renders += 1;
                     stale += usize::from(c.current != Some(c.info.frame_at(playhead)));
@@ -2052,7 +2286,7 @@ mod tests {
             return;
         };
         let source = ImageSource::open(&gpu, &fixture("hap.mov"), 0.0, ClipWindow::FULL).unwrap();
-        let SourceKind::Clip(c) = &source.kind else { panic!("clip expected") };
+        let SourceKind::Clip { stream: c, .. } = &source.kind else { panic!("clip expected") };
         let weak = Arc::downgrade(&c.stats);
         assert!(weak.strong_count() >= 2, "decode thread holds a ref");
         drop(source);
@@ -2079,7 +2313,7 @@ mod tests {
         let out = ImageSource::open_many(&gpu, &jobs);
         assert_eq!(out.len(), 3);
         let frame = |r: &Result<ImageSource>| match &r.as_ref().unwrap().kind {
-            SourceKind::Clip(c) => c.current,
+            SourceKind::Clip { stream: c, .. } => c.current,
             _ => panic!("clip expected"),
         };
         assert_eq!(frame(&out[0]), Some(5));

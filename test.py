@@ -4403,59 +4403,6 @@ def test_clip_smooth():
         env.restore()
 
 
-def test_clip_seamless():
-    """/api/clips/seamless: a clip with a hard loop jump comes back a fade shorter, same render, and wraps with no jump."""
-    import asyncio
-    import subprocess
-    import tempfile
-    from pathlib import Path
-    import httpx
-    import numpy as np
-    from wzrd.check_frames import check_loop_seam
-    from wzrd_mcp import jobs, library
-    from wzrd_mcp.server import mcp
-
-    tmp = Path(tempfile.mkdtemp(prefix="wzrd_seamless_", dir=_result_dir("clip_seamless")))
-    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
-    w, h = 320, 180
-    clip = tmp / "pan.mov"  # 3 s of moving test pattern: its last frame is nothing like its first
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=24:d=3",
-                    "-c:v", "hap", str(clip)], check=True)
-
-    def frames(path):
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                             capture_output=True, check=True).stdout
-        return np.frombuffer(raw, "u1").reshape(-1, h, w, 3)
-
-    async def run():
-        api = httpx.AsyncClient(transport=httpx.ASGITransport(app=mcp.http_app(transport="streamable-http")),
-                                base_url="http://hub")
-        started = (await api.post("/api/clips/seamless", json={"path": str(clip)})).json()
-        assert started["action"] == "running" and started["job"], started
-        t_end = time.perf_counter() + 60
-        while jobs.get(started["job"])["status"] == "running":
-            assert time.perf_counter() < t_end, "the seamless bake never finished"
-            await asyncio.sleep(0.05)
-        assert jobs.get(started["job"])["status"] == "done", jobs.get(started["job"])
-        out = Path(started["clip"])
-        assert out == tmp / "pan_seamless.mov" and out.is_file(), started
-        again = (await api.post("/api/clips/seamless", json={"path": str(clip)})).json()
-        assert again["action"] == "ready" and again["clip"] == str(out), again
-        return out
-
-    try:
-        out = asyncio.run(run())
-        a, b = frames(clip), frames(out)
-        assert len(b) == len(a) - 24, (len(a), len(b))  # one second of fade at 24 fps
-        assert check_loop_seam(a)["seam_vs_step"] > 2, "the source must have a visible jump to fix"
-        assert check_loop_seam(b)["seam_vs_step"] < 1.2, check_loop_seam(b)
-        # Starts a fade in, ends on the blend: the body is the source's frames untouched.
-        assert np.abs(b[0].astype(float) - a[24]).mean() < 3
-        assert library.resolve_id(str(out)) == library.resolve_id(str(clip))
-    finally:
-        env.restore()
-
-
 def test_hub_restart():
     """The hub restarts onto new code only once the edit has settled and nothing uses it, and never over the JSON it writes itself."""
     import tempfile
@@ -4586,7 +4533,6 @@ TESTS = {    "darken": test_darken,
     "check_frames": test_check_frames,
     "clips": test_clips,
     "clip_smooth": test_clip_smooth,
-    "clip_seamless": test_clip_seamless,
     "clip_import": test_clip_import,
     "effect_labels": test_effect_labels,
     "engine_reads": test_engine_reads,

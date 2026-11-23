@@ -1,329 +1,239 @@
 # WZRD — Additive Projection Mapping
 
-Only the *changing* regions get projected — unchanged areas stay dark and merge with the physical surface, so animated elements appear to inhabit real objects.
+WZRD is a VJ tool for projection mapping where **only the parts that change get light**. Everything else stays black, and black from a projector is no light at all, so the real surface shows through and the animation looks like it lives *on* the objects: a curtain that burns, speakers that pulse, a plant that grows light.
 
-Three parts:
+![The Show room: the wall preview, clip decks per layer, masters and the FX stack](assets/screenshots/show-room.webp)
 
-1. **Offline Python toolkit** (`wzrd/`) — turns a photo of your surface + generated animations into a **pack** (`pack.json` + masks + surface). → [CLI modules](#offline-toolkit--cli-modules)
-2. **Realtime engine** (`render-core/`, Rust + wgpu) — plays that pack on a projector, audio-reactive, with WGSL effects that hot-reload on save.
-3. **Control shell** (`wzrd-app/`, Tauri) — the human authoring UI; runs the engine **in-process** (one app, one process).
+It has three cooperating parts:
+
+1. **The app** (`wzrd-app/`, Tauri + React) is a Resolume-style VJ desk: clip decks per layer, an FX stack, masters, BPM, and a draft ("cue") next to the wall ("live") so you prepare the next look while the projector plays the current one.
+2. **The engine** (`render-core/`, Rust + wgpu) composites the show on the projector at 60 Hz: masked regions, audio-reactive WGSL effects that hot-reload on save, HAP/DXV clip playback. The app runs it in-process; it also runs headless from a `scene.json`.
+3. **The toolkit + agent server** (`wzrd/` + `wzrd_mcp/`, Python) turns photos of a surface into a show (crop, segment into regions, depth), and through an MCP server gives an AI agent (Claude Code, Claude Desktop, any MCP client) image and video generators and the tools to write scenes and shaders against the running engine.
+
+**Show setup** walks you from a photo of your surface to a playable show. Regions come from a segmentation map you can name, merge, split and fix:
+
+![Show setup, Regions step: the surface split into named regions (background, cloth, speakers, plant)](assets/screenshots/setup-regions.webp)
+
+A depth model reads the surface's 3D shape, and four dials fit the depth and relief maps that effects like parallax, raking light and edge glows use:
+
+![Show setup, Depth step: the depth map, the relief map and the range histogram](assets/screenshots/setup-depth.webp)
 
 ---
 
-# Quick start
+## Platform
 
-## 0. Install (one-time)
+**macOS on Apple Silicon** is the platform WZRD is built and played on. The engine and the Python toolkit are written to stay portable to Linux + NVIDIA (`render-core` type-checks for Linux and Windows), but no one has built or run the app there yet. Two features are Apple-only today: frame interpolation ("Smooth", macOS 15.4+) and the default depth model's fast path (it also runs on CUDA).
 
-```bash
-uv sync --extra mcp --extra engine   # everything
-# minimal alternatives: uv sync                (base toolkit)
-# plain pip fallback:   pip install -e ".[mcp,engine]"
+## Install
 
-uv run python test.py pack   # builds test_results/layerpack/pack/ — the pack the sample scene points at
-```
+### 1. Prerequisites
 
-Also needed: **Rust via [rustup](https://rustup.rs)** for the engine (`rust-toolchain.toml` pins the version; rustup installs it on first build), **pnpm** for the shell, **FFmpeg** for video I/O. Python 3.10+.
-
-## 1. Run the visuals
-
-```bash
-# GUI shell — UI + engine window + native preview, one process, one command:
-cd wzrd-app && pnpm install     # one-time
-WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json pnpm tauri dev
-
-# Headless engine — no UI (live shows, agent deployment, quick shader iteration):
-cd render-core && cargo run -- --scene examples/phase3_smoke.scene.json --windowed --no-osc
-```
-
-| | GUI shell (`wzrd-app`) | Headless engine (`render-core`) |
+| Tool | Why | How (macOS) |
 |---|---|---|
-| Gives you | Studio / Show / Align / Debug rooms, clip decks (FIRE to the wall, CUE to the draft, TAKE), FX stack, Monaco editor, show setup, telemetry | A single projector window, file-watcher hot-reload |
-| Control surface | always binds `ws://127.0.0.1:9123` | only with `--ws-addr 127.0.0.1:9123` |
-| Engine build | none — `render-core` links in as a library | `cargo run` / `cargo build --release` |
+| Xcode Command Line Tools | compilers for Rust and Tauri | `xcode-select --install` |
+| [uv](https://docs.astral.sh/uv/) | Python 3.10+ and its packages | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| Rust via [rustup](https://rustup.rs) | the engine and the app shell | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` — `rust-toolchain.toml` pins the version, rustup fetches it on the first build. Use rustup's `cargo`, not Homebrew's. |
+| Node 20+ and [pnpm](https://pnpm.io) | the app's UI | `brew install node pnpm` |
+| FFmpeg **with the `hap` encoder** | video I/O and making clips playable | `brew install ffmpeg-full`. Homebrew's plain `ffmpeg` lacks `hap`; if both are installed: `brew unlink ffmpeg && brew link --overwrite --force ffmpeg-full`. Check: `ffmpeg -hide_banner -encoders \| grep hap` |
 
-**`render-core` flags** (`cargo run -- --help` for the full list):
-
-- `--windowed` — window instead of borderless fullscreen; `--display 1` picks a monitor.
-- `--no-osc` — skip the audio server: clocks still tick, `audio.*` drivers return 0.
-- `--pack path/to/pack/` — override the scene's `pack` field (otherwise resolved relative to the scene file).
-- `--effects dir/`, `--osc-addr`, `--ws-addr`, `--frame-cap-hz`.
-
-**Shell env vars** (it configures the engine itself, not via those flags): `WZRD_SCENE` (or `--scene`), `WZRD_OUTPUT=window` or `display:<idx>` to turn the output window on at boot (it starts off; `WZRD_DISPLAY=<idx>` is the older spelling of `display:<idx>`), `WZRD_AUDIO=0` to skip auto-starting the audio server. The shell always runs the engine **with** OSC enabled. Rooms switch with `⌘0` Studio / `⌘1` Show / `⌘3` Align / `⌘4` Debug.
-
-Either way, WGSL under `<scene_dir>/effects/<name>/` and inline WGSL in the scene hot-reload the instant you save.
-
-> **The one gotcha:** there is no `render-core` on your PATH. `cargo build` only writes the binary into `render-core/target/`, so launch via `cargo run --` or `./target/release/render-core`. Bare `render-core` → `command not found`, expected.
-
-## 2. Audio reactivity (optional)
-
-The engine does **not** capture audio. `audio.band` / `audio.onset` arrive over OSC on `127.0.0.1:9000` from a separate repo, [Realtime_PyAudio_FFT](https://github.com/xandersteenbrugge/Realtime_PyAudio_FFT):
+### 2. Clone and install
 
 ```bash
-cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start   # Rust engine; opens its tuning page
+git clone https://github.com/aiXander/WZRD.git
+cd WZRD
+uv sync --all-extras                  # Python toolkit + MCP server + engine-authoring client
+cp .env.example .env                  # API keys go here (step 3); every key is optional
+cd wzrd-app && pnpm install && cd ..
+uv run python test.py pack            # builds the example pack the sample scene plays
 ```
 
-Start it any time — it auto-connects mid-flight — and drop `--no-osc`. The shell spawns it at every boot (`WZRD_AUDIO=0` opts out; killed on shell close; override its location with `WZRD_AUDIO_DIR`).
+### 3. API keys (optional)
 
-## 3. AI scene authoring (Claude Desktop or Claude Code + running engine)
+The app, the engine, show setup and every free tool work with **no keys at all**. Keys unlock the AI generators the agent uses; a generator whose key is missing returns an error naming it. Put them in `.env` (gitignored; a key already set in your shell wins).
 
-A **locally-run** `wzrd_mcp` exposes the engine's authoring slice so an AI session can design scenes and write WGSL against the live engine. The agent only ever touches the **design** leg — going live stays a human act.
+| Key | Unlocks | Get one |
+|---|---|---|
+| `GEMINI_API_KEY` | `nano_banana` (images, segmentation maps in show setup) | [Google AI Studio](https://aistudio.google.com/apikey) |
+| `FAL_KEY` | `kling_*` image → video | [fal.ai](https://fal.ai/dashboard/keys) |
+| `PIKA_API_KEY` | `pika_h3_image_to_video` | [dev.pika.art](https://dev.pika.art/keys) (prepaid) |
+| `VERTEX_API_KEY` + `GOOGLE_CLOUD_PROJECT` | fallback for `nano_banana` when `GEMINI_API_KEY` is unset | Google Cloud console |
 
-Works from either client. Pick one:
+Paid generators share a daily spend cap. **TextureFlow** (`texture_flow`: abstract looping textures and region fills) runs on a [Modal](https://modal.com) app deployed from a separate repo that isn't public yet, so it won't work out of the box.
 
-**Claude Desktop** ([setup](#connecting-claude-desktop)) — one-time config, then the only thing you launch per session is the engine:
+### 4. Audio reactivity (optional)
+
+The engine doesn't capture audio itself. Bass, mids, onsets and the like arrive over OSC on `127.0.0.1:9000` from the companion audio server, [Realtime_PyAudio_FFT](https://github.com/aiXander/Realtime_PyAudio_FFT). Clone it **next to this repo**:
 
 ```bash
-# one-time: add the config block from "Connecting Claude Desktop" below, then ⌘Q + reopen
-# per session — just start the engine; Desktop spawns the MCP server itself:
-cd wzrd-app && WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json pnpm tauri dev
+cd ..   # the folder that holds WZRD
+git clone https://github.com/aiXander/Realtime_PyAudio_FFT.git
 ```
 
-**Claude Code** — the MCP server runs as its own HTTP process:
+The app starts it at every boot and stops it on close. It looks for the checkout next to WZRD (or in `~/GitHub`, `~/Developer`, `~/code`, `~/dev`, `~/src`, `~/projects`, `~/Documents/GitHub`); set `WZRD_AUDIO_DIR=/path/to/Realtime_PyAudio_FFT` if yours lives elsewhere, or `WZRD_AUDIO=0` to skip it. Without it, everything runs and audio drivers read 0.
+
+---
+
+## Run it
+
+### The app
 
 ```bash
-# a) engine up with a control surface — either of:
-cd wzrd-app && WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json pnpm tauri dev
-cd render-core && cargo run -- --scene examples/phase3_smoke.scene.json --windowed --ws-addr 127.0.0.1:9123
-
-# b) MCP server (its own terminal)
-uv run python -m wzrd_mcp
-
-# c) register once, then open a fresh Claude Code session in this repo
-claude mcp add --transport http wzrd http://localhost:8787/mcp
+cd wzrd-app
+WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json pnpm tauri dev   # dev build, hot-reloading UI
+pnpm gig                                                                     # release build for playing a show
 ```
 
-Restart the engine as often as you like in either case — the tools re-dial on the next call.
+`WZRD_SCENE` is optional (otherwise the most recent show opens). The **projector output starts off**: switch it on with the OUTPUT button in the top bar, or at boot with `WZRD_OUTPUT=window` (a window) or `WZRD_OUTPUT=display:1` (fullscreen on a second display). Play real shows on `pnpm gig`, never on `tauri dev`: the dev build is much slower.
 
-**The loop** — you type intent, the agent authors, you referee:
+The rooms: **Studio** (`⌘0`: the media library and renders), **Show** (`⌘1`: decks, FX stack, masters), **Align** (`⌘3`: warp the output onto the real surface, once per venue) and **Debug** (`⌘4`). In the Show room, a clip tile's top half **fires** it on the wall, its bottom strip **cues** it on the draft, and **TAKE** sends the cues to the wall.
+
+### Your own show
+
+Project menu → **New show…** opens the **Show setup** wizard (the screenshots above):
+
+1. **Show** — a name and the canvas size (fixed once chosen).
+2. **Photos** — a photo of the surface with the projector showing white (**Project white** does that), one in ambient light, or both. A single daylight photo also works.
+3. **Surface** — drag four corners onto the projector's light box (or let it snap to the light); the crop becomes the show's canvas.
+4. **Segmentation** — an AI segmentation map of the surface in flat colours (`nano_banana`, needs `GEMINI_API_KEY`).
+5. **Regions** — name, merge, split and fill the regions; these ids are what layers and clips target.
+6. **Depth** — a depth model reads the surface. The first run downloads it into a throwaway environment (a few minutes, ~1.4 GB). The default, Apple's Depth Pro 2, has **research-only weights**; MoGe-3 (MIT) is selectable.
+
+A show is a folder under `projects/` (gitignored; move the root with `WZRD_PROJECTS_ROOT`). Clips, generated media and the media library (`~/WZRD/media`, `WZRD_MEDIA_ROOT`) never leave your machine, except that a local file passed to a FAL or Pika tool is uploaded to that vendor so its workers can read it.
+
+### Headless engine
+
+No UI: for quick shader iteration, or a show that runs from a file.
+
+```bash
+cd render-core
+cargo run --release -- --scene examples/phase3_smoke.scene.json --windowed --no-osc
+```
+
+- `--windowed` opens a window instead of borderless fullscreen; `--display 1` picks a monitor.
+- `--no-osc` skips the audio server: clocks still tick, `audio.*` drivers return 0.
+- `--ws-addr 127.0.0.1:9123` opens the control surface the agent tools talk to (the app always opens it).
+- `--pack dir/`, `--effects dir/`, `--osc-addr`, `--frame-cap-hz`; `cargo run -- --help` lists them all.
+- `--still --scene piece.json --at 0,2.5,5 --out out/` renders stills instead of opening a window.
+
+WGSL under `<scene_dir>/effects/<name>/` and inline WGSL in the scene hot-reload the instant you save. `cargo build` doesn't put `render-core` on your PATH: launch it with `cargo run --` or `./target/release/render-core`.
+
+---
+
+## Working with an AI agent
+
+The agent server (the **hub**) runs on `http://127.0.0.1:8787/mcp`. The app starts it; by hand it's `uv run python -m wzrd_mcp`. The agent always works on the show open in the app.
+
+- **Claude Code:** the repo's `.mcp.json` registers it, so a Claude Code session opened in this folder connects as soon as the hub is up (if you started Claude first: `/mcp` → reconnect). Any other MCP client: point it at the same URL (Streamable HTTP).
+- **Claude Desktop:** speaks stdio and spawns the server itself; see [Connecting Claude Desktop](#connecting-claude-desktop).
+
+What the agent can do: generate keyframes and clips fitted to the surface, render looping textures, animate a story or a walking character across the regions, write and tune WGSL effects, and edit the **draft** (the design leg) of the running engine. Going live stays a human act: the agent's work shows in the Show room's preview, the wall is untouched until you hit **TAKE**, and agent edits reach `scene.json` only when you click **✦ AI edit · ADOPT** in the top bar. Finished clips and shaders land as NEW tiles in a deck and in the effect picker; the agent never reorders or removes yours.
 
 | Say | Tool | What comes back |
 |---|---|---|
-| "what's on the surface right now?" | `get_scene_context` | digest: regions with labels/groups, layers with resolved targets, effects, live driver values, status header + recent changes |
-| "call the big center region 'trunk'" | `set_labels` / `set_groups` | writes the `identity.json` sidecar — "the trunk" resolves from then on |
-| "make the trunk pulse purple on the bass" | `upsert_layer` / `upsert_effect` | naga diagnostics or a probe verdict (green/yellow/red) **plus a thumbnail of the design composite**, so the agent self-corrects without you refereeing |
-| "show me what it looks like" | `view_media` | a contact sheet of a layer (`layer:<id>`), a generator or the whole design (`design`) at the moments asked for, optionally on the real wall |
+| "what's on the surface right now?" | `get_scene_context` | regions with labels and groups, layers, effects, live driver values |
+| "call the big center region 'trunk'" | `set_labels` / `set_groups` | "the trunk" resolves from then on |
+| "make the trunk pulse purple on the bass" | `upsert_layer` / `upsert_effect` | shader diagnostics, a perf verdict and a thumbnail of the draft, so the agent self-corrects |
+| "show me what it looks like on the wall" | `view_media` | a contact sheet of a layer, a generator or the whole draft, optionally simulated on the real surface |
 
-**Your seat (the Tauri UI):**
-
-- The Show room's **PREVIEW** shows the draft (the design leg) — that's where the agent's work shows. The wall (LIVE) is untouched.
-- Agent edits reverse-sync into the UI automatically (layers, labels, groups) — no reload.
-- A **✦ AI edit · ADOPT** button appears in the TopBar. Clicking it is the *only* thing that writes agent work into `scene.json`. Until then the durable copy lives at `<scene_dir>/.wzrd/scene_agent_latest.json`, rewritten on every agent apply.
-- When the draft looks right, hit **TAKE** in the deck panel. There is no agent promote tool, ever.
-
-Notes: tools connect to `ws://127.0.0.1:9123` (`WZRD_ENGINE_WS` overrides). If the engine is down they return one prescriptive `engine unreachable since <time>` line instead of hanging — start it and re-ask. An effect is only probed (verdict + thumbnail) once the scene actually **binds** it. Full contract: [docs/reference/render-engine.md §2.7](docs/reference/render-engine.md).
-
-## Full live-show stack (three terminals)
+Workflows and prompt craft live in skills (`wzrd_mcp/skills/`) the agent loads on demand; the engine tools return `engine unreachable` if no engine is running on `ws://127.0.0.1:9123` (`WZRD_ENGINE_WS` overrides).
 
 ```bash
-# 1 — audio (the GUI shell starts it itself; this is for the bare engine)
-cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start
-# 2 — engine, fullscreen on the projector (or the GUI shell instead)
-cd render-core && cargo run --release -- --scene examples/phase3_smoke.scene.json --display 1
-# 3 — MCP server, only if you're co-authoring from Claude Code (Desktop spawns its own)
-uv run python -m wzrd_mcp
+uv run python -m wzrd_mcp                # the hub: HTTP on 127.0.0.1:8787 (loopback only)
+uv run python -m wzrd_mcp --port 8000    # another port
+uv run python -m wzrd_mcp --stdio        # stdio, for clients that spawn the server
 ```
 
-Deeper reference: [`docs/reference/render-engine.md`](docs/reference/render-engine.md) (contracts, invariants — read before touching the engine), [`render-core/README.md`](render-core/README.md) (effect/driver catalog, WGSL prelude), [`wzrd-app/README.md`](wzrd-app/README.md) (rooms, telemetry channels).
+To browse the tools by hand: `npx @modelcontextprotocol/inspector`, transport **Streamable HTTP**, URL `http://127.0.0.1:8787/mcp`. Per-tool switches and timeouts are in `wzrd_mcp/tools_config.json`.
+
+### Connecting Claude Desktop
+
+Desktop launches local servers itself over stdio, so there's no server to start.
+
+1. **Smoke-test stdio** from the repo root; expect one line of JSON with `"serverInfo":{"name":"WZRD"`:
+
+   ```bash
+   echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}' \
+     | uv run python -m wzrd_mcp --stdio
+   ```
+
+2. **Print your config block** (from the repo root; both paths must be absolute, because Desktop starts from Finder and never reads your shell profile):
+
+   ```bash
+   printf '{\n  "mcpServers": {\n    "wzrd": {\n      "command": "%s",\n      "args": ["--directory", "%s", "run", "python", "-m", "wzrd_mcp", "--stdio"]\n    }\n  }\n}\n' "$(which uv)" "$(pwd)"
+   ```
+
+3. **Paste it** via the macOS menu bar → Claude → Settings → Developer → Edit Config (`~/Library/Application Support/Claude/claude_desktop_config.json`), merged into any existing `mcpServers`. Then quit Desktop with ⌘Q and reopen it.
+
+4. **Check** the **/** menu by the message box → Connectors: `wzrd` should list its tools.
+
+| Symptom | Fix |
+|---|---|
+| Server missing after restart | `command` isn't absolute. Use the output of `which uv`. |
+| Connects, then drops on the first tool call | something printed to stdout, which carries the protocol. Run the config's command by hand to see it. |
+| Import errors | keep `--directory`: it's what makes `uv` use this repo's environment and `.env`. |
+| Need the actual error | `tail -n 30 -f ~/Library/Logs/Claude/mcp-server-wzrd.log` |
+
+Don't use Settings → Connectors → *Add custom connector*: it only takes remote `https` servers.
 
 ---
 
-# Offline toolkit — CLI modules
+## Python toolkit
 
-Every module except `utils`, `throw` and `depth_worker` runs standalone via `python -m wzrd.<module> --help`; all parameters have sensible defaults.
+Every module runs standalone: `uv run python -m wzrd.<module> --help` (except `utils`, `throw` and `depth_worker`). The app's show setup drives the same code.
 
 ```bash
-# Find the projection area in a photo of the lit surface (color proximity + Otsu + convex hull)
-python -m wzrd.detect photo.jpg -o cropped.png --margin 0.02 --aspect-ratio 16:9
-
-# Darken a lit surface photo into a faint guidance image for AI generation (CIELAB, gradient-weighted)
-python -m wzrd.darken surface.jpg -o dark.png --max-brightness 0.25 --aspect 16:9
-
-# Align a source image to a target (SIFT/AKAZE + RANSAC, template-match fallback, ECC refinement)
-python -m wzrd.align source.png target.png -o aligned.png
-
-# A render of the surface (still or video) → the light the projector sends
-python -m wzrd.subtract generated.png background.png -o light.png --preview
-python -m wzrd.subtract animation.mp4 background.png -o light.mp4 --threshold 10 --codec libx264
-
-# Projector light → what the audience will see on this wall (still or video)
-python -m wzrd.wall_model light.png --lit surface_lit.png --dark surface.png -o wall.jpg
-
-# Segment into color regions (greedy clustering in CIELAB) + connected components
-python -m wzrd.islands input.png -o regions/ --max-colors 6 --surface surface.png
+# Find the projector's light box in a photo of the lit surface
+uv run python -m wzrd.detect photo.jpg -o cropped.png --margin 0.02 --aspect-ratio 16:9
 
 # Lit (+ ambient) photo → rectified lit crop, dark surface, aligned ambient
-python -m wzrd.prepare_surface lit.jpg ambient.jpg --size 1376x768 -o surfaces/
+uv run python -m wzrd.prepare_surface lit.jpg ambient.jpg --size 1376x768 -o surfaces/
 
-# Author the pack the realtime engine consumes
-python -m wzrd.pack masks_dir/ --surface surface.png --tags tags.json -o pack/
+# Darken a lit photo into a faint guide image for AI generation
+uv run python -m wzrd.darken surface.jpg -o dark.png --max-brightness 0.25 --aspect 16:9
+
+# A render of the surface (still or video) → only the light the projector must add
+uv run python -m wzrd.subtract animation.mp4 background.png -o light.mp4 --threshold 10 --codec libx264
+
+# Projector light → what the audience will see on this surface
+uv run python -m wzrd.wall_model light.png --lit surface_lit.png --dark surface.png -o wall.jpg
+
+# Segment into colour regions, then author the pack the engine plays
+uv run python -m wzrd.islands segmentation.png -o regions/ --max-colors 6 --surface surface.png
+uv run python -m wzrd.pack masks_dir/ --surface surface.png --tags tags.json -o pack/
+
+# Any video → an engine-playable HAP clip
+uv run python -m wzrd.clips clip.mp4 --codec hap_q
 ```
-
-Smoke tests: `python test.py --all`, or a subset: `python test.py subtract darken`. Assets in `test_imgs/`, outputs in `test_results/`.
-
-## Python API
 
 ```python
 import wzrd
 
-light, mask, info = wzrd.subtract_background(generated, background,
-    threshold=10, ramp=20, gamma=0.85)
+light, mask, info = wzrd.subtract_background(generated, background, threshold=10, ramp=20, gamma=0.85)
 wzrd.subtract_media("video_or_still.mp4", "background.png", "output.mp4", threshold=10, codec="libx264")
 wzrd.simulate("light.mp4", wzrd.WallModel(lit="surface_lit.png", dark="surface.png"), "wall.mp4")
-
-from wzrd import darken_image, detect_projection_area, align_images
-from wzrd import extract_color_regions
-
-darkened = darken_image(image, max_brightness=0.25)
-detect_projection_area("photo.jpg", margin=0.02, target_aspect_ratio=16/9)
-warped, result = align_images(source, target)
-extract_color_regions(image, output_dir="regions/", max_colors=6)
 ```
 
-### Tips
-
-- **Threshold:** start low (5–10), raise if background bleeds through; `--ramp` controls how soft that cutoff is.
-- **Gamma < 1.0** brightens the extracted light (default 0.85 in `mask` mode, 1.0 in `additive`) — useful for projection.
-- **`--blur-radius`:** larger = softer mask edges, costs performance in video mode.
-- **Color correction** is on by default (it compensates for the generator shifting the whole frame); `--no-color-correction` if it fights you.
+Subtraction tips: start `--threshold` low (5–10) and raise it if the background bleeds through; `--ramp` softens the cutoff; gamma below 1.0 brightens the extracted light.
 
 ---
 
-# MCP server
-
-Exposes the toolkit (and, locally, the engine authoring slice) to AI agents. Two transports off the same tool registry: **Streamable HTTP** at `http://localhost:8787/mcp` (Claude Code, the inspector — a plain browser request returns 406, that's normal) and **stdio** for clients that spawn the server themselves (Claude Desktop).
+## Tests and repo map
 
 ```bash
-uv run python -m wzrd_mcp                # the hub: HTTP on 127.0.0.1:8787 (local only: loopback Host, the app's origins)
-uv run python -m wzrd_mcp --no-debug     # quieter (no per-tool logging)
-uv run python -m wzrd_mcp --port 8000    # custom port
-uv run python -m wzrd_mcp --stdio        # stdio; you rarely run this by hand — the client does
+uv run python test.py --all            # smoke tests (paid APIs are faked); or a subset: test.py subtract mcp
+cd wzrd-app && pnpm build              # type-check + build the UI
+cd render-core && cargo test
 ```
 
-## Everything is local: the media library and show folders
-
-Tool outputs never leave this machine. Generators write to the media library
-(`~/WZRD/media`, `WZRD_MEDIA_ROOT`; the Studio target folder, else `inbox/`).
-Shows are folders under `projects/` (gitignored, override the root with
-`WZRD_PROJECTS_ROOT`). Every tool returns **absolute local paths** — which every tool also accepts as input, so
-steps chain path-to-path:
-
-```
-projects/<name>/
-  scene.json          engine entry point   ← `pack` resolves relative to here
-  effects/            project-local WGSL   ← render-core looks here by default
-  packs/<pack>/       packs (pack.json + masks/ + references/)
-  surfaces/           prepared surfaces + alignment aid videos
-  generated/          stills from subtract_background / simulate_projection (and dest="project")
-  video/              background-subtracted video
-  regions/            extract_color_regions runs
-  captures/           camera snapshots
-```
-
-Shows are created in the app (project menu → New show…, the Show setup
-wizard); an agent always works on the show open in the app (headless: `WZRD_PROJECT`;
-with neither, project tools refuse). A project folder *is* a scene
-directory, so `build_pack` output is loadable by the engine as-is:
-`cargo run -- --scene projects/my_gig/scene.json`.
-
-Remote model calls download their results into the media library. Local paths
-handed to a FAL or Pika tool are uploaded to *that vendor's own* storage just in
-time, since its workers can't read your disk — the only outbound copy, and an
-ephemeral one.
-
-- **Per-tool toggles** live in `wzrd_mcp/tools_config.json` (enabled flag + timeout).
-- **Skills (progressive disclosure):** the server's always-on instructions stay short; workflows (venue run sheet, projection story, region animation, live engine) and prompt craft (Nano Banana, image→video, TextureFlow) load on demand — the agent calls `load_skill`, Claude Code also lists them as `skill://` resources and `/mcp__wzrd__<workflow>` prompts. Source: `wzrd_mcp/skills/`; design: `docs/reference/mcp-server.md`.
-- **Engine tools** (`get_scene_context`, `upsert_layer`, `upsert_effect`, `set_groups`/`set_labels`, …) always register: `websockets` comes with the `mcp` extra (toggles in `tools_config.json`). Usage: [§3 above](#3-ai-scene-authoring-claude-desktop-or-claude-code--running-engine).
-- **Claude Code:** the repo's `.mcp.json` registers it — sessions started here connect when the hub is up (start `wzrd` first, else `/mcp` → reconnect).
-- **Register in Claude Desktop:** stdio, no running server needed — [see below](#connecting-claude-desktop).
-- **Browse/test tools interactively:** `npx @modelcontextprotocol/inspector` → open http://localhost:5173, transport **Streamable HTTP**, URL `http://localhost:8787/mcp`, Connect.
-
-## Connecting Claude Desktop
-
-Desktop talks to **local** servers over **stdio**: it spawns the process itself, on demand. There is no server to start, no port, no second terminal — you hand it a command line once and it takes over from there. Five steps, ~2 minutes.
-
-### 1. Install the deps
-
-```bash
-cd /path/to/WZRD
-uv sync --extra mcp --extra engine
-# mcp = required · engine = pins websockets for the live-authoring tools
-```
-
-### 2. Smoke-test the stdio transport
-
-Before involving Desktop, prove the server speaks the protocol. One line in, one line of JSON out, exits immediately:
-
-```bash
-echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}' \
-  | uv run python -m wzrd_mcp --stdio
-```
-
-Expect `{"jsonrpc":"2.0","id":1,"result":{...,"serverInfo":{"name":"WZRD",...}}}`. If you get a traceback or *any* non-JSON text on stdout, fix that first — Desktop will fail the same way, just silently.
-
-### 3. Generate your config block
-
-Both paths must be **absolute** (step 5 explains why). Run this from the repo root and it prints the block filled in with your real paths:
-
-```bash
-printf '{\n  "mcpServers": {\n    "wzrd": {\n      "command": "%s",\n      "args": ["--directory", "%s", "run", "python", "-m", "wzrd_mcp", "--stdio"]\n    }\n  }\n}\n' "$(which uv)" "$(pwd)"
-```
-
-```json
-{
-  "mcpServers": {
-    "wzrd": {
-      "command": "/Users/<you>/.local/bin/uv",
-      "args": ["--directory", "/absolute/path/to/WZRD", "run", "python", "-m", "wzrd_mcp", "--stdio"]
-    }
-  }
-}
-```
-
-### 4. Paste it into Desktop's config and restart
-
-Claude menu in the **macOS menu bar** (not the in-window settings) → **Settings → Developer → Edit Config**. That opens `~/Library/Application Support/Claude/claude_desktop_config.json` (Windows: `%APPDATA%\Claude\claude_desktop_config.json`). Merge the block into `mcpServers` — keep any servers already there.
-
-Then **fully quit and reopen Claude Desktop** — ⌘Q, not just closing the window. Config is read once at launch.
-
-### 5. Verify and use it
-
-Click the **/** ("Add files, connectors, and more") indicator by the message box → **Connectors** → `wzrd` should be listed with its tools. Then just ask in plain language:
-
-| Ask | Runs | Needs |
-|---|---|---|
-| "what regions does this show have?" | `show_info` | nothing |
-| "render a slow ember loop for the left tower" | `texture_flow` (skill `textureflow`) | `region=` from `show_info` |
-| "what's on the surface right now?" | `get_scene_context` | engine running ↓ |
-| "make the trunk pulse purple on the bass" | `upsert_layer` / `upsert_effect` | engine running ↓ |
-
-Show setup (photos → surface → regions → pack) is the app's, not the agent's: those steps run as app-only tools the agent never sees ([mcp-server.md](docs/reference/mcp-server.md) "Agent surface vs the app").
-
-The **engine tools** only work while the engine is up with its control surface on `ws://127.0.0.1:9123` (`pnpm tauri dev`, or `cargo run -- --ws-addr 127.0.0.1:9123`) — otherwise they return one `engine unreachable` line. Everything from [§3](#3-ai-scene-authoring-claude-desktop-or-claude-code--running-engine) applies unchanged in Desktop: the agent authors the **design** leg, you PROMOTE.
-
-### "Why does Desktop run the server? I'd rather run it myself and restart it freely."
-
-Reasonable instinct — but for the thing you actually restart, it changes nothing, and for the other thing it doesn't buy what it looks like it buys.
-
-- **Restarting the *engine* is already free.** It's a separate process on `ws://127.0.0.1:9123`; the MCP layer holds a connection but drops it to `None` when it breaks and re-dials on the next call. Kill and relaunch the Tauri shell or `render-core` as often as you like — the next tool call reconnects. Nothing to restart on the MCP side. This is the loop that matters during a session.
-- **Restarting the *MCP server* costs a reconnect either way.** Running it standalone over HTTP does *not* let you swap it out underneath a live client: MCP sessions are stateful, so when the server restarts the old session id is gone. Verified here — with a bridge held open, `tools/list` succeeded before the restart and hung with no response after it, even though the bridge process was still alive and the new server was up. You'd be re-connecting Desktop regardless, having gained a port, a bridge process, and a terminal to babysit.
-
-So stdio is the same number of steps minus the moving parts, and you never manage the process: each Desktop launch spawns your current code. To pick up edits to tool code, try toggling `wzrd` off/on under Settings → Connectors first — ⌘Q and reopen is the guaranteed one.
-
-Keep the HTTP server for what it's genuinely better at: **Claude Code** (`claude mcp add`) and the MCP **inspector**. Both transports serve the identical registry, and running both at once is fine — they're separate processes with separate engine connections.
-
-### Troubleshooting
-
-| Symptom | Cause / fix |
+| Path | What |
 |---|---|
-| Server missing or dead after restart | Almost always a **non-absolute `command`**. Desktop launches from Finder and never sources your shell profile, so `"command": "uv"` doesn't resolve. Use `which uv` (typically `~/.local/bin/uv`). Same trap bites `npx` under `nvm`, and pyenv/conda shims. |
-| Connects, then drops on first tool call | Something printed to **stdout**. Under stdio, stdout *is* the JSON-RPC stream — tool logging must go to stderr (that's what `_log._emit` is for) and the FastMCP banner is suppressed via `show_banner=False`. |
-| Tools appear but can't find files | Desktop's working directory is `/`, not your repo. Pass **absolute** paths or URLs. |
-| Wrong deps / import errors | The `--directory` arg is what makes `uv` resolve the repo's venv and load `.env`. Don't drop it. |
-| Need the actual error | `tail -n 30 -f ~/Library/Logs/Claude/mcp*.log` — `mcp-server-wzrd.log` is this server's stderr. Or reproduce outside Desktop by running the config's `command` + `args` verbatim in a terminal. |
-
-> **Don't use Settings → Connectors → Add custom connector for this.** That dialog is for *remote* servers and rejects anything not `https` ("URL must start with 'https'"), so a local `http://localhost:8787/mcp` can't go there. If you ever must point Desktop at an HTTP endpoint, use `npx -y mcp-remote <url> --transport http-only` as the `command`.
-
-Environment (`.env` is loaded automatically): `GEMINI_API_KEY` for `nano_banana` (Google direct; `VERTEX_API_KEY` is the fallback), `PIKA_API_KEY` for `pika_h3_image_to_video`, `FAL_KEY` for the kling tools, `WZRD_PROJECT` for the show agents work on headless, `WZRD_PROJECTS_ROOT` / `WZRD_MEDIA_ROOT` to move the show folders and the media library. See `.env.example`.
+| `wzrd-app/` | the VJ desk: `src/` React UI, `src-tauri/` the Rust host. [README](wzrd-app/README.md) |
+| `render-core/` | the engine and its WGSL (`src/shaders/`). [README](render-core/README.md) |
+| `wzrd/` | the Python image/video toolkit |
+| `wzrd_mcp/` | the agent server: tools, skills, the media library |
+| `library/` | shipped content: effects, MIDI controller templates, prompt templates, recipes |
+| `crowd/` | an optional add-on where an audience sends ideas from their phones (needs its own hosting; not covered here) |
+| `docs/reference/` | how each part works, in depth (written for the agents that build WZRD, but readable) |
 
 ## License
 

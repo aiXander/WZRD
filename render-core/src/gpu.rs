@@ -224,8 +224,11 @@ pub struct LayerParamsGpu {
     pub bypass: f32,
     /// The layer's blend's alpha handling, [`crate::scene::BlendMode::alpha_code`].
     pub blend_alpha: f32,
-    /// WGSL aligns the next field (an array of vec4) to 16 bytes.
-    pub _pad_bypass: [f32; 2],
+    /// Seamless loops (`ClipWindow::seam`): how far the image's end has
+    /// cross-faded into its start (binding 7), and the same for a clip fade's
+    /// outgoing image (binding 16); 0 = no second read. Also pads the next
+    /// field (an array of vec4) to the 16 bytes WGSL aligns it to.
+    pub seam: [f32; 2],
     /// shader-memory D1: integrated dials, parallel to `params_f` (`i_param`).
     pub params_i: [[f32; 4]; MAX_SCALAR_PARAMS / 4],
     /// shader-memory K4: the uv rect the layer's memory covers (`sample_feedback`).
@@ -323,7 +326,7 @@ impl LayerParamsGpu {
             sdf: [0.0; 4],
             bypass: 0.0,
             blend_alpha: 0.0,
-            _pad_bypass: [0.0; 2],
+            seam: [0.0; 2],
             params_i: [[0.0; 4]; MAX_SCALAR_PARAMS / 4],
             layer_box: [0.0, 0.0, 1.0, 1.0],
             memory_meta: [0; 4],
@@ -1830,7 +1833,10 @@ pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::Bin
             sampler_entry(5),
             // 6: a clip fade's outgoing image (1×1 dummy when none is fading)
             texture_entry(6, D2, true),
-            // 7 (the old depth map) folded into 11.
+            // 7: the image's seamless-loop start (`ClipWindow::seam`; the 1×1 dummy without one),
+            // 16: the same for 6
+            texture_entry(7, D2, true),
+            texture_entry(16, D2, true),
             // 8: the layer's memory (shader-memory K2; the 1×1 dummy without one)
             texture_entry(8, D2, true),
             // 9: the layer's bake, `fn prepare` (shader-memory P1; the 1×1 dummy without one)
@@ -1852,13 +1858,17 @@ pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::Bin
 }
 
 /// A pass's per-layer state textures (shader-memory): binding 8 its memory, 9 its
-/// bake, 10 its slots, 14 its soft image. `None` binds the matching 1×1 dummy.
+/// bake, 10 its slots, 14 its soft image; and its images' seamless-loop starts,
+/// 7 (the image's) and 16 (a clip fade's outgoing one). `None` binds the
+/// matching 1×1 dummy.
 #[derive(Clone, Copy, Default)]
 pub struct PassTextures<'a> {
     pub feedback: Option<&'a wgpu::TextureView>,
     pub prepared: Option<&'a wgpu::TextureView>,
     pub slots: Option<&'a wgpu::TextureView>,
     pub soft: Option<&'a wgpu::TextureView>,
+    pub image_seam: Option<&'a wgpu::TextureView>,
+    pub image_from_seam: Option<&'a wgpu::TextureView>,
 }
 
 /// The layer bind group: shared mask atlas + frame state, the pass's own
@@ -1953,6 +1963,14 @@ fn bind_group_over(
                 resource: wgpu::BindingResource::TextureView(
                     image_from.unwrap_or(&gpu.dummy_image_view),
                 ),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(state.image_seam.unwrap_or(&gpu.dummy_image_view)),
+            },
+            wgpu::BindGroupEntry {
+                binding: 16,
+                resource: wgpu::BindingResource::TextureView(state.image_from_seam.unwrap_or(&gpu.dummy_image_view)),
             },
             wgpu::BindGroupEntry {
                 binding: 8,
