@@ -2,7 +2,7 @@
 
 ## 1. Mission
 
-WZRD is an **additive** projection-mapping system: only the regions that change get light; everything else stays dark and merges with the physical surface. Three cooperating parts:
+WZRD is an **AI-native VJ tool for projection mapping**: a Resolume-style realtime engine with full operator control, plus an MCP server through which an agent sees the show and works in it (hosted generators, shader authoring, scene edits), on a show built from one photo of the surface (regions, depth, conditioning maps). Three cooperating parts:
 
 - **Python toolkit** (`wzrd/` + `wzrd_mcp/`) — turns photos of a surface into a show (crop, segment, regions, pack) and, through the MCP server, gives agents the generators (images, video, textures) and the engine-authoring tools.
 - **Rust engine** (`render-core/`) — a wgpu compositor that plays a show on a projector: headless from `scene.json` with WGSL hot-reload, or in-process inside the app.

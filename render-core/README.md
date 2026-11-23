@@ -1,6 +1,6 @@
 # render-core
 
-WZRD's realtime additive projection-mapping engine.
+WZRD's realtime VJ engine for projection mapping.
 
 A playable, audio-reactive engine that runs with or without a UI process.
 Authors and agents express creativity by writing **WGSL** (inline in

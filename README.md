@@ -1,22 +1,47 @@
-# WZRD — Additive Projection Mapping
+# WZRD — an AI-native VJ tool for projection mapping
 
-WZRD is a VJ tool for projection mapping where **only the parts that change get light**. Everything else stays black, and black from a projector is no light at all, so the real surface shows through and the animation looks like it lives *on* the objects: a curtain that burns, speakers that pulse, a plant that grows light.
+WZRD is a VJ tool in the spirit of Resolume, built to be played by a human operator **and** an AI agent at the same time. At its core is a realtime engine written in Rust, driven from a full operator desk. Beside it runs an MCP server that lets an agent see what is on the wall, generate new material for it, write shaders, and edit the show with you.
 
 ![The Show room: the wall preview, clip decks per layer, masters and the FX stack](assets/screenshots/show-room.webp)
 
-It has three cooperating parts:
+## What makes WZRD different
 
-1. **The app** (`wzrd-app/`, Tauri + React) is a Resolume-style VJ desk: clip decks per layer, an FX stack, masters, BPM, and a draft ("cue") next to the wall ("live") so you prepare the next look while the projector plays the current one.
-2. **The engine** (`render-core/`, Rust + wgpu) composites the show on the projector at 60 Hz: masked regions, audio-reactive WGSL effects that hot-reload on save, HAP/DXV clip playback. The app runs it in-process; it also runs headless from a `scene.json`.
-3. **The toolkit + agent server** (`wzrd/` + `wzrd_mcp/`, Python) turns photos of a surface into a show (crop, segment into regions, depth), and through an MCP server gives an AI agent (Claude Code, Claude Desktop, any MCP client) image and video generators and the tools to write scenes and shaders against the running engine.
+### A realtime engine with full operator control
 
-**Show setup** walks you from a photo of your surface to a playable show. Regions come from a segmentation map you can name, merge, split and fix:
+The engine (`render-core/`, Rust + wgpu) composites the show at 60 Hz: each region of the surface is its own layer, with HAP/DXV clip playback, audio-reactive WGSL effects that hot-reload on save, and 100+ shipped effects and generators. The desk (`wzrd-app/`, Tauri + React) has what you expect from a VJ tool: clip decks per layer, an FX stack, masters, BPM, MIDI controller mapping, and a draft ("cue") beside the wall ("live"), so you build the next look while the projector plays the current one. Everything works without an agent; the agent is an extra pair of hands, never a dependency. The engine also runs headless from a `scene.json`.
+
+### An agent that sees the show and works in it
+
+The MCP server (`wzrd_mcp/`, the **hub**) connects Claude Code, Claude Desktop or any MCP client to the show open in the app. Through it the agent can:
+
+- **See.** Read the scene (regions, layers, effects, live audio values), and look at any clip, shader, layer or the whole draft as a contact sheet, optionally simulated on the photographed surface to judge how the light lands on the real materials.
+- **Write shaders.** Author new WGSL effects and generators that load straight into the running engine. Every edit comes back with compile diagnostics, a GPU-cost verdict and a thumbnail, so the agent iterates until it looks right. Finished shaders land in the operator's effect picker.
+- **Edit the show.** Add layers, tune dials, name and group regions, all on the draft. Going live stays the operator's act: the wall only changes when you press **TAKE**.
+- **Deliver.** Generated clips arrive as NEW tiles in a deck, ready to fire.
+
+How to do each job well (prompt formulas, shader conventions, story and character workflows) lives in skills the agent loads on demand.
+
+### Generative models, wired in
+
+The agent drives hosted generators through the same server. Each needs its own API key ([API keys](#3-api-keys-optional)):
+
+- **Nano Banana** (Google Gemini): keyframes painted onto the surface photo, and the segmentation maps show setup starts from.
+- **Kling** (via FAL) and **Pika**: image → video, to turn keyframes into a story or a creature moving across the surface.
+- **TextureFlow**: abstract looping textures, region fills and light that grows across the surface, shaped by the surface's own maps.
+
+Free local tools work alongside them: cutting a generated clip down to just the light it adds, a character that walks the surface and passes behind nearer parts, and phone photos of drawings mapped back onto the spot where they were drawn.
+
+### Show setup: one photo in, a mapped show out
+
+The **Show setup** wizard starts from a single photo of the projection surface and builds everything the shaders and generators use. An AI segmentation map splits the surface into regions you name, merge, split and fix; each region is a target for layers and clips:
 
 ![Show setup, Regions step: the surface split into named regions (background, cloth, speakers, plant)](assets/screenshots/setup-regions.webp)
 
-A depth model reads the surface's 3D shape, and four dials fit the depth and relief maps that effects like parallax, raking light and edge glows use:
+A depth model (Apple's Depth Pro 2, or MoGe-3) reads the surface's 3D shape, and four dials fit it into a depth map and a relief map:
 
 ![Show setup, Depth step: the depth map, the relief map and the range histogram](assets/screenshots/setup-depth.webp)
+
+From the regions and depth, WZRD derives about fifteen **conditioning maps** of the surface: edges and line art, region outlines and distance fields, surface normals, depth contours, fine relief, how much light each spot reflects, and orders in which light can grow across it. Shaders read every one of them at runtime, so an effect can run parallax off the depth, rake light across the relief, trace lines along real edges or grow light through the regions. The generators take the same maps as input (`map:<id>`), so generated content follows the surface's shapes. The same steps also run as standalone Python modules (`wzrd/`).
 
 ---
 
@@ -126,7 +151,7 @@ The agent server (the **hub**) runs on `http://127.0.0.1:8787/mcp`. The app star
 - **Claude Code:** the repo's `.mcp.json` registers it, so a Claude Code session opened in this folder connects as soon as the hub is up (if you started Claude first: `/mcp` → reconnect). Any other MCP client: point it at the same URL (Streamable HTTP).
 - **Claude Desktop:** speaks stdio and spawns the server itself; see [Connecting Claude Desktop](#connecting-claude-desktop).
 
-What the agent can do: generate keyframes and clips fitted to the surface, render looping textures, animate a story or a walking character across the regions, write and tune WGSL effects, and edit the **draft** (the design leg) of the running engine. Going live stays a human act: the agent's work shows in the Show room's preview, the wall is untouched until you hit **TAKE**, and agent edits reach `scene.json` only when you click **✦ AI edit · ADOPT** in the top bar. Finished clips and shaders land as NEW tiles in a deck and in the effect picker; the agent never reorders or removes yours.
+The agent's edits go to the **draft** (the design leg): they show in the Show room's preview, the wall is untouched until you hit **TAKE**, and they reach `scene.json` only when you click **✦ AI edit · ADOPT** in the top bar. Finished clips and shaders land as NEW tiles in a deck and in the effect picker; the agent never reorders or removes yours.
 
 | Say | Tool | What comes back |
 |---|---|---|
