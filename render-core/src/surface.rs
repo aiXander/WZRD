@@ -11,7 +11,8 @@
 //!   (`rgb = v·w, a = w`, `w = 0.02 + 0.98 × region union`) so a blurred read is a
 //!   normalized blur; layer 2 = (depth, structure tensor of the lit crop's log luma
 //!   in doubled-angle form `(gxx − gyy, 2gxy, gxx + gyy)`), so its mips are the
-//!   Gaussian-smoothed tensor at every scale.
+//!   Gaussian-smoothed tensor at every scale; layer 3 = (relief, 0, 0, 0), the
+//!   pack's signed fine relief (`relief.png`), zeros without one.
 //! - **The conditioning maps** (binding 12, S2): `Rgba8Unorm` array, one layer per
 //!   catalog index (`library/conditioning_maps.json`), loaded from the show's
 //!   `conditioning/` folder by its index `maps.json` only when that names the pack
@@ -49,11 +50,15 @@ pub const INDEX_FILE: &str = "maps.json";
 /// setup adds it once its depth job lands, possibly after the pack was built,
 /// and a plan build is the moment that notices (the manifest is read at boot).
 pub const DEPTH_FILE: &str = "depth.png";
+/// The pack's relief map, by the same convention as [`DEPTH_FILE`]: 16-bit grey,
+/// signed (`u16 / 65535 · 2 − 1`, 32768 = flat), the wall's fine relief against a
+/// local smooth base (+ proud of the wall, − recessed).
+pub const RELIEF_FILE: &str = "relief.png";
 
 pub const BUNDLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const CONDITIONING_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const SDF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
-const BUNDLE_LAYERS: u32 = 3;
+const BUNDLE_LAYERS: u32 = 4;
 
 #[derive(Debug, Deserialize)]
 pub struct CatalogMap {
@@ -104,12 +109,13 @@ fn stamp(path: &Path) -> Stamp {
     (path.to_path_buf(), std::fs::metadata(path).and_then(|m| m.modified()).ok())
 }
 
-/// What the wall bundle is made from (the pack's photos, depth map and masks).
+/// What the wall bundle is made from (the pack's photos, depth + relief maps and masks).
 #[derive(Debug, Clone)]
 pub struct BundleInputs {
     lit: Option<PathBuf>,
     dark: Option<PathBuf>,
     depth: Option<PathBuf>,
+    relief: Option<PathBuf>,
     masks: Vec<PathBuf>,
     width: u32,
     height: u32,
@@ -126,11 +132,12 @@ impl BundleInputs {
         let lit = file(m.surface_lit.as_ref()).or_else(|| file(m.surface.as_ref()));
         // The dark photo exists only beside a lit crop: a pack with one photo has no other.
         let dark = file(m.surface_lit.as_ref()).and_then(|_| file(m.surface.as_ref()));
-        let depth = Some(pack.pack_dir.join(DEPTH_FILE)).filter(|p| p.is_file());
+        let beside = |name: &str| Some(pack.pack_dir.join(name)).filter(|p| p.is_file());
         Self {
             lit,
             dark,
-            depth,
+            depth: beside(DEPTH_FILE),
+            relief: beside(RELIEF_FILE),
             masks: pack.mask_paths(),
             width: pack.atlas_width,
             height: pack.atlas_height,
@@ -139,7 +146,7 @@ impl BundleInputs {
     }
 
     pub fn key(&self) -> BundleKey {
-        let files = [&self.lit, &self.dark, &self.depth].map(|p| p.as_deref().map(stamp));
+        let files = [&self.lit, &self.dark, &self.depth, &self.relief].map(|p| p.as_deref().map(stamp));
         BundleKey(files.into_iter().collect(), (self.width, self.height))
     }
 }
@@ -165,6 +172,7 @@ pub struct BundleFlags {
     pub loaded: bool,
     pub dark: bool,
     pub depth: bool,
+    pub relief: bool,
     /// The lit crop's linear luminance under the regions (`gpu::wall_luma`).
     pub wall_luma: f32,
 }
@@ -190,6 +198,17 @@ fn open_rgba(path: &Path, w: u32, h: u32) -> Result<image::RgbaImage> {
     } else {
         image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
     })
+}
+
+/// A 16-bit grey map (depth, relief) at the canvas size, as 0..1.
+fn open_grey16(path: &Path, w: u32, h: u32) -> Result<Vec<f32>> {
+    let g = image::open(path).with_context(|| format!("opening {}", path.display()))?.into_luma16();
+    let g = if g.dimensions() == (w, h) {
+        g
+    } else {
+        image::imageops::resize(&g, w, h, image::imageops::FilterType::Triangle)
+    };
+    Ok(g.into_raw().into_iter().map(|v| v as f32 / 65535.0).collect())
 }
 
 fn open_grey(path: &Path, w: u32, h: u32) -> Result<Vec<u8>> {
@@ -305,24 +324,14 @@ pub fn bake_bundle(inputs: &BundleInputs) -> Result<BundleBaked> {
         },
         None => None,
     };
-    let depth: Option<Vec<f32>> = match &inputs.depth {
-        Some(p) => match image::open(p) {
-            Ok(img) => {
-                let g = img.into_luma16();
-                let g = if g.dimensions() == (w, h) {
-                    g
-                } else {
-                    image::imageops::resize(&g, w, h, image::imageops::FilterType::Triangle)
-                };
-                Some(g.into_raw().into_iter().map(|v| v as f32 / 65535.0).collect())
-            }
-            Err(e) => {
-                log::warn!("depth map {}: {e:#}", p.display());
-                None
-            }
-        },
-        None => None,
+    // A map that fails to open reads absent (0, its flag off); the rest still bakes.
+    let grey16 = |path: &Option<PathBuf>| {
+        let p = path.as_ref()?;
+        open_grey16(p, w, h).inspect_err(|e| log::warn!("surface reads: {e:#}")).ok()
     };
+    let depth = grey16(&inputs.depth);
+    // Signed: 32768 is flat wall.
+    let relief: Option<Vec<f32>> = grey16(&inputs.relief).map(|r| r.into_iter().map(|v| v * 2.0 - 1.0).collect());
     // The region union, the photo layers' blur weight.
     let mut union = vec![0u8; n];
     for path in &inputs.masks {
@@ -357,13 +366,18 @@ pub fn bake_bundle(inputs: &BundleInputs) -> Result<BundleBaked> {
         loaded: lit8.is_some(),
         dark: dark.is_some(),
         depth: depth.is_some(),
+        relief: relief.is_some(),
         wall_luma: lit8.as_ref().map_or(crate::wall_model::DEFAULT_WALL_LUMA, |img| crate::gpu::wall_luma(img.as_raw(), w, h, &inputs.coverage)),
     };
-    let layers = vec![
+    let mut layers = vec![
         (0, mip_bytes(weighted(&lit), w, h, &f16_texel)),
         (1, mip_bytes(weighted(dark.as_deref().unwrap_or(&lit)), w, h, &f16_texel)),
         (2, mip_bytes(geo, w, h, &f16_texel)),
     ];
+    // Without a relief map layer 3 stays as created: zeros.
+    if let Some(r) = relief {
+        layers.push((3, mip_bytes(r.into_iter().map(|v| [v, 0.0, 0.0, 0.0]).collect(), w, h, &f16_texel)));
+    }
     Ok(BundleBaked {
         key,
         layers: Layers { width: w, height: h, mips: mip_count(w, h), bytes_per_texel: 8, layers },
@@ -752,7 +766,7 @@ impl SurfaceGpu {
             && self.landing.is_empty()
     }
 
-    /// Make the bundle follow the pack's photos + depth map: re-baked when one of
+    /// Make the bundle follow the pack's photos + depth and relief maps: re-baked when one of
     /// them changed on disk (checked at every plan build and when `maps.json` moves:
     /// the hub rewrites the index right after a depth map lands).
     pub fn ensure_bundle(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pack: &LoadedPack) {
@@ -927,11 +941,12 @@ impl SurfaceGpu {
                 self.flags.bundle = baked.flags;
                 self.version += 1;
                 log::info!(
-                    "surface bundle landed ({}×{}, dark photo {}, depth {})",
+                    "surface bundle landed ({}×{}, dark photo {}, depth {}, relief {})",
                     baked.layers.width,
                     baked.layers.height,
                     baked.flags.dark,
-                    baked.flags.depth
+                    baked.flags.depth,
+                    baked.flags.relief
                 );
                 true
             }

@@ -1222,11 +1222,11 @@ fn pessimistic_frame_state(frame_idx: u32, w: u32, h: u32) -> FrameStateGpu {
         onset_low: 1.0,
         onset_mid: 1.0,
         onset_high: 1.0,
-        // Every surface read takes its tapping branch: all maps, both photos, depth.
+        // Every surface read takes its tapping branch: all maps, both photos, depth, relief.
         depth_bound: 1.0,
         dt: 1.0 / 60.0,
         resolution: [w as f32, h as f32, 0.0, 0.0],
-        surface_flags: [u32::MAX, 1, 1, 0],
+        surface_flags: [u32::MAX, 1, 1, 1],
         wall: [0.18, 2.5, 1.0, 0.0],
     }
 }

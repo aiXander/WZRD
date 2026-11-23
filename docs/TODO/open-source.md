@@ -10,7 +10,7 @@
   `scripts/google_nb_probe.py`), Xander's Tailscale IP + ssh alias in `.env.example` comments, `rednax-beast` in
   `hubMock.ts`, the 3090 ETA samples file. No keys found in git history (pattern scan, not exhaustive: run
   `gitleaks` before going public). The WZRD repo is private; `textureflow-lab` is private;
-  `Realtime_PyAudio_FFT` (audio server, `rust-engine` branch) is public.
+  `Realtime_PyAudio_FFT` (audio server, both engines on `master`) is public.
 - **Engine is portable in fact, not only by rule:** `render-core` `cargo check --release` passes for
   `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. Never built, linked or run there.
 - **App shell (`wzrd-app/src-tauri`) unverified off macOS.** Cross-check from a Mac fails only on GTK / SQLite C build

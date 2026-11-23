@@ -1239,7 +1239,7 @@ async def build_pack(
         masks_dir=str(masks_dir), output_dir=str(pack_dir), surface=surf_path, tags=rekeyed,
         projector_resolution=projector_resolution, source_capture=src_path, canny=cny_path,
         feather_px=feather_px, include_background=include_background, mask_frame=size,
-        surface_lit=lit_path, depth=_crop_depth(lit_path),
+        surface_lit=lit_path, **_crop_depth(lit_path),
     )
     _carry_groups(pack_dir, pack, prior_groups)
     maps = await asyncio.to_thread(_refresh_maps, pack_dir)
@@ -1275,30 +1275,84 @@ def _refresh_maps(pack_dir: Path) -> dict:
     return {"conditioning": str(out)}
 
 
-def _crop_depth(lit_path: Optional[str]) -> Optional[str]:
-    """The depth map show setup made of this crop (`<run>_depth.png` beside
-    `<run>_lit.png`), if it has landed yet: `estimate_depth` adds it to the pack
-    later otherwise."""
+def _crop_depth(lit_path: Optional[str]) -> dict:
+    """`build_pack`'s `depth` + `relief` for this crop: the maps show setup made of
+    it (beside `<run>_lit.png`: the tuned pair, or for a crop from before depth
+    tuning the model's own map), if they have landed yet. `estimate_depth` adds
+    them to the pack later otherwise."""
     if not lit_path:
-        return None
+        return {}
     from wzrd.depth import depth_path_for
+    from wzrd.depth_tune import outputs_for
 
-    cand = depth_path_for(lit_path)
-    return str(cand) if cand.is_file() else None
+    base = depth_path_for(lit_path)
+    tuned = outputs_for(base)
+    if tuned["depth"].is_file():
+        return {"depth": str(tuned["depth"]), "relief": str(tuned["relief"]) if tuned["relief"].is_file() else None}
+    return {"depth": str(base)} if base.is_file() else {}
+
+
+async def _apply_tuning(base: Path, dials: Optional[dict], show: str) -> dict:
+    """Tune the model's map *base* (`wzrd.depth_tune`: saved dials when *dials* is
+    None) and make the result the show's depth: pinned as `depth` + `relief` (the
+    model's map as `depth_model`), copied into every pack built from that crop, the
+    conditioning maps remade when the scene plays one of them."""
+    from wzrd import depth_tune
+    from wzrd.pack import attach_depth, packs_from_crop
+
+    from . import assets
+
+    res = await asyncio.to_thread(depth_tune.apply, project.project_dir(), base, dials)
+    for name, path in (("depth_model", str(base)), ("depth", res["depth"]), ("relief", res["relief"])):
+        await asyncio.to_thread(assets.pin, name, path, by="app", name=show)
+    crop = base.with_name(base.name.replace("_depth.png", "_lit.png"))
+    packs = await asyncio.to_thread(packs_from_crop, project.kind_dir(project.PACKS), crop) if crop.is_file() else []
+    for p in packs:
+        await asyncio.to_thread(attach_depth, p, res["depth"], None, res["relief"])
+    current = await asyncio.to_thread(_scene_pack)
+    plays = current is not None and current.resolve() in {p.resolve() for p in packs}
+    maps = await asyncio.to_thread(_refresh_maps, current) if plays else {}
+    return {**res, **maps, "packs": [str(p) for p in packs]}
+
+
+@tool(title="Tune depth map", tags={"surface"}, idempotent=True, app_only=True, project_arg=True)
+async def tune_depth(
+    near: Optional[float] = None,
+    far: Optional[float] = None,
+    flatten: float = 1.0,
+    detail: float = 0.03,
+    smooth: float = 0.3,
+    ctx: Optional[Context] = None,
+) -> dict:
+    """Show setup's depth dials, saved: remake the show's depth and relief maps from the depth model's map of its locked crop (wzrd/depth_tune.py; the model isn't run again). Writes `<run>_depth_tuned.png` + `<run>_relief.png` beside it, the dials to `depth_tuning.json`, pins `depth` + `relief`, and copies both into every pack built from that crop.
+
+    Args:
+        near: Nearer than this (offset from the wall's plane, the model map's units) is foreground: flattened into the wall. None = no cut.
+        far: Farther than this is background: no surface. None = no cut.
+        flatten: 0-1, how much of the wall's overall tilt is taken out of the depth map.
+        detail: The size that splits relief from the rest, as a fraction of the canvas height.
+        smooth: 0-1, edge-preserving smoothing of the model's noise.
+    """
+    from wzrd import depth_tune
+
+    base = await asyncio.to_thread(depth_tune.show_base, project.project_dir())
+    if base is None:
+        raise ToolError("this show has no depth map yet: lock in a crop in the Surface step first")
+    dials = {"near": near, "far": far, "flatten": flatten, "detail": detail, "smooth": smooth}
+    return {**await _apply_tuning(base, dials, project.active_project()), "show": project.active_project()}
 
 
 @tool(title="Depth map", tags={"surface"}, idempotent=True, render=True, app_only=True, project_arg=True)
 async def estimate_depth(image: str, out: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
-    """The surface's depth map (MoGe-3 Large, wzrd/depth.py): a 16-bit grey PNG at the crop's size, inverse depth with near = bright, 0 = no surface (sky, voids), normalised per show. Show setup starts it in the background when a crop is locked in.
+    """The surface's depth map (Depth Pro 2 L, wzrd/depth.py): a 16-bit grey PNG at the crop's size, inverse depth with near = bright, 0 = no surface (sky, voids), normalised per show. Show setup starts it in the background when a crop is locked in.
 
-    It reads the run's aligned ambient photo (`<run>_ambient.png`) when there is one (the room lit is a fairer picture of the shapes than the projector's white), else the crop. When done it pins the show's `depth` asset and copies the map into every pack built from this crop (`<pack>/depth.png`), where the engine reads it as `sample_depth` from its next plan build. First run per machine: minutes (packages + ~1.5 GB of weights); then ~25 s on an M2, under a minute on Linux/NVIDIA.
+    It reads the run's aligned ambient photo (`<run>_ambient.png`) when there is one (the room lit is a fairer picture of the shapes than the projector's white), else the crop. The model's map is then tuned with the show's depth dials (`tune_depth`; a new crop starts with its range open): the tuned depth map and the relief map are pinned as the show's `depth` + `relief` assets (the model's own as `depth_model`) and copied into every pack built from this crop (`<pack>/depth.png` + `relief.png`), where the engine reads them as `surface_depth` / `surface_relief` from its next plan build. A crop that is no longer the show's when the model finishes pins nothing. First run per machine: minutes (packages + ~1.4 GB of weights); then ~8 s on an M2.
 
     Args:
         image: The locked crop (`<run>_lit.png`).
         out: Exact output path (.png). Default: `<run>_depth.png` beside the crop.
     """
     from wzrd import depth as wdepth
-    from wzrd.pack import attach_depth, packs_from_crop
 
     from . import assets
 
@@ -1312,17 +1366,17 @@ async def estimate_depth(image: str, out: Optional[str] = None, ctx: Optional[Co
     jobs.submitted()
     ambient = Path(crop).with_name(wdepth.depth_path_for(crop).name.replace("_depth.png", "_ambient.png"))
     source = str(ambient) if ambient.is_file() else crop
-    log_progress("estimate_depth", f"MoGe-3 on {Path(source).name}")
+    log_progress("estimate_depth", f"depth model on {Path(source).name}")
     res = await asyncio.to_thread(wdepth.estimate_depth, source, dest)
     show = project.active_project()
-    await asyncio.to_thread(assets.pin, "depth", str(dest), by="app", name=show)
-    packs = await asyncio.to_thread(packs_from_crop, project.kind_dir(project.PACKS), crop)
-    for p in packs:
-        await asyncio.to_thread(attach_depth, p, dest)
-    current = await asyncio.to_thread(_scene_pack)
-    plays = current is not None and current.resolve() in {p.resolve() for p in packs}
-    maps = await asyncio.to_thread(_refresh_maps, current) if plays else {}
-    return {**res, **maps, "source": source, "show": show, "packs": [str(p) for p in packs],
+    # A crop locked in after this one started is the show's surface now: its own
+    # depth job pins; this map would not line up.
+    lit = (await asyncio.to_thread(assets.list_assets, show)).get("surface_lit") or {}
+    if lit.get("path") and Path(lit["path"]).resolve() != Path(crop).resolve():
+        return {**res, "source": source, "show": show, "packs": [], "superseded": True,
+                "_provenance": {"parent": {str(dest): source}}}
+    tuned = await _apply_tuning(Path(dest), None, show)
+    return {**res, **tuned, "model": str(dest), "source": source, "show": show,
             "_provenance": {"parent": {str(dest): source}}}
 
 

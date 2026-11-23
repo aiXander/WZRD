@@ -106,6 +106,8 @@ point is one sitting.
 | B43 | Operator window: in and out of fullscreen (2026-11-20) | ≈ 2 min | ⌃⌘F, the View menu item and the green button each enter and leave fullscreen, repeatedly; the projector keeps playing |
 | B44 | Stale knob overrides cleared at show open (2026-11-20) | ≈ 2 min | opening fey drops the `session.json` overrides of removed generator tiles and layers; the kept ones still hold their values |
 | B45 | Blurred reads: the `soft-reads` baseline, and a blurred effect in the app (2026-11-20) | ≈ 8 min | the perf gate records the `soft-reads` baseline on a quiet machine; a bloom on a clip layer sweeps without steps, stays in the clip's box and holds 60 Hz |
+| B46 | depth tuning (2026-11-23) | ≈ 8 min | show setup's Depth step works in the Tauri webview (drag, live pictures, lock-in), and the wall picks the tuned depth + relief up without a restart |
+| B47 | agent deck delivery (2026-11-23) | ≈ 4 min | an agent's tuned generator variations land as separate NEW tiles with their own pictures and play their own dials |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -387,7 +389,7 @@ Then in the app with `fey` open, over a raw WS on :9123 (`Rpc` from `scripts/fee
 
 **Why here:** each was measured windowless only (`render-core --still` cost on `fey`, `fx_video` films with audio pinned). Not reached: frame pacing and flash rate on a real swapchain, and `noiseResolve`'s kick ring under real decaying onsets (pinned onsets made its scramble cover the whole region).
 
-**Preconditions:** `projects/fx-bench` (scratch), a release build of `render-core`, the effects committed or present in `library/effects/`; for the last step the audio server (`cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server`) playing music with a clear kick.
+**Preconditions:** `projects/fx-bench` (scratch), a release build of `render-core`, the effects committed or present in `library/effects/`; for the last step the audio server (the app starts it; for a bare engine `cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start`) playing music with a clear kick.
 
 **Commands** (repo root, wrapped in `caffeinate -dims`):
 
@@ -407,7 +409,7 @@ Then, with music playing into the audio server: `render-core --scene` on a scrat
 
 **Why here:** measured windowless only (`render-core --still` on `fey`: ≈ 0.8 ms memory + 1.2–2.1 ms draw, full canvas: green), and with `trigger` Beat because `--still` pins onsets at 8 Hz. Not reached: the probe band, frame pacing on a real swapchain, and whether the kick's brightness swing (~1.56× mean in the stills at `background` 0.3) stays under the flash cap with real onsets.
 
-**Preconditions:** `projects/fey`, a release build of `render-core`, the audio server (`cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server`) playing music with a clear kick at ~125 bpm.
+**Preconditions:** `projects/fey`, a release build of `render-core`, the audio server (the app starts it; for a bare engine `cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start`) playing music with a clear kick at ~125 bpm.
 
 **Commands** (repo root, wrapped in `caffeinate -dims`):
 
@@ -467,7 +469,7 @@ With BAR quantize: cue clip 1 (⌥-click), press TAKE, and within the bar drag i
 
 **Why here:** measured windowless only: `render-core --still` on `fey` (a full-canvas layer costs what `videoClip` does), the app's probe (Bloom green, Reveal yellow, debug build), and 30 fps offscreen films through `check_flash` with synthetic audio (every play mode ≤ 1.5 flashes/s; Hit and Audio 0). Not reached: a real swapchain at 60 fps and real onsets.
 
-**Preconditions:** `projects/fey` with its growth maps (`conditioning/growth_*.png`, present since 2026-11-05), a release build of `render-core`, the audio server (`cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server`) playing music with a clear kick at ~125 bpm.
+**Preconditions:** `projects/fey` with its growth maps (`conditioning/growth_*.png`, present since 2026-11-05), a release build of `render-core`, the audio server (the app starts it; for a bare engine `cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start`) playing music with a clear kick at ~125 bpm.
 
 **Commands** (repo root, wrapped in `caffeinate -dims`):
 
@@ -949,6 +951,38 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Results:** _(filled by the runner)_
 
 **After the run:** commit the baseline; a fail goes in `docs/TODO/backlog.md`; delete this block and its row.
+
+### B46 — Show setup's Depth step in the app (2026-11-23)
+
+**Owner:** depth tuning (`docs/reference/mcp-server.md` "Depth tuning", `operator-ui.md` Surface row). **Duration:** ≈ 8 min.
+
+**Preconditions:** show `pannenhuis` (has `depth_tuning.json` and a pack with `depth.png` + `relief.png`); `scripts/wzrd build`.
+
+**Commands:** start the app on `pannenhuis` with `WZRD_OUTPUT=window`; put **Parallax** (`surfaceWarp`) on a clip layer. Open ⚙ Setup → **Depth**. Drag the Range track's right handle to about the middle and the left one to about a third, move Relief size, flip Lit / In-out, visit Segmentation and come back, **Lock in this depth**. Then, in Surface, **Lock in this crop** once and go to Depth; in Regions, change a label and **Build & open**.
+
+**Pass criteria:** the handles follow the pointer in the Tauri webview and both pictures update while dragging (no visible lag, no `ui-stall:` line); the footer names the cut shares; the dials survive the visit to Segmentation; after lock-in setup closes, the engine log prints `surface bundle landed (… depth true, relief true)` without a restart and Parallax on the output window changes (the tree stops moving apart from the wall); after the crop lock-in the Depth step shows "The depth model is reading the crop…" and then the pictures, with flatten / detail / smooth as saved and the range open; Build & open ends on the Depth step with the show open.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** delete this block and its runbook row.
+
+### B47 — Tuned generator tiles from an agent (2026-11-23)
+
+**Owner:** agent deck delivery (`docs/reference/mcp-server.md` "Agent shelves", `wzrd_mcp/shelf_tools.py`). **Duration:** ≈ 4 min.
+
+**Preconditions:** show `fey` open in the app (`scripts/wzrd build`, `WZRD_OUTPUT=window`); the hub up on `127.0.0.1:8787`; the library generator `scanBloom`.
+
+**Commands** (repo root): file two variations and a duplicate into a new agent deck:
+
+    curl -s 127.0.0.1:8787/api/tool -H 'content-type: application/json' -d '{"tool":"add_to_deck","project":"fey","args":{"topic":"afk variations","items":[{"effect":"scanBloom","params":{"speed":0.1,"ink":"#ff3010"}},{"effect":"scanBloom","params":{"speed":1.5,"ink":"#30a0ff"}},{"effect":"scanBloom","params":{"speed":0.1,"ink":"#ff3010"}}]}}'
+
+Then open the `agent_afk_variations` deck tab and screenshot it; click the first tile's bottom strip (cue), screenshot the preview, then the second's.
+
+**Pass criteria:** the reply has 2 `added` and 1 `skipped` ("already in deck"); within ~2 s the tab shows two NEW tiles side by side with *different* pictures (red-ish vs blue-ish), not the shader's shared preview; cueing each plays it at its own speed and ink (slow red vs fast blue); no `ui-stall:` line.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** delete the `agent_afk_variations` deck in the app; a fail goes in `docs/TODO/backlog.md`; delete this block and its runbook row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

@@ -74,7 +74,7 @@ OUTPUT pill; `WZRD_OUTPUT=window` or `WZRD_OUTPUT=display:<idx>` (older:
 in (crash-containment test hook).
 
 The shell starts the audio feature server at every boot (the Rust binary in a
-`Realtime_PyAudio_FFT` checkout, FFT off) without opening its page; `WZRD_AUDIO=0`
+`Realtime_PyAudio_FFT` checkout, `engine/target/release/audio-server --no-fft`, built first) without opening its page; `WZRD_AUDIO=0`
 opts out. The TopBar **Audio** lamp starts it if it isn't running and opens its page
 in a new tab of the default browser. A server the app started is killed with it. Finding the checkout:
 `WZRD_AUDIO_DIR`, else the folder linked from the lamp's popover (`audio_server_dir`

@@ -61,9 +61,9 @@ function MissingHelp({ settingsPath, linkError, busy, onChoose }: { settingsPath
         <p>Beats and levels come from a separate app that isn't on this machine yet, or that WZRD can't find.</p>
         <ol className="list-decimal pl-4 space-y-1.5">
           <li>
-            Clone <Link href={REPO_URL}>github.com/aiXander/Realtime_PyAudio_FFT</Link> on its Rust branch:
+            Clone <Link href={REPO_URL}>github.com/aiXander/Realtime_PyAudio_FFT</Link>:
             <code className="num block mt-1 text-[10px] text-fg2 break-all select-text">
-              git clone -b rust-engine {REPO_URL}
+              git clone {REPO_URL}
             </code>
           </li>
           <li>

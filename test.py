@@ -575,7 +575,8 @@ def test_pack():
     from wzrd import conditioning
     cond_out = os.path.join("render-core", "perf", "scenes", "surface", conditioning.FOLDER)
     written = conditioning.refresh(pack_dir, cond_out)
-    assert set(written) == set(conditioning.MAPS), sorted(set(conditioning.MAPS) - set(written))
+    # The fixture has a depth map and no relief map (wzrd.depth_tune): every map but that one.
+    assert set(written) == set(conditioning.MAPS) - {"depth_relief"}, sorted(set(conditioning.MAPS) - set(written))
     index = json.load(open(os.path.join(cond_out, conditioning.INDEX)))
     assert index["maps"] == list(written), index
 
@@ -608,16 +609,13 @@ def test_conditioning():
     assert sorted(indices) == list(range(len(indices))), f"catalog indices not unique + contiguous: {indices}"
     assert all(set(e) <= {"id", "index", "what", "retired", "source"} for e in conditioning.CATALOG)
     assert all(e.get("source") in (None, "show") for e in conditioning.CATALOG)
-    # Skills `shader-craft` (how a shader reads each map, in its surface reference) and
-    # `textureflow` (what a generator uses it for) each carry a "which map for which job"
-    # table: one row per live catalog map, in the same order.
+    # Skill `shader-craft` says how a shader reads each map (its surface reference):
+    # one row per live catalog map.
     def map_rows(doc):
         from pathlib import Path
         text = (Path(__file__).parent / "wzrd_mcp" / "skills" / doc).read_text()
         return [ln for ln in text.splitlines() if ln.startswith("| `") and "`" in ln[3:] and ln.split("`")[1] in {e["id"] for e in conditioning.CATALOG}]
     rows = map_rows("shader-craft/references/surface.md")
-    ids = lambda rs: [r.split("`")[1] for r in rs]
-    assert ids(rows) == ids(map_rows("textureflow/SKILL.md")), "the two skills' map tables list different maps"
     live = [e["id"] for e in conditioning.CATALOG if not e.get("retired") and e.get("source") != "show"]
     assert sorted(r.split("`")[1] for r in rows) == sorted(live), f"map table rows vs catalog: {[r.split('`')[1] for r in rows]} vs {live}"
     live = [e["id"] for e in sorted(conditioning.CATALOG, key=lambda e: e["index"]) if not e.get("retired") and e.get("source") != "show"]
@@ -642,7 +640,7 @@ def test_conditioning():
     # the depth.png the bench fixture puts in the pack).
     written = conditioning.write_maps(pack_dir, out, depth=os.path.join(out, "no_depth.png"))
     depth_maps = {"surface_mask", "depth_normals", "depth_contours"}
-    assert set(written) == set(conditioning.MAPS) - depth_maps, sorted(written)
+    assert set(written) == set(conditioning.MAPS) - depth_maps - {"depth_relief"}, sorted(written)
     for mid, path in written.items():
         assert Image.open(path).size == size, f"{mid} is not at the canvas size"
     w, h = size
@@ -941,6 +939,59 @@ def test_sheets():
     except ValueError as e:
         assert "corner squares" in str(e)
     print("  sheets: squared within 3 px (upside down, flat and bowed), printed lines out, black ink lit, thin pen whole, non-sheet refused")
+
+
+def test_depth_tune():
+    """Depth tuning on a synthetic tilted wall with a ledge, a recess, a foreground blob and a far
+    strip: the range cuts both (foreground flattened into the wall, background no surface),
+    Flatten takes the tilt out, relief is signed, and `apply` writes 16-bit maps the saved dials
+    reproduce (a new crop's range starts open)."""
+    import json
+    import cv2
+    import numpy as np
+    from wzrd import depth_tune as dt
+
+    h, w = 180, 320
+    yy, xx = np.mgrid[0:h, 0:w]
+    wall = 0.35 + 0.25 * xx / w                     # tilted: nearer on the right
+    base = wall.copy()
+    base[60:66, 40:200] += 0.02                     # a ledge, proud
+    base[110:116, 40:200] -= 0.02                   # a joint, recessed
+    blob = (yy - 90) ** 2 + (xx - 260) ** 2 < 25 ** 2
+    base[blob] = wall[blob] + 0.3                   # a tree in front
+    base[:, :24] = wall[:, :24] - 0.25              # the street behind
+    base[:12] = 0                                   # sky
+    base = np.clip(base, 0, 1).astype(np.float32)
+
+    t = dt.Tuner(base)
+    cut = {"near": 0.15, "far": -0.12, "flatten": 1.0, "smooth": 0.0}
+    m = t.maps(cut)
+    assert m["near"][blob].all() and m["far"][20:, :20].all() and not m["near"][100, 100]
+    assert (m["depth"][:10] == 0).all() and (m["depth"][20:, :20] == 0).all(), "sky and cut background are no surface"
+    flat = m["depth"][140:170, 60:230]
+    assert flat.min() > 0 and float(np.ptp(flat)) < 0.05, f"flattened wall still tilts: {np.ptp(flat)}"
+    assert abs(float(m["depth"][90, 260]) - float(m["depth"][90, 215])) < 0.05, "cut foreground should sit at the wall"
+    assert float(np.ptp(t.maps({**cut, "flatten": 0.0})["depth"][150, 60:230])) > 0.3, "flatten 0 keeps the tilt"
+    r = m["relief"]
+    assert r[63, 120] > 0.5 and r[113, 120] < -0.5 and abs(r[150, 120]) < 0.1 and r[90, 260] == 0, \
+        (r[63, 120], r[113, 120], r[150, 120], r[90, 260])
+
+    show = _result_dir("depth_tune")
+    model = os.path.join(show, "run1_depth.png")
+    cv2.imwrite(model, np.round(base * 65535).astype(np.uint16))
+    res = dt.apply(show, model, cut)
+    relief = cv2.imread(res["relief"], cv2.IMREAD_UNCHANGED)
+    assert relief.dtype == np.uint16 and relief[90, 260] == 32768 and relief[63, 120] > 49000
+    assert cv2.imread(res["depth"], cv2.IMREAD_UNCHANGED).dtype == np.uint16
+    saved = dt.saved_dials(show, model)
+    assert saved["near"] == 0.15 and saved["smooth"] == 0.0
+    again = dt.saved_dials(show, os.path.join(show, "run2_depth.png"))
+    assert again["near"] is None and again["far"] is None and again["smooth"] == 0.0, "a new crop's range starts open"
+    try:
+        dt.apply(show, res["depth"])
+        raise AssertionError("tuned a tuned map")
+    except ValueError:
+        pass
 
 
 def test_walker():
@@ -1987,7 +2038,7 @@ for i, t in enumerate(arg("--at").split(",")):
             (one,) = json.loads(log.read_text())["scene"]["layers"]
             assert one["effect"] == "grade" and one["params"]["image"]["clip"] == str(still.resolve()), one
 
-            for ref, args, why in (("effect:grade", {}, "Pass clip="), ("layer:nope", {}, "no design layer"),
+            for ref, args, why in (("effect:grade", {}, "Pass clip="), ("layer:nope", {}, "has the id or name"),
                                    ("effect:grade", {"clip": str(clip)}, "make_playable"),
                                    ("layer:fx", {"clip": str(still)}, "none in paths"),
                                    ("layer:fx", {"params": {"speed": 2}}, "none in paths"),
@@ -3191,8 +3242,21 @@ def _agent_shelves():
     from wzrd_mcp import jobs, library, project, shelf_tools
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_shelf_"))
+    seen = tmp / "rendered.json"  # what the fake engine was asked to draw for a tile's picture
+    fake = tmp / "render-core"
+    fake.write_text(f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+from PIL import Image
+a = sys.argv[1:]
+out = Path(a[a.index("--out") + 1]); out.mkdir(parents=True)
+Path({str(seen)!r}).write_text(Path(a[a.index("--scene") + 1]).read_text())
+Image.new("RGB", (64, 32), (255, 120, 0)).save(out / "s.jpg")
+(out / "still.json").write_text(json.dumps({{"ok": True, "stills": [{{"at": 4.0, "path": str(out / "s.jpg")}}]}}))
+""")
+    fake.chmod(0o755)
     env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"), WZRD_PROJECT=None,
-               WZRD_EFFECTS_ROOT=str(tmp / "effects"))
+               WZRD_EFFECTS_ROOT=str(tmp / "effects"), WZRD_RENDER_CORE=str(fake))
     show = project.set_project("shelf")
     project.call_project.set(None)
     stills = []
@@ -3204,7 +3268,8 @@ def _agent_shelves():
     (show / "decks.json").write_text(json.dumps({"schema": 1, "active": "Main", "decks": [
         {"name": "Main", "rows": {"_unassigned": [theirs]}},
         {"name": "Moss", "rows": {"_canvas": [theirs | {"path": "/abs/moss.mov"}, None, None]}}]}))
-    for name, inputs in (("sparks", []), ("tint", [{"name": "image", "type": "image"}])):
+    for name, inputs in (("sparks", [{"name": "speed", "type": "float", "default": 1}]),
+                         ("tint", [{"name": "image", "type": "image"}])):
         (tmp / "effects" / name).mkdir(parents=True)
         (tmp / "effects" / name / "shader.wgsl").write_text("// fx")
         (tmp / "effects" / name / "descriptor.json").write_text(json.dumps({"inputs": inputs}))
@@ -3225,6 +3290,14 @@ def _agent_shelves():
                 return f
             await asyncio.sleep(0.05)
         raise AssertionError(f"{job} never filed")
+
+    from fastmcp.exceptions import ToolError
+    from wzrd_mcp.engine_tools import _client
+
+    async def app_closed(method, params=None, timeout=10.0):  # never Xander's running app: the hub reads disk
+        raise ToolError("engine unreachable")
+    engine = _client.request, _client._conn
+    _client.request, _client._conn = app_closed, None
 
     async def run():
         async with Client(mcp) as c:
@@ -3250,6 +3323,18 @@ def _agent_shelves():
             assert not r["created"] and r["added"][0]["slot"] == 1, r
             r = await tool(c, "add_to_deck", {"items": ["effect:sparks"]})
             assert r["deck"] == "agent_shaders", r
+
+            # Tuned generators: variations of one generator sit side by side, each with its dials and its own
+            # picture rendered at them; the same dials again is a duplicate, an unknown dial is refused.
+            slow, fast = {"effect": "sparks", "params": {"speed": 0.5}}, {"effect": "sparks", "params": {"speed": 2}}
+            r = await tool(c, "add_to_deck", {"items": [slow, fast, slow, {"effect": "sparks", "params": {"sped": 1}}],
+                                              "topic": "sparks"})
+            assert [a["item"] for a in r["added"]] == ['effect:sparks {"speed": 0.5}', 'effect:sparks {"speed": 2}'], r
+            assert [s["reason"][:20] for s in r["skipped"]] == ["sparks has no dial '", "already in deck 'age"], r
+            variations = decks()[1]["agent_sparks"]["rows"]["layer:clip__canvas"]
+            assert [v["params"] for v in variations] == [{"speed": 0.5}, {"speed": 2}], variations
+            assert all(v.get("thumb") and (show / ".wzrd" / "thumbs" / v["thumb"]).is_file() for v in variations), r
+            assert json.loads(seen.read_text())["layers"][0]["params"] == {"speed": 0.5}  # drawn at its dials
 
             # Job ids: a running job files when it finishes; one that fails files nothing and jobs says so.
             ok, bad = jobs.start("texture_flow", {"prompt": "moss"}), jobs.start("texture_flow", {"prompt": "x"})
@@ -3284,7 +3369,7 @@ def _agent_shelves():
             night = by["agent_night"]["rows"]["layer:clip__canvas"]
             assert [s["path"] for s in night] == [str(stills[3].resolve())] and night[0]["new"], night
             assert [d["name"] for d in doc["decks"]] == ["Main", "Moss", "agent_moss_variations", "agent_shaders",
-                                                         "agent_night"], doc
+                                                         "agent_sparks", "agent_night"], doc
 
             info = await tool(c, "show_info", {})
             assert {d["name"]: (d["slots"], d["new"]) for d in info["decks"]}["Moss"] == (3, 2), info["decks"]
@@ -3299,6 +3384,11 @@ def _agent_shelves():
             assert [a["row"] for a in r["added"]] == ["layer:wash"], r
             r = await tool(c, "add_to_deck", {"items": ["effect:sparks"], "deck": "Moss", "row": "layer:wash"})
             assert [(a["row"], a["slot"]) for a in r["added"]] == [("layer:wash", 1)], r
+            doc, _ = decks()  # the operator renamed the wash row: their name finds it
+            doc.setdefault("layers", {}).setdefault("wash", {})["label"] = "Big wash"
+            (show / "decks.json").write_text(json.dumps(doc))
+            r = await tool(c, "add_to_deck", {"items": [slow], "deck": "Moss", "row": "layer:big wash"})
+            assert [a["row"] for a in r["added"]] == ["layer:wash"], r
             refused = await c.call_tool("add_to_deck", {"items": [str(extra)], "row": "layer:nope"}, raise_on_error=False)
             assert refused.is_error and "layer:wash" in refused.content[0].text, refused
 
@@ -3357,6 +3447,10 @@ def _agent_shelves():
                                             "cursor": {"path": glow, "row": "_canvas"}}})
             pick = (await tool(c, "studio_selection", {}))["deck"]
             assert pick["this"] == [pick["cursor"]] and pick["cursor"]["path"] == glow, pick
+            # A picked generator tile comes with the dials it holds: "the same but slower" starts from them.
+            tuned = {"path": variations[1]["path"], "row": "layer:clip__canvas", "generator": "sparks"}
+            library.set_selection({"deck": {"project": "shelf", "deck": "agent_sparks", "tiles": [tuned], "cursor": None}})
+            assert (await tool(c, "studio_selection", {}))["deck"]["this"][0]["params"] == {"speed": 2}
             library.set_selection({"deck": {"project": "other", "deck": "Moss", "tiles": [], "cursor": None}})
             assert (await tool(c, "studio_selection", {}))["deck"] is None
 
@@ -3387,6 +3481,7 @@ def _agent_shelves():
     try:
         asyncio.run(run())
     finally:
+        _client.request, _client._conn = engine
         library.set_selection({"deck": None})
         env.restore()
 
@@ -4499,6 +4594,7 @@ TESTS = {    "darken": test_darken,
     "hub_restart": test_hub_restart,
     "groups": test_groups,
     "growth": test_growth,
+    "depth_tune": test_depth_tune,
     "walker": test_walker,
     "sheets": test_sheets,
     "netwait": test_netwait,

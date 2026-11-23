@@ -169,7 +169,8 @@ choose something specific (`ember_rain`, not `fire`). Never create a new shader 
 a name; renaming is the operator's, in the app.
 
 A generator in a deck is a slot `{"path": "generator:<id>", "generator": "<effect>",
-"params": {...}}`, its layer `gen_<id>`, one per row with the clips. A new one lands
+"params": {...}}`, its layer `gen_<id>`, one per row with the clips (several of one
+generator at different dials are variations: `add_to_deck` takes `{"effect", "params"}`). A new one lands
 in the New section of the Generators tab, so tell the operator it's there, and
 leave it out of `upsert_layer` unless they asked to see it now.
 

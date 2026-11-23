@@ -186,10 +186,13 @@ async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = Non
         chosen, post, drop = layers, True, ()
         what = f"the design scene ({len(layers)} layers)"
     elif ref.startswith("layer:"):
-        lid = ref[len("layer:"):]
+        from .engine_tools import _layer_id, _layer_labels, _no_layer
+
+        labels = _layer_labels(scene_dir)  # the operator's names for layers: "layer:Main" works too
+        lid = _layer_id(ref[len("layer:"):], layers, labels)
         layer = next((lay for lay in layers if lay.get("id") == lid), None)
         if layer is None:
-            raise ToolError(f"{ref}: no design layer has that id; layers: {[lay.get('id') for lay in layers]}")
+            raise ToolError(f"{ref}: {_no_layer(ref[len('layer:'):], layers, labels)}")
         chosen, box = [layer], stills.target_box(layer, scene, scene_dir)
         what = f"layer '{lid}' ({layer.get('effect')} on {json.dumps(layer.get('select'))}, faders ignored)"
     else:
@@ -320,7 +323,7 @@ async def view_media(
     offscreen at each moment (its own process, never the wall; it hears a fake
     audio signal, every band at its peak unless `audio` says otherwise; a memory
     shader simulated from 0 s):
-    - "layer:<id>": a design layer as it is (target, dials, stages, clip),
+    - "layer:<id>" (or the operator's name for it): a design layer as it is (target, dials, stages, clip),
       cropped to its target's box. Faders (mute/solo/opacity) are ignored.
     - "effect:<id>": an effect on its own, on every region at once (regions that
       overlap add up: a soft glow shows a light step along a region's edge; pass

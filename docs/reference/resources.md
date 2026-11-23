@@ -46,6 +46,15 @@ wall — and the albedo/normal outputs are the missing half of "make projected l
 a textured physical surface". Also plausible as a smarter mask/island source than KMeans
 (`wzrd/islands.py`).
 
+### Depth Pro 2 (Apple) — <https://github.com/apple-aiml-research/ml-depth-pro-2>
+
+Metric depth from a photo, a video or a live stream with one network (paper arXiv 2611.26603, Nov 2026).
+Four sizes (S 24M, B 97M, L 334M, H+ 872M params), PyTorch (CUDA/MPS/CPU, no Triton) and official Core ML
+packages (`apple/DepthPro2-coreml`, fixed sizes 640×360…1280×720, a streaming KV-cache state). Sky comes out
+as infinite depth (inverse depth 0); no validity mask. **Weights are research-only, non-commercial**
+(Apple ML Research Model License); the code is permissive. *In use:* the default still depth map
+(`wzrd/depth.py`, size L); live depth from a camera is planned in [../TODO/depth-pro-2.md](../TODO/depth-pro-2.md).
+
 ## Stylizing footage with shaders (research behind the Stylize footage effects)
 
 - [Winnemöller, Kyprianidis & Olsen: XDoG](https://users.cs.northwestern.edu/~sco590/winnemoeller-cag2012.pdf): `inkLines`.

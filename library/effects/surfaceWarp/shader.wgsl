@@ -374,13 +374,13 @@ fn depth_response(t: f32, focus: f32, near: f32, far: f32) -> f32 {
     return delta * select(far, near, delta > 0.0) * 2.0;
 }
 
-// Parallax over the show's depth map (`surface_depth`, show setup's MoGe-3 run): each
+// Parallax over the show's depth map (`surface_depth`, show setup's depth run): each
 // point slides along `travel` by `depth_response`. Solved backwards, src = uv −
 // travel · response(src), by a few fixed-point steps, so at an edge between near and
 // far the near side covers the far one instead of the edge stretching. The map's
 // valid surface spans 0.04..1 and no surface (sky) is 0: both rescale to 0..1, so sky
 // is the farthest thing there is. `radius` (canvas heights) blurs the depth first:
-// MoGe resolves single roof tiles, and parallax over that relief shifts each tile on
+// the model resolves single roof tiles, and parallax over that relief shifts each tile on
 // its own so the pattern beats into moiré; travel wants the shape only.
 fn depth_parallax(uv: vec2<f32>, travel: vec2<f32>, aspect: f32, focus: f32, near: f32, far: f32, radius: f32) -> vec2<f32> {
     var d = vec2<f32>(0.0);

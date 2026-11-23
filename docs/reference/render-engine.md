@@ -1251,7 +1251,8 @@ touching it:
   linear and stored weighted `(v·w, w)` with `w = 0.02 + 0.98 × region union` so a
   blurred read is normalized and sky never bleeds into a wall's tone; depth + the lit
   crop's log-luma structure tensor in doubled-angle form, whose mips *are* the smoothed
-  tensor at every scale); **12** the conditioning maps (`Rgba8Unorm`, one layer per
+  tensor at every scale; layer 3 the relief map in `.r`, other channels 0 for now);
+  **12** the conditioning maps (`Rgba8Unorm`, one layer per
   catalog index); **13** region distance (`R16Float`, half canvas, one slice per shape:
   a region, or a merged layer's / canvas layer's / stage's whole target, seams closed).
   Accessors and conventions are in the prelude's comments; the authoring guide is skill
@@ -1271,7 +1272,7 @@ touching it:
     gain); a finished job lands **one texture layer per frame** into a fresh texture
     that swaps in whole, then every plan, retiring plan and feed re-points
     (`PassPlan::surface_landed`, like an edge fade). The bundle re-checks its inputs
-    (path + mtime of lit, dark, `depth.png`) at every plan build and when the index
+    (path + mtime of lit, dark, `depth.png`, `relief.png`) at every plan build and when the index
     moves; the conditioning set loads **only through `<show>/conditioning/maps.json`**,
     written last by the hub (`{pack, maps}`), and only when its `pack` resolves to
     the pack playing — else every map reads absent with a warning. The watcher
@@ -1284,8 +1285,18 @@ touching it:
     `Core::finish_surface_loads` so a still shows the wall the scene reads. Pinned by
     `surface_reads_match_their_sources` (blur beside an edge, albedo = `wall_albedo`,
     every catalog map at texel centres, region distance, an index naming another pack,
-    a live landing without rebuild), `pack_depth_map_reaches_sample_depth`,
+    a live landing without rebuild), `pack_depth_map_reaches_sample_depth` (depth and
+    relief arriving and leaving),
     `surface_photos_blend_at_matched_brightness` and `frame_state_layout_matches_wgsl`.
+  - **`surface_relief(uv, blur)`**: the wall's fine relief against a local smooth base,
+    **signed** −1..1 (+ proud of the wall: cornice, sill, lettering; − recessed: window
+    reveal, joint; 0 flat wall, off the surface, cropped foreground), normalised over the
+    wall so it spans the whole range. From `<pack>/relief.png` by convention like
+    `depth.png` (no `pack.json` field; may land after the pack): 16-bit grey at the canvas
+    size (resized like depth otherwise), decoded `u16 / 65535 · 2 − 1`, so 32768 is flat.
+    Kept at 16-bit float in the bundle, never the 8-bit conditioning texture, so its
+    gradient holds for raking light and cast shadows. `relief_bound()` (`surface_flags.w`)
+    says whether the pack has one; without it the read is 0 and layer 3 is never written.
   - **`conditioning_field(map, uv, blur)`** reads any catalog map as one 0..1 field, for a
     map index that arrives on a dial (the library's surface-map trio, effects-library.md):
     colour-coded maps fold to a scalar there (`edges_direction` → strength above its indigo
@@ -1313,7 +1324,7 @@ touching it:
     `sample_mask` in `Bounds::infer` (an outer glow reads away from the pixel);
     `region_inset` doesn't. A show folder made before the index exists reads every map
     absent until the hub remakes it (`python -m wzrd.conditioning projects/<show>` by
-    hand). GPU memory ≈ 34 MB bundle + ≈ 120 MB maps (23 catalog layers, 8 of them a show's own growth slots, mcp-server.md) at 1376×768, per process. The present bits are a `u32`: 32 catalog indices at most.
+    hand). GPU memory ≈ 45 MB bundle (4 layers) + ≈ 120 MB maps (23 catalog layers, 8 of them a show's own growth slots, mcp-server.md) at 1376×768, per process. The present bits are a `u32`: 32 catalog indices at most.
 
   All three share one set of weights, so a clip and a shader clip crossfade
   alike. Modes by persisted index: 0 alpha, 1 add, 2 luma, 3 black, 4 lighten,

@@ -10,18 +10,19 @@
 // where you were. Pinned assets are the hub's (`<project>/assets.json`).
 
 import { create } from 'zustand';
-import { runTool, type RectifyResult, type RegionsResult } from '../api/project';
+import { runTool, type DepthDials, type RectifyResult, type RegionsResult } from '../api/project';
 import { hubUp, showName, useHub } from './hub';
 import { settleCommits } from './sceneCommit';
 import { useStore } from './store';
 
-export type SetupStep = 'show' | 'photos' | 'surface' | 'segmentation' | 'regions';
+export type SetupStep = 'show' | 'photos' | 'surface' | 'segmentation' | 'regions' | 'depth';
 export const SETUP_STEPS: { id: SetupStep; label: string }[] = [
   { id: 'show', label: 'Show' },
   { id: 'photos', label: 'Photos' },
   { id: 'surface', label: 'Surface' },
   { id: 'segmentation', label: 'Segmentation' },
   { id: 'regions', label: 'Regions' },
+  { id: 'depth', label: 'Depth' },
 ];
 
 /** The detection + darken knobs of `rectify_surface` (factory defaults = the
@@ -168,6 +169,8 @@ type SetupState = {
   decksFrom: Record<string, string>;
   /** Per show: its saved drafts are being read (`loading`) or are in (`ready`). */
   restored: Record<string, 'loading' | 'ready'>;
+  /** The Depth step's unsaved dials, per show (null/absent = what the show has saved). */
+  depthDraft: Record<string, DepthDials>;
 };
 
 export type AlignmentChoice = { on: boolean; maps: string[] | null };
@@ -232,6 +235,7 @@ export const useSetup = create<SetupState>(() => ({
   regions: {},
   seg: {},
   restored: {},
+  depthDraft: {},
 }));
 
 export function openSetup(opts: { project?: string | null; step?: SetupStep; newShow?: boolean } = {}) {
@@ -262,6 +266,12 @@ export const answerUnsavedPrompt = (proceed: boolean) => {
 };
 
 export const closeSetup = () => useSetup.setState({ open: false });
+/** The Depth step's dials as they are dragged; null drops the draft (saved, or a new crop). */
+export const setDepthDraft = (project: string, dials: DepthDials | null) =>
+  useSetup.setState((s) => {
+    const { [project]: _old, ...rest } = s.depthDraft;
+    return { depthDraft: dials ? { ...rest, [project]: dials } : rest };
+  });
 export const setSetupStep = (step: SetupStep) => useSetup.setState({ step });
 /** A step's lock-in button is done: on to the next step. */
 export const nextSetupStep = () =>

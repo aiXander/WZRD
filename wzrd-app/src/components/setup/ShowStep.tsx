@@ -86,6 +86,7 @@ function SideHelp() {
         <li><b className="text-fg">Surface</b> — crop the projector's throw (or a rectangle you place) out of the photo, straighten it, darken it. The run you're looking at is the one the next steps use.</li>
         <li><b className="text-fg">Segmentation</b> — Nano Banana paints the surface as flat colour regions.</li>
         <li><b className="text-fg">Regions</b> — each colour becomes a mask; name and fix them, then build the pack, which opens the show.</li>
+        <li><b className="text-fg">Depth</b> — the wall's depth and relief maps, tuned by eye: cut foreground and background, flatten the tilt. Optional: the show already plays.</li>
       </ol>
       <p className="text-[10px] text-fg3 leading-snug">
         Every step is a plain tool call, so an agent can run any of them too — its results show up here.

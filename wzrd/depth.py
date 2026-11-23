@@ -1,29 +1,32 @@
 """
-Depth map of a surface photo: MoGe-3 Large (Microsoft, MIT), one image in, one
-canvas-sized 16-bit grey PNG out. Show setup runs it once per show on the locked
-crop; the engine reads it as `sample_depth(uv)` (Parallax is its first user).
+Depth map of a surface photo: one image in, one canvas-sized 16-bit grey PNG out.
+Show setup runs it once per show on the locked crop; the engine reads it as
+`sample_depth(uv)` (Parallax is its first user).
 
 The PNG holds **inverse depth, near = bright**, normalised per image: the valid
 surface spans [VALID_FLOOR, 1] (its own 1st..99th percentile, so a few stray
-pixels don't flatten the rest) and 0 means no surface (sky, voids), straight from
-the model's own validity mask. Relative, not metric: the metres it was made from
-go in the result dict.
+pixels don't flatten the rest) and 0 means no surface (sky, voids). Relative, not
+metric: the metres it was made from go in the result dict.
 
-Two backends, one model:
-- `mlx` (macOS on Apple Silicon): the `mlx-community/moge-3-vitl-mlx-fp32` port
-  through `mlx-vlm`. ~11 s on an M2, 4 GB.
-- `torch` (Linux, NVIDIA): Microsoft's own `moge` package, fp16 on CUDA. ~0.3 s on a
-  3090. MoGe-3 needs Triton, so no macOS and no AMD here.
+Backends (`SPECS`), one model each:
+- `depthpro2` (the default): Apple's Depth Pro 2, size L, PyTorch on MPS (Apple
+  Silicon) or CUDA, bf16, at the crop's own resolution. It has no validity mask, so
+  the worker calls anything past `DEPTHPRO2_SKY_M` sky. **Its weights are licensed
+  for research use only** (Apple ML Research Model License); a product or a public
+  release would switch the default back to MoGe-3 (docs/TODO/depth-pro-2.md).
+  ~8 s per crop on an M2, model load included.
+- `moge3-mlx` (macOS on Apple Silicon) / `moge3-torch` (Linux, NVIDIA, needs
+  Triton): Microsoft's MoGe-3 Large, MIT, with its own validity mask. ~11 s on an M2.
 
 The model runs in a throwaway uv environment (`depth_worker.py`, `uv run
 --no-project --with ...`): its dependencies (mlx-vlm pins an OpenCV this repo
 can't take; torch is gigabytes) stay out of WZRD's environment, and its memory is
 freed when the call ends. The first call per machine downloads the packages and
-the ~1.5 GB weights (minutes); later calls start in seconds from uv's and Hugging
-Face's caches.
+the weights (minutes; Depth Pro 2 L is ~1.4 GB, in the torch hub cache); later
+calls start in seconds from uv's and the model caches.
 
 Usage:
-    python -m wzrd.depth surface_lit.png -o surface_depth.png [--backend mlx|torch]
+    python -m wzrd.depth surface_lit.png -o surface_depth.png [--backend depthpro2|moge3-mlx|moge3-torch]
 """
 
 from __future__ import annotations
@@ -45,8 +48,9 @@ PathLike = Union[str, Path]
 
 #: The model package per backend, pinned: the worker's environment is built from these.
 SPECS = {
-    "mlx": ["mlx-vlm==0.7.11"],
-    "torch": ["moge @ git+https://github.com/microsoft/MoGe@74fbce054ebed49800de42d0ad0e83495065719a"],
+    "depthpro2": ["depth_pro_2 @ git+https://github.com/apple-aiml-research/ml-depth-pro-2@aa389cbb0b74341664ed663a0966c859905cd6c0"],
+    "moge3-mlx": ["mlx-vlm==0.7.11"],
+    "moge3-torch": ["moge @ git+https://github.com/microsoft/MoGe@74fbce054ebed49800de42d0ad0e83495065719a"],
 }
 WORKER_PYTHON = "3.12"
 WORKER = Path(__file__).parent / "depth_worker.py"
@@ -56,11 +60,10 @@ DEFAULT_TIMEOUT = 1800.0  # the first run downloads packages + weights
 
 
 def default_backend() -> Optional[str]:
-    """The backend this machine can run, or None."""
-    if sys.platform == "darwin" and platform.machine() == "arm64":
-        return "mlx"
-    if sys.platform.startswith("linux"):
-        return "torch"
+    """The backend this machine runs by default, or None. Depth Pro 2 runs anywhere
+    torch does, but only a GPU (Apple Silicon or Linux + CUDA) makes it bearable."""
+    if (sys.platform == "darwin" and platform.machine() == "arm64") or sys.platform.startswith("linux"):
+        return "depthpro2"
     return None
 
 
@@ -86,7 +89,7 @@ def _uv() -> Optional[str]:
 
 def run_model(image: PathLike, backend: Optional[str] = None,
               timeout: float = DEFAULT_TIMEOUT) -> tuple[np.ndarray, np.ndarray]:
-    """MoGe-3 Large on *image*: (metric depth float32 H×W, valid mask bool H×W)."""
+    """The depth model on *image*: (metric depth float32 H×W, valid mask bool H×W)."""
     backend = backend or default_backend()
     if backend not in SPECS:
         raise RuntimeError(available()[1] or f"unknown depth backend {backend!r}")

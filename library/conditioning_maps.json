@@ -21,5 +21,6 @@
   {"id": "growth_show_5", "index": 19, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
   {"id": "growth_show_6", "index": 20, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
   {"id": "growth_show_7", "index": 21, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
-  {"id": "growth_show_8", "index": 22, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"}
+  {"id": "growth_show_8", "index": 22, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
+  {"id": "depth_relief", "index": 23, "what": "the wall's fine relief (cornices, sills, lettering, joints) as a plaster cast lit from the upper left; flat wall mid-grey"}
 ]

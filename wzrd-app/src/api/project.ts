@@ -85,10 +85,43 @@ export async function tidySetup(project: string, step: 'surface' | 'segmentation
 }
 
 /** Show setup's depth map of the locked crop: a background hub job (`estimate_depth`,
- *  MoGe-3) that pins the show's `depth` asset and adds it to the crop's packs when it
- *  lands. `unavailable` says why on a machine that can't run the model. */
+ *  `wzrd/depth.py`) that tunes the model's map with the show's depth dials, pins the show's
+ *  `depth` + `relief` assets and adds both to the crop's packs when it lands. `unavailable`
+ *  says why on a machine that can't run the model. */
 export const startDepthMap = (project: string, image: string) =>
   hubCall<{ depth: string | null; job: string | null; unavailable?: string }>('POST', '/api/surface/depth', { project, image });
+
+/** The depth dials (`wzrd/depth_tune.py`). `near` / `far`: offsets from the wall's plane in
+ *  the model map's units, null = no cut. */
+export type DepthDials = { near: number | null; far: number | null; flatten: number; detail: number; smooth: number };
+type DepthLimits = Record<'flatten' | 'detail' | 'smooth', [number, number]>;
+export type DepthPreview =
+  | { ready: false; job: string | null }
+  | {
+      ready: true;
+      dials: DepthDials;
+      /** What the show has saved (the defaults before its first save). */
+      saved: DepthDials;
+      defaults: DepthDials;
+      limits: DepthLimits;
+      /** The show's maps were made by the tuning (false: a show from before it). */
+      tuned: boolean;
+      /** The range slider's ends, and how much surface sits at each offset between them (0..1). */
+      domain: [number, number];
+      histogram: number[];
+      /** The shares of the frame the range cuts. */
+      near_cut: number;
+      far_cut: number;
+      /** Data-URL pictures of the maps as `dials` make them. */
+      depth: string;
+      relief: string;
+    };
+/** The depth-tuning modal's pictures for `dials` (null: the show's saved ones), tens of ms.
+ *  `ready: false` while the crop's depth job runs (`job`) or before the show has a depth map. */
+export const depthPreview = (project: string, dials: DepthDials | null, relief: 'light' | 'signed') =>
+  hubCall<DepthPreview>('POST', '/api/surface/depth/preview', { project, dials, relief });
+/** Save the dials and remake the show's depth + relief maps from the model's map (`tune_depth`). */
+export const tuneDepth = (project: string, dials: DepthDials) => runTool('tune_depth', { project, ...dials });
 
 export type RectifyArgs = {
   project: string;

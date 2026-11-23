@@ -129,7 +129,8 @@ pub struct FrameStateGpu {
     pub dt: f32,
     pub resolution: [f32; 4],
     /// (conditioning maps present: one bit per catalog index, dark photo bound,
-    /// wall bundle loaded, spare) — `conditioning_bound` / `surface_dark_bound`.
+    /// wall bundle loaded, relief map bound) — `conditioning_bound` /
+    /// `surface_dark_bound` / `relief_bound`.
     pub surface_flags: [u32; 4],
     /// (wall_luma, albedo_max, reflectance_contrast, spare) for `surface_albedo`.
     pub wall: [f32; 4],
@@ -166,7 +167,7 @@ impl FrameStateGpu {
         let f = gpu.surface.flags();
         let dials = gpu.wall_dials();
         self.depth_bound = if f.bundle.depth { 1.0 } else { 0.0 };
-        self.surface_flags = [f.conditioning_bits, f.bundle.dark as u32, f.bundle.loaded as u32, 0];
+        self.surface_flags = [f.conditioning_bits, f.bundle.dark as u32, f.bundle.loaded as u32, f.bundle.relief as u32];
         self.wall = [f.bundle.wall_luma.max(1e-3), dials.levels[1], dials.levels[2], 0.0];
         self
     }

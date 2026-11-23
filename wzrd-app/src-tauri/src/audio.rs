@@ -2,10 +2,13 @@
 //! at every app boot (`WZRD_AUDIO=0` opts out) without its page, and by the
 //! TopBar Audio lamp's click, which also opens the page.
 //!
-//! `ensure`: find the checkout → already answering? attach → otherwise build +
-//! run the Rust binary (`make start-rust`, minus its `--open`) and turn its
-//! FFT off → on a click, open its page in the default browser (a new tab). The server sends OSC to the engine's :9000 by itself, so nothing else connects
-//! them: the lamp goes green when packets arrive.
+//! `ensure`: find the checkout → already answering? attach → otherwise build
+//! (`cargo build --release -p server`) and run the Rust binary
+//! `engine/target/release/audio-server --no-fft` directly: the repo's
+//! `make start` would add `--open`, and the Python engine is never used →
+//! on a click, open its page in the default browser (a new tab). The server
+//! sends OSC to the engine's :9000 by itself (its `configs/main.yaml`), so
+//! nothing else connects them: the lamp goes green when packets arrive.
 //!
 //! The checkout: `WZRD_AUDIO_DIR` → `audio_server_dir` in the per-machine
 //! `settings.json` (set by "Choose folder…" in the lamp's popover) → a repo
@@ -89,7 +92,6 @@ impl AudioServer {
                 self.set("failed", Some(e));
                 return self.status();
             }
-            cfg.turn_fft_off();
         }
         if open_page {
             open_in_browser(&cfg.url());
@@ -114,7 +116,10 @@ impl AudioServer {
             let log = open_log(&log_path)?;
             let binary = build(dir, &log, &log_path)?;
             self.set("starting", None);
+            // `--no-fft`: WZRD reads only the L/M/H bands, onsets and BPM, so
+            // the FFT is wasted CPU here. Runtime only, the config keeps its value.
             let child = Command::new(&binary)
+                .arg("--no-fft")
                 .current_dir(dir)
                 .stdin(Stdio::null())
                 .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -197,8 +202,7 @@ pub fn link(app: &AppHandle, path: &str) -> Result<(), String> {
     let dir = hub::expand_home(path.trim());
     if !is_checkout(&dir) {
         return Err(format!(
-            "{} has no engine/server/Cargo.toml. Pick the {REPO_NAME} folder itself, on its `rust-engine` branch \
-             (the default branch has no Rust engine yet)",
+            "{} has no engine/server/Cargo.toml. Pick the {REPO_NAME} folder itself",
             dir.display()
         ));
     }
@@ -340,23 +344,6 @@ impl ServerConfig {
         stream.write_all(head.as_bytes()).is_ok()
             && stream.read_to_end(&mut reply).is_ok()
             && String::from_utf8_lossy(&reply).contains("<title>Realtime Audio Server</title>")
-    }
-
-    /// What the page's FFT toggle sends; the server keeps it in its config.
-    /// WZRD reads only the L/M/H bands, onsets and BPM, so the FFT is wasted
-    /// CPU here. Non-fatal: the feed works either way.
-    fn turn_fft_off(&self) {
-        let result = tungstenite::connect(format!("ws://{}:{}/", self.host, self.ws_port))
-            .map_err(|e| e.to_string())
-            .and_then(|(mut ws, _)| {
-                let msg = json!({ "type": "set_fft", "enabled": false }).to_string();
-                ws.send(tungstenite::Message::Text(msg)).map_err(|e| e.to_string())?;
-                ws.close(None).ok();
-                Ok(())
-            });
-        if let Err(e) = result {
-            log::warn!("audio server: could not turn its FFT off: {e}");
-        }
     }
 }
 

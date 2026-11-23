@@ -650,20 +650,76 @@ async def _surface_depth(request, body):
     """Show setup's "Lock in this crop": start the crop's depth map {image, project, out?}
     (`estimate_depth`, a background job). Replies {depth, job} at once, or
     {depth: null, unavailable} on a machine that can't run the model. Earlier crops'
-    depth maps beside it go to the trash: only the locked crop's lines up."""
+    depth maps beside it (the model's and the tuned pair) go to the trash: only the
+    locked crop's line up."""
     from wzrd import depth as wdepth
+    from wzrd.depth_tune import outputs_for
 
     ok, why = await _thread(wdepth.available)
     if not ok:
         return {"depth": None, "job": None, "unavailable": why}
     image = str(Path(body["image"]).resolve())
     out = str(Path(body.get("out") or wdepth.depth_path_for(image)).resolve())
-    await _thread(_trash_siblings, out, "*_depth.png")
+    tuned = outputs_for(out)
+    for keep, pattern in ((out, "*_depth.png"), (str(tuned["depth"]), "*_depth_tuned.png"), (str(tuned["relief"]), "*_relief.png")):
+        await _thread(_trash_siblings, keep, pattern)
     running = await _thread(_running_job, "estimate_depth", out)
     if running:
         return {"depth": out, "job": running}
     started = await _start_job("estimate_depth", {"image": image, "out": out, "project": body["project"]})
     return {"depth": out, "job": started.get("job")}
+
+
+#: The depth-tuning modal's working copy: the last show's model map, fitted once
+#: (`wzrd.depth_tune.Tuner`), keyed by file + mtime + width.
+_DEPTH_TUNER: dict = {}
+DEPTH_PREVIEW_WIDTH = 640
+
+
+def _depth_preview(show: str, dials: Optional[dict], relief_view: str) -> dict:
+    import base64
+
+    import cv2
+
+    from wzrd import depth_tune as dt
+
+    show_dir = project.project_dir(show)
+    running = next((j["job"] for j in jobs.recent(200, "running") if j["tool"] == "estimate_depth"
+                    and Path(str(j["args"].get("out") or "/")).is_relative_to(show_dir)), None)
+    base = dt.show_base(show_dir)
+    if running or base is None:
+        return {"ready": False, "job": running}
+    key = (str(base), base.stat().st_mtime_ns, DEPTH_PREVIEW_WIDTH)
+    if _DEPTH_TUNER.get("key") != key:
+        _DEPTH_TUNER.update(key=key, tuner=dt.Tuner(dt.read_base(base), DEPTH_PREVIEW_WIDTH))
+    tuner = _DEPTH_TUNER["tuner"]
+    saved = dt.saved_dials(show_dir, base)
+    dials = saved if dials is None else dt.clean_dials(dials)
+    maps = tuner.maps(dials)
+
+    def url(img) -> str:
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+        return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
+
+    relief = dt.picture_signed(maps) if relief_view == "signed" else dt.shade_relief(maps["relief"], maps["kept"])
+    return {
+        "ready": True, "job": None, "dials": dials, "saved": saved, "defaults": dt.DEFAULTS, "limits": dt.LIMITS,
+        "tuned": dt.outputs_for(base)["depth"].is_file(),
+        "domain": list(tuner.domain), "histogram": tuner.histogram(),
+        "near_cut": round(float(maps["near"].mean()), 4), "far_cut": round(float(maps["far"].mean()), 4),
+        "depth": url(dt.picture_depth(maps)), "relief": url(relief),
+    }
+
+
+@api("/api/surface/depth/preview", ("POST",))
+async def _surface_depth_preview(request, body):
+    """Show setup's depth-tuning modal {project, dials?, relief?: "light" | "signed"}: the
+    show's depth and relief maps as *dials* would make them (omitted: its saved dials),
+    on a small copy of the depth model's map, as data-URL pictures, with what the range
+    slider needs (`domain`, `histogram`, the shares `near_cut` / `far_cut` take). Tens
+    of ms. `{ready: false, job}` while the crop's depth job runs or before there is one.
+    Saving is the app-only `tune_depth` tool."""
+    return await _thread(_depth_preview, _show(body.get("project")), body.get("dials"), body.get("relief") or "light")
 
 
 PREVIEW_KEEP = 12  # crops whose alignment previews stay cached

@@ -66,6 +66,8 @@ The goal: another operator runs nights without Xander's keys or the repo, and ev
 - **A fallback set per frame:** a few pre-made pieces, so a night opens with something on the wall and survives dead
   venue internet. Replays already carry the wall once pieces exist (crowd.md "Runbook").
 - Setup day run by someone other than Xander: the `run-sheet` skill followed cold.
+- **Depth model licence:** the default depth model, Depth Pro 2, has research-only weights. A paid night run by a
+  licensed operator switches `wzrd/depth.py::default_backend` back to MoGe-3 (MIT) ([depth-pro-2.md](depth-pro-2.md)).
 
 ### CM5 — What the client takes home (`crowd/`)
 

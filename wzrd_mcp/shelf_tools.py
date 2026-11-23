@@ -158,6 +158,18 @@ def _row_keys(path: Path, layers: list[dict]) -> set[str]:
     return {deck_rows.layer_row(i) for i in [b["id"] for b in layers] + list(kept)}
 
 
+def _named_row(row: str, keys: set[str], show_dir: Path) -> Optional[str]:
+    """The row key `row` means: a key as it is, else "layer:<the operator's name for a row>" (the name
+    they gave it in the app and say, as get_scene_context shows it). None: no such row."""
+    from .engine_tools import _layer_id, _layer_labels
+
+    if row in keys:
+        return row
+    rows = [{"id": deck_rows.row_layer(k)} for k in keys if deck_rows.row_layer(k)]
+    lid = _layer_id(row.removeprefix(deck_rows.layer_row("")), rows, _layer_labels(str(show_dir)))
+    return deck_rows.layer_row(lid) if lid else None
+
+
 def _effect_dir(name: str) -> Optional[Path]:
     """The effect's folder in the library; None for an id that isn't a plain effect name (it could reach
     a folder outside the library)."""
@@ -171,17 +183,65 @@ def _has_effect(name: str) -> bool:
     return folder is not None and (folder / "shader.wgsl").is_file()
 
 
+def _inputs(name: str) -> list[dict]:
+    folder = _effect_dir(name)
+    try:
+        return json.loads((folder / "descriptor.json").read_text()).get("inputs") or [] if folder else []
+    except (OSError, ValueError):
+        return []
+
+
 def _needs_clip(name: str) -> bool:
     from .stills import needs_clip
 
-    folder = _effect_dir(name)
-    if folder is None:
-        return False
+    return needs_clip(_inputs(name))
+
+
+# -- generator variations: a generator tile with its own dials ------------------------
+THUMBS_DIR = Path(".wzrd") / "thumbs"  # a tile's own picture (decks.rs THUMBS_DIR; the app loads any a slot names)
+_THUMB_AT = 4.0  # seconds in: memory and growth generators have built up by then
+
+
+def _generator_item(item: str | dict) -> Optional[tuple[str, dict]]:
+    """(effect id, dials) of a generator item, "effect:<id>" or {"effect": id, "params": {...}}; None otherwise."""
+    if isinstance(item, dict):
+        return str(item.get("effect") or "").removeprefix(_GENERATOR), dict(item.get("params") or {})
+    return (item[len(_GENERATOR):], {}) if item.startswith(_GENERATOR) else None
+
+
+def _label(name: str, params: dict) -> str:
+    return _GENERATOR + name + (f" {json.dumps(params, sort_keys=True)}" if params else "")
+
+
+def _bad_dials(name: str, params: dict) -> Optional[str]:
+    """Why these dials can't ride a tile of `name`, or None. Names only, as set_params checks them."""
+    dials = [i.get("name") for i in _inputs(name) if i.get("type") != "image"]
+    unknown = [k for k in params if k not in dials]
+    return f"{name} has no dial {', '.join(map(repr, unknown))}; its dials: {', '.join(dials) or 'none'}" if unknown else None
+
+
+async def _variation_picture(show_dir: Path, name: str, params: dict) -> tuple[Optional[str], Optional[str]]:
+    """The tile's own picture: the generator at these dials, rendered offscreen (never the wall) into the
+    show's thumbs folder. → (file name for the slot's `thumb`, None) or (None, why there is none). Without
+    it every variation would show the shader's one shared preview."""
+    from PIL import Image
+
+    from .media_tools import _shader_look
+
     try:
-        desc = json.loads((folder / "descriptor.json").read_text())
-    except (OSError, ValueError):
-        return False
-    return needs_clip(desc.get("inputs") or [])
+        look = await _shader_look(f"{_GENERATOR}{name}", [_THUMB_AT], params=params)
+    except ToolError as exc:
+        return None, f"no picture ({exc}): the tile shows the shader's preview until the operator retakes it"
+    image = Image.fromarray(look.full[0])
+    image.thumbnail((480, 480))
+    folder = show_dir / THUMBS_DIR
+    file = f"agent_{uuid.uuid4().hex[:12]}.jpg"
+
+    def write() -> None:  # before decks.json names it: a picture the app finds missing it never re-asks for
+        folder.mkdir(parents=True, exist_ok=True)
+        image.save(folder / file, quality=85)
+    await asyncio.to_thread(write)
+    return file, None
 
 
 # -- which deck --------------------------------------------------------------------
@@ -194,9 +254,9 @@ def _same(decks: list[dict], name: str) -> Optional[dict]:
     return next((d for d in decks if str(d.get("name", "")).lower() == name.lower()), None)
 
 
-def _topic_of(item: str) -> str:
+def _topic_of(item: str | dict) -> str:
     """A default topic when the agent gave none: the tool that made the first item."""
-    if item.startswith(_GENERATOR):
+    if _generator_item(item):
         return "shaders"
     if item.startswith(_JOB):
         try:
@@ -206,7 +266,7 @@ def _topic_of(item: str) -> str:
     return (identity.read_tag(Path(item).expanduser()) or {}).get("tool") or "inbox"
 
 
-def _deck_name(path: Path, deck: Optional[str], topic: Optional[str], first: str) -> str:
+def _deck_name(path: Path, deck: Optional[str], topic: Optional[str], first: str | dict) -> str:
     """`deck` as the operator named it (an existing deck's own spelling), else `agent_<topic>`."""
     wanted = (deck or "").strip() or AGENT_PREFIX + (_slug(topic or "") or _slug(_topic_of(first)) or "inbox")
     try:
@@ -217,9 +277,11 @@ def _deck_name(path: Path, deck: Optional[str], topic: Optional[str], first: str
 
 
 # -- what goes in a slot -------------------------------------------------------------
-async def _plan(items: list[str], row: Optional[str], targets: set[str]) -> tuple[list[tuple[str, dict]], list[dict]]:
-    """Items (paths, effect:<id>) → (row, slot) pairs to file, plus what was skipped and why. Videos a
-    deck can't play start a `make_playable` job; their slot points at the file it will write."""
+async def _plan(items: list[str | dict], row: Optional[str], targets: set[str],
+                show_dir: Path) -> tuple[list[tuple[str, dict]], list[dict]]:
+    """Items (paths, generators with or without dials) → (row, slot) pairs to file, plus what was skipped
+    and why. Videos a deck can't play start a `make_playable` job; their slot points at the file it will
+    write. A generator with dials gets its own picture."""
     from .hub import _start_job
     from .media_tools import plan_import
 
@@ -227,18 +289,22 @@ async def _plan(items: list[str], row: Optional[str], targets: set[str]) -> tupl
     skipped: list[dict] = []
     files: list[str] = []
     for n, item in enumerate(items):
-        if item.startswith(_GENERATOR):
-            name = item[len(_GENERATOR):]
-            if not _has_effect(name):
-                skipped.append({"item": item, "reason": f"no effect {name!r} in the effects library"})
-            elif _needs_clip(name):
-                skipped.append({"item": item, "reason": f"{name} is a clip effect (it needs a clip): only generators go in a deck"})
-            else:
-                slot = {"path": f"generator:{uuid.uuid4().hex[:8]}", "id": None, "fp": None, "generator": name}
-                placed.append((n, row or CANVAS, slot))
+        if gen := _generator_item(item):
+            name, params = gen
+            why = (f"no effect {name!r} in the effects library" if not _has_effect(name) else
+                   f"{name} is a clip effect (it needs a clip): only generators go in a deck" if _needs_clip(name)
+                   else _bad_dials(name, params))
+            if why:
+                skipped.append({"item": _label(name, params), "reason": why})
+                continue
+            slot = {"path": f"generator:{uuid.uuid4().hex[:8]}", "id": None, "fp": None, "generator": name}
+            if params:
+                thumb, note = await _variation_picture(show_dir, name, params)
+                slot.update(params=params, **({"thumb": thumb} if thumb else {"note": note}))
+            placed.append((n, row or CANVAS, slot))
         else:
             files.append(str(Path(item).expanduser().resolve()))
-    order = {f: n for n, f in zip((n for n, i in enumerate(items) if not i.startswith(_GENERATOR)), files)}
+    order = {f: n for n, f in zip((n for n, i in enumerate(items) if not _generator_item(i)), files)}
     for entry in await asyncio.to_thread(plan_import, files) if files else []:
         if entry["action"] == "skip":
             skipped.append({"item": entry["source"], "reason": entry.get("reason") or "not a playable clip"})
@@ -261,7 +327,7 @@ def _file_into(path: Path, name: str, placed: list[tuple[str, dict]], layers: li
                targets: set[str]) -> tuple[list[dict], list[dict], bool]:
     """Append *placed* ((a target or a row key, slot) pairs) to deck *name* (made at the end of the tabs if
     missing), each slot after the last filled one of its row (a target → its layer's row, D4) and marked
-    NEW; a path already in the deck, or a second card of one generator on a row, is skipped. Old
+    NEW; a path already in the deck, or a second card of one generator at the same dials on a row, is skipped. Old
     target-keyed rows are mapped first. → (added, skipped, created)."""
     def row_of(doc: dict, rows: dict, target: str) -> str:
         if target == UNASSIGNED or deck_rows.row_layer(target) is not None:
@@ -282,23 +348,25 @@ def _file_into(path: Path, name: str, placed: list[tuple[str, dict]], layers: li
             decks.append(mine)
         rows = mine.setdefault("rows", {})
         where = {s["path"]: r for r, slots in rows.items() for s in slots if s}
-        gens = {(r, s["generator"]) for r, slots in rows.items() for s in slots if s and s.get("generator")}
+        def card(r: str, s: dict) -> tuple:  # a generator tile is its effect at its dials: variations sit side by side
+            return r, s["generator"], json.dumps(s.get("params") or {}, sort_keys=True)
+        gens = {card(r, s) for r, slots in rows.items() for s in slots if s and s.get("generator")}
         added, skipped = [], []
         for target, slot in placed:
             r = row_of(doc, rows, target)
-            item = f"{_GENERATOR}{slot['generator']}" if slot.get("generator") else slot["path"]
-            if slot["path"] in where or (r, slot.get("generator")) in gens:
+            item = _label(slot["generator"], slot.get("params") or {}) if slot.get("generator") else slot["path"]
+            if slot["path"] in where or (slot.get("generator") and card(r, slot) in gens):
                 skipped.append({"item": item, "reason": f"already in deck {mine['name']!r} (row {where.get(slot['path'], r)})"})
                 continue
             line = rows.setdefault(r, [])
             at = max((i for i, s in enumerate(line) if s), default=-1) + 1  # existing columns never move
-            stored = {**{k: v for k, v in slot.items() if k != "converting"}, "new": True}
+            stored = {**{k: v for k, v in slot.items() if k not in ("converting", "note")}, "new": True}
             line[at:at + 1] = [stored]
             where[slot["path"]] = r
             if slot.get("generator"):
-                gens.add((r, slot["generator"]))
+                gens.add(card(r, slot))
             added.append({"item": item, "row": r, "slot": at, "path": slot["path"],
-                          **({"converting": slot["converting"]} if slot.get("converting") else {})})
+                          **{k: slot[k] for k in ("converting", "note") if slot.get(k)}})
         return added, skipped, created
 
     fresh = {"schema": 1, "active": "Main", "decks": [{"name": "Main", "rows": {UNASSIGNED: []}}]}
@@ -315,8 +383,8 @@ def _signal(added: list[dict], placed: list[tuple[str, dict]]) -> None:
                 pass
 
 
-async def _file(path: Path, name: str, items: list[str], row: Optional[str], targets: set[str]) -> dict:
-    placed, skipped = await _plan(items, row, targets)
+async def _file(path: Path, name: str, items: list[str | dict], row: Optional[str], targets: set[str]) -> dict:
+    placed, skipped = await _plan(items, row, targets, path.parent)
     layers = await _scene_layers(path.parent)
     added, dup, created = await asyncio.to_thread(_file_into, path, name, placed, layers, targets)
     await asyncio.to_thread(_signal, added, placed)
@@ -393,7 +461,7 @@ async def resume_filings() -> list[str]:
 
 
 @tool(title="Add to a deck", tags={"project"}, uses_show=True)
-async def add_to_deck(items: list[str], deck: Optional[str] = None, topic: Optional[str] = None,
+async def add_to_deck(items: list[str | dict], deck: Optional[str] = None, topic: Optional[str] = None,
                       row: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
     """Deliver clips, generators and running renders into a deck in the app, where the operator can play them: tiles appear within ~2 s while they play, marked NEW (a dot, and a count on the deck tab), no reload. Free.
 
@@ -405,18 +473,23 @@ async def add_to_deck(items: list[str], deck: Optional[str] = None, topic: Optio
     Delivery only: each item goes after the last filled slot of its row (the operator's columns never
     move); one already in that deck is skipped. You never remove, reorder or re-file slots, rename or
     delete decks, switch the deck the operator looks at, or play anything: they preview and fire.
+    A generator tile carries its own dials: {"effect": "<id>", "params": {"speed": 0.5, "ink": "#ff3010"}}
+    files the generator tuned (the operator's dials start there when they fire it; the reply's `item` shows
+    them), with its own picture rendered at those dials ~4 s in. Several variations of one generator sit
+    side by side on a row; only one at the same dials is skipped. "The same but slower" of a tile they
+    picked: studio_selection's tile `params`, changed, filed with row= its `row`.
     A video the engine can't play (mp4, webm…) gets a `make_playable` job and shows "converting" until
     its clip lands. A job id (a render started with wait=false) is filed when it finishes, its videos
     (else its stills); a failed or cancelled job files nothing, and `jobs(<id>)` shows its `filing`.
 
-    Reply: `deck`, `created`, `added` ([{item, row ("layer:<id>" or "_unassigned"), slot, path, converting?}]), `waiting` ([{job, tool}]:
+    Reply: `deck`, `created`, `added` ([{item, row ("layer:<id>" or "_unassigned"), slot, path, converting?, note?}]), `waiting` ([{job, tool}]:
     filed when done), `skipped` ([{item, reason}]).
 
     Args:
-        items: Absolute paths of clips (HAP/DXV .mov, a video to convert, a PNG/JPEG still), "effect:<id>" for a generator (an effect that makes its own picture), and/or job ids ("j_…") of renders still running.
+        items: Absolute paths of clips (HAP/DXV .mov, a video to convert, a PNG/JPEG still), "effect:<id>" for a generator (an effect that makes its own picture) at its default dials or {"effect": "<id>", "params": {dial: value}} for one tuned (dials named as in get_scene_context; a value or a driver), and/or job ids ("j_…") of renders still running.
         deck: A deck the operator named ("put them in Moss"), matched ignoring case. Omit to use your own agent_ deck.
         topic: A short name for your batch when no deck was named: becomes the deck "agent_<topic>". Reuse it to keep adding to the same deck.
-        row: Where every item goes. A deck row is a layer: "layer:<layer id>" (a row the operator named, or `row` from studio_selection's deck pick), or a target, filed onto the row of the layer that lights exactly it (else a new row for it): a region id, "group:<id>", "_canvas" (Full frame: the whole frame, no mask); or "_unassigned" (filed, can't play). Omitted: each clip's own render region (its record's `region`), else "_canvas"; generators "_canvas".
+        row: Where every item goes. A deck row is a layer: "layer:<layer id or the operator's name for it>" (a row the operator named, or `row` from studio_selection's deck pick), or a target, filed onto the row of the layer that lights exactly it (else a new row for it): a region id, "group:<id>", "_canvas" (Full frame: the whole frame, no mask); or "_unassigned" (filed, can't play). Omitted: each clip's own render region (its record's `region`), else "_canvas"; generators "_canvas".
     """
     if not items:
         raise ToolError("items is empty: give clip paths, effect:<id> or job ids")
@@ -425,15 +498,18 @@ async def add_to_deck(items: list[str], deck: Optional[str] = None, topic: Optio
     path = show_dir / DECKS_FILE
     if row is not None and row not in targets:
         keys = await asyncio.to_thread(_row_keys, path, await _scene_layers(show_dir))
-        if row not in keys:
+        named = await asyncio.to_thread(_named_row, row, keys, show_dir)
+        if named is None:
             raise ToolError(f"row {row!r} isn't a row of this show: {', '.join(sorted(targets | keys))}")
+        row = named
     if not path.exists() and ((show_dir / "generated").is_dir() or (show_dir / "clipgrid.json").is_file()):
         raise ToolError("this show has no decks.json yet: the app makes it (migrating the old clip grid) the "
                         "first time the operator opens its Clips tab")
     name = await asyncio.to_thread(_deck_name, path, deck, topic, items[0])
-    now = [i for i in items if not i.startswith(_JOB)]
+    is_job = lambda i: isinstance(i, str) and i.startswith(_JOB)  # noqa: E731
+    now = [i for i in items if not is_job(i)]
     later, skipped = [], []
-    for job in dict.fromkeys(i for i in items if i.startswith(_JOB)):
+    for job in dict.fromkeys(i for i in items if is_job(i)):
         try:
             cur = await asyncio.to_thread(jobs.get, job)
         except ToolError:

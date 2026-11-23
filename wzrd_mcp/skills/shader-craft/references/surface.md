@@ -51,7 +51,8 @@ Every read is paid per pixel, every frame, so read once and reuse the value.
 |---|---|
 | `surface_lit(uv, blur)` / `surface_dark(uv, blur)` | the wall under the projector's white / at show time, linear; a blurred read never takes in the sky beside a roofline |
 | `surface_albedo(uv, blur)` | where light reads: ~1 lit stone, more on pale stone, ~0 sky, glass, voids, dark slate (it reads `surface_lit` itself) |
-| `surface_depth(uv, blur)` | 1 nearest … 0 no surface; 0 everywhere without a depth map (`depth_bound()`) |
+| `surface_depth(uv, blur)` | 1 nearest … 0 no surface; 0 everywhere without a depth map (`depth_bound()`). Tuned in show setup: by default relative to the wall's own plane (whole volumes: a bay proud, a wing back), foreground the operator cut is flat wall |
+| `surface_relief(uv, blur)` | the wall's fine relief, signed: +1 proud (cornice, sill, lettering), −1 recessed (window reveal, joint), 0 flat wall or off it; normalised per show, 16-bit, so its gradient is a usable slope (raking light, cast shadows). 0 everywhere without one (`relief_bound()`: shows tuned before 2026-11-23) |
 | `surface_flow(uv, blur)` | `(dir.xy, coherence, edge)`: the way the wall's lines run; `uv + f.xy * d` moves d canvas heights along them. The sign is arbitrary. Read it with a blur (a single pixel always has a direction) |
 | `surface_normal(uv, blur)` | x right, **y up**, z to the viewer; (0,0,1) off the surface or without a depth map |
 | `surface_coverage(uv, blur)` | 1 surface, 0 sky and voids; 1 when unknown |
@@ -121,6 +122,7 @@ same maps.
 | `regions_distance` | `sqrt(region_inset)`; `region_inset` / `region_sdf` are the floats |
 | `depth_normals` | read as `surface_normal` |
 | `depth_contours` | equal-depth lines |
+| `depth_relief` | the fine relief as a lit plaster cast, a picture; `surface_relief(uv, blur)` is the signed float (+ proud, − recessed) |
 | `growth_regions` | arrival time per region, each growing from its deepest point ("Growth orders") |
 | `growth_wall` | arrival time over the whole lit wall from a few pale seeds; the default order of `growthBloom` / `growthReveal` |
 | `growth_rise` | arrival time climbing from the ground up |

@@ -24,6 +24,7 @@ import { settleCommits } from '../../state/sceneCommit';
 import {
   REGIONS_DEFAULTS,
   closeSetup,
+  setSetupStep,
   patchRegions,
   regionsDraft,
   setDecksFrom,
@@ -369,7 +370,8 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
       await importDecks();
       if (thenOpen && r.scene_json) {
         setBusy('open');
-        if (await openProject(r.scene_json)) closeSetup();
+        // The show plays; the last step tunes its depth on the open show.
+        if (await openProject(r.scene_json)) setSetupStep('depth');
       }
     } catch (e) {
       setErr(String(e));
@@ -424,7 +426,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                   : null
               }
               warn={tweaked ? "Your latest tweaks aren't extracted yet: this builds the regions on screen" : null}
-              locks={<>{regions.length} regions, then opens {project}</>}
+              locks={<>{regions.length} regions, then opens {project} and goes on to Depth</>}
               secondary={
                 <>
                   {closeBtn}

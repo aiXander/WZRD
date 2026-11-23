@@ -110,5 +110,8 @@ output and name any tile that fails, so the operator cuts it.
 - **Mid-set, never `upsert_layer`:** the design leg is the operator's cue space
   (your layer changes their PREVIEW and rides their next TAKE). Check a shader
   off-draft with `view_media(["effect:<id>"])` (a clip effect: `clip=` a .mov),
-  then deliver it as `add_to_deck(items=["effect:<id>"], …)`. Design-leg work
+  then deliver it as `add_to_deck(items=["effect:<id>"], …)`. Tuned variations
+  ("three of these, slower and redder") go in as `{"effect": "<id>", "params":
+  {…}}` items, side by side on one row; for a tile the operator picked, start from
+  `studio_selection`'s tile `params` and file beside it with `row=`. Design-leg work
   (skill `live-engine`) is for before doors, or when the operator asks for it.

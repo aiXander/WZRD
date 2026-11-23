@@ -1,5 +1,5 @@
 use super::*;
-use crate::surface::DEPTH_FILE;
+use crate::surface::{DEPTH_FILE, RELIEF_FILE};
 use crate::drivers::SliderBank;
 use crate::osc::AudioFeatures;
 
@@ -728,7 +728,8 @@ fn region_scissor_is_bit_identical_for_every_shipped_effect() {
 
 /// A pack's `depth.png` reaches every effect as `sample_depth`, as one linear
 /// channel (a 16-bit file too), `depth_bound()` says whether there is one, and a
-/// plan rebuild notices it arriving or leaving (show setup adds it late).
+/// plan rebuild notices it arriving or leaving (show setup adds it late). Its
+/// `relief.png` the same, signed, through `surface_relief` / `relief_bound()`.
 #[test]
 fn pack_depth_map_reaches_sample_depth() {
     let Some(mut gpu) = test_gpu() else {
@@ -747,7 +748,7 @@ fn pack_depth_map_reaches_sample_depth() {
     std::fs::write(fx.join("descriptor.json"), r#"{"name":"depthProbe","inputs":[]}"#).unwrap();
     std::fs::write(
         fx.join("shader.wgsl"),
-        "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n    var v = 0.25;\n    if (depth_bound()) { v = sample_depth(uv); }\n    return vec4<f32>(v, v, v, 1.0) * mask;\n}\n",
+        "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n    var v = 0.25;\n    if (depth_bound()) { v = sample_depth(uv); }\n    var r = 0.5 + 0.5 * surface_relief(uv, 0.0);\n    if (!relief_bound()) { r += 0.25; }\n    return vec4<f32>(v, r, v, 1.0) * mask;\n}\n",
     )
     .unwrap();
     let pack = LoadedPack::load(&dir).unwrap();
@@ -765,24 +766,32 @@ fn pack_depth_map_reaches_sample_depth() {
         sliders: &sliders,
         audio_listen: 1.0,
     };
-    let mut centre = || -> f32 {
+    // (red = depth, green = 0.5 + 0.5·relief, + 0.25 while `relief_bound()` is false)
+    let mut centre = || -> (f32, f32) {
         let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
         assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
         plan.tick(&gpu, &ctx, &overrides, true);
         let bytes = render_composite(&gpu, &plan);
         let at = 16 * (64 * 8) + 32 * 8;
-        let bits = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
-        let (exp, frac) = (i32::from(bits >> 10 & 31), f32::from(bits & 1023) / 1024.0);
-        (1.0 + frac) * 2f32.powi(exp - 15)
+        let [r, g] = [at, at + 2].map(|i| half::f16::from_bits(u16::from_le_bytes([bytes[i], bytes[i + 1]])).to_f32());
+        (r, g)
     };
-    assert!((centre() - 0.25).abs() < 1e-3, "no depth map: depth_bound() is false");
+    let (v, r) = centre();
+    assert!((v - 0.25).abs() < 1e-3, "no depth map: depth_bound() is false");
+    assert!((r - 0.75).abs() < 1e-3, "no relief map: surface_relief reads 0 and relief_bound() is false ({r})");
     image::ImageBuffer::<image::Luma<u16>, _>::from_pixel(16, 8, image::Luma([128 * 257]))
         .save(dir.join(DEPTH_FILE))
         .unwrap();
-    let v = centre();
+    // 8192 / 65535 · 2 − 1 ≈ −0.75: recessed.
+    image::ImageBuffer::<image::Luma<u16>, _>::from_pixel(16, 8, image::Luma([8192])).save(dir.join(RELIEF_FILE)).unwrap();
+    let (v, r) = centre();
     assert!((v - 128.0 / 255.0).abs() < 5e-4, "16-bit depth 128·257 reads {v}, not 128/255 (linear, not sRGB, not 8-bit)");
+    assert!((r - 0.125).abs() < 5e-4, "16-bit relief 8192 reads {}, not −0.75 (signed, 16-bit)", r * 2.0 - 1.0);
+    std::fs::remove_file(dir.join(RELIEF_FILE)).unwrap();
+    let (v, r) = centre();
+    assert!((r - 0.75).abs() < 1e-3 && (v - 128.0 / 255.0).abs() < 5e-4, "a removed relief map unbinds on the next build");
     std::fs::remove_file(dir.join(DEPTH_FILE)).unwrap();
-    assert!((centre() - 0.25).abs() < 1e-3, "a removed depth map unbinds on the next build");
+    assert!((centre().0 - 0.25).abs() < 1e-3, "a removed depth map unbinds on the next build");
     std::fs::remove_dir_all(&dir).ok();
 }
 

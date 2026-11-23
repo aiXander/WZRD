@@ -59,7 +59,7 @@ Either way, WGSL under `<scene_dir>/effects/<name>/` and inline WGSL in the scen
 The engine does **not** capture audio. `audio.band` / `audio.onset` arrive over OSC on `127.0.0.1:9000` from a separate repo, [Realtime_PyAudio_FFT](https://github.com/xandersteenbrugge/Realtime_PyAudio_FFT):
 
 ```bash
-cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server --open
+cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start   # Rust engine; opens its tuning page
 ```
 
 Start it any time — it auto-connects mid-flight — and drop `--no-osc`. The shell spawns it at every boot (`WZRD_AUDIO=0` opts out; killed on shell close; override its location with `WZRD_AUDIO_DIR`).
@@ -115,8 +115,8 @@ Notes: tools connect to `ws://127.0.0.1:9123` (`WZRD_ENGINE_WS` overrides). If t
 ## Full live-show stack (three terminals)
 
 ```bash
-# 1 — audio
-cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server --open
+# 1 — audio (the GUI shell starts it itself; this is for the bare engine)
+cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start
 # 2 — engine, fullscreen on the projector (or the GUI shell instead)
 cd render-core && cargo run --release -- --scene examples/phase3_smoke.scene.json --display 1
 # 3 — MCP server, only if you're co-authoring from Claude Code (Desktop spawns its own)

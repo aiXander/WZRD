@@ -1458,8 +1458,8 @@ impl Core {
     }
 
     /// `<show>/conditioning/maps.json` changed: reload the set, and re-check the
-    /// pack's photos + depth map (the hub rewrites the index right after a depth map
-    /// lands). No plan rebuild: the loads land through [`Self::poll_surface`].
+    /// pack's photos + depth and relief maps (the hub rewrites the index right after
+    /// either map lands). No plan rebuild: the loads land through [`Self::poll_surface`].
     fn reload_surface(&mut self) {
         let dir = scene_dir(&self.scene_path).to_path_buf();
         if let Some(gpu) = self.gpu.as_mut() {

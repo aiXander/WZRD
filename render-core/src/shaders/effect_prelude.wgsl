@@ -33,7 +33,7 @@ struct FrameState {
     dt: f32,
     resolution: vec4<f32>,   // (width, height, _, _)
     // Surface reads (shader-memory S1/S2): (conditioning maps present, one bit per
-    // catalog index; dark photo bound 0|1; wall bundle loaded 0|1; spare).
+    // catalog index; dark photo bound 0|1; wall bundle loaded 0|1; relief map bound 0|1).
     surface_flags: vec4<u32>,
     // (wall_luma, albedo_max, reflectance_contrast, spare): `surface_albedo`'s inputs,
     // the wall model's own numbers (`wall_model.json`), so an edit reaches shaders live.
@@ -114,7 +114,8 @@ struct LayerParams {
 // The layer's 64 slots (K12, `fn tick`), 64×1 `Rgba32Float`, read with `textureLoad`
 // only. A 1×1 zero texture without them.
 @group(0) @binding(10) var slots_tex: texture_2d<f32>;
-// The wall bundle: 0 the lit crop, 1 the dark photo, 2 depth + structure tensor.
+// The wall bundle: 0 the lit crop, 1 the dark photo, 2 depth + structure tensor,
+// 3 relief (`.r`, signed; other channels 0).
 @group(0) @binding(11) var surface_tex: texture_2d_array<f32>;
 // The show's conditioning maps, one layer per catalog index (`MAP_*`).
 @group(0) @binding(12) var conditioning_tex: texture_2d_array<f32>;
@@ -561,6 +562,7 @@ fn image_extent() -> vec4<f32> {
 const _SURFACE_LIT: i32 = 0;
 const _SURFACE_DARK: i32 = 1;
 const _SURFACE_GEO: i32 = 2;
+const _SURFACE_RELIEF: i32 = 3;
 
 fn _sr_bspline(v: f32) -> vec4<f32> {
     let n = vec4<f32>(1.0, 2.0, 3.0, 4.0) - v;
@@ -709,6 +711,10 @@ fn depth_bound() -> bool {
     return state.depth_bound > 0.5;
 }
 
+fn relief_bound() -> bool {
+    return state.surface_flags.w != 0u;
+}
+
 fn surface_dark_bound() -> bool {
     return state.surface_flags.y != 0u;
 }
@@ -739,6 +745,15 @@ fn surface_albedo(uv: vec2<f32>, blur: f32) -> vec3<f32> {
 // (`depth_bound()`). Never gate "is there a wall here" on it: use `surface_coverage`.
 fn surface_depth(uv: vec2<f32>, blur: f32) -> f32 {
     return _sr_read(surface_tex, uv, _SURFACE_GEO, blur).r;
+}
+
+// The wall's fine relief against a local smooth base, signed: +1 proud of the wall
+// (cornice, sill, lettering), −1 recessed (window reveal, joint), 0 flat wall, off the
+// surface or cropped foreground. Normalised over the wall, so it spans the whole ±1.
+// 16-bit float, so its gradient holds up (raking light, cast shadows); a blurred read
+// averages the sign away on fine detail. 0 everywhere without one (`relief_bound()`).
+fn surface_relief(uv: vec2<f32>, blur: f32) -> f32 {
+    return _sr_read(surface_tex, uv, _SURFACE_RELIEF, blur).r;
 }
 
 // The wall's grain from the lit crop's structure tensor: (dir.xy, coherence 0..1,

@@ -9,10 +9,12 @@ delete) and deck curation are the operator's, in the app only.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Optional
 
 from fastmcp import Context
+from fastmcp.exceptions import ToolError
 
 from . import jobs as _jobs
 from . import library, project
@@ -65,8 +67,9 @@ async def studio_selection(ctx: Optional[Context] = None) -> dict:
     "This one" / "more like this" in the show room means `deck.this`: the
     selected tiles, else the last tile clicked. Each tile carries its `path`,
     render `id`, the `job` that made it and its `tool` (`jobs(job)` has its
-    args, a re-run's starting point), or `generator` for a shader tile, and
-    its deck `row` (add_to_deck row= files a variation beside it).
+    args, a re-run's starting point), or `generator` + its `params` (the dials
+    it holds) for a shader tile, and its deck `row` (add_to_deck row= files a
+    variation beside it).
     """
     def describe(path: str) -> dict:
         row = library.query_one("SELECT f.render_id, r.job, r.tool, r.region FROM files f "
@@ -75,16 +78,27 @@ async def studio_selection(ctx: Optional[Context] = None) -> dict:
                 **({k: v for k, v in {"id": row["render_id"], "job": row["job"], "tool": row["tool"],
                                       "region": row["region"]}.items() if v} if row else {})}
 
-    def tile(t: dict) -> dict:
+    def generator_dials() -> dict[str, dict]:
+        """Each generator tile's dials as its slot keeps them (they follow the operator's tuning)."""
+        try:
+            doc = json.loads((project.project_dir(project.active_project()) / "decks.json").read_text())
+        except (OSError, ValueError, ToolError):
+            return {}
+        return {s["path"]: s.get("params") or {} for d in doc.get("decks") or [] for slots in (d.get("rows") or {}).values()
+                for s in slots if isinstance(s, dict) and s.get("generator")}
+
+    def tile(t: dict, dials: dict[str, dict]) -> dict:
         if t.get("generator"):
-            return {"path": t["path"], "row": t.get("row"), "generator": t["generator"]}
+            return {"path": t["path"], "row": t.get("row"), "generator": t["generator"],
+                    "params": dials.get(t["path"], {})}
         return {**describe(t["path"]), "row": t.get("row")}
 
     def deck_pick(pick: Optional[dict]) -> Optional[dict]:
         if not pick or pick.get("project") != project.active_show():
             return None  # nothing picked, or a pick in another show
-        tiles = [tile(t) for t in pick.get("tiles") or [] if t.get("path")]
-        cursor = tile(pick["cursor"]) if (pick.get("cursor") or {}).get("path") else None
+        dials = generator_dials()
+        tiles = [tile(t, dials) for t in pick.get("tiles") or [] if t.get("path")]
+        cursor = tile(pick["cursor"], dials) if (pick.get("cursor") or {}).get("path") else None
         return {"deck": pick.get("deck"), "tiles": tiles, "cursor": cursor,
                 "this": tiles or ([cursor] if cursor else [])}
 

@@ -146,7 +146,7 @@ picks a band explicitly.
 ## Audio
 
 `render-core` does not capture audio. It expects the **Realtime Audio
-Feature Server** (separate Python process, see
+Feature Server** (separate process, its Rust engine; see
 `Realtime_PyAudio_FFT/README.md`) to be running and emitting OSC to
 `127.0.0.1:9000`. The render thread reads features from a lock-free atomic
 snapshot updated by a dedicated UDP recv thread.
@@ -154,8 +154,8 @@ snapshot updated by a dedicated UDP recv thread.
 Quick start:
 
 ```bash
-# Terminal 1 — the audio server (separate repo)
-cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server --open
+# Terminal 1 — the audio server (separate repo; Rust engine, opens its page)
+cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start
 
 # Terminal 2 — the engine, from render-core/
 cargo run -- --scene examples/phase3_smoke.scene.json --windowed
@@ -238,7 +238,7 @@ fastest way to confirm the pack loads and the compositor is alive.
 uv run python test.py pack
 
 # 2. Optional — audio features over OSC (separate repo):
-cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server --open
+cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start
 
 # 3. Run, from render-core/:
 cargo run -- --scene examples/phase3_smoke.scene.json --windowed

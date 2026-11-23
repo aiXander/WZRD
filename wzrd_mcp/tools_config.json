@@ -44,6 +44,7 @@
   "studio_selection": {"enabled": true, "timeout": 15},
   "rectify_surface": {"enabled": true, "timeout": 120},
   "estimate_depth": {"enabled": true, "timeout": 1800},
+  "tune_depth": {"enabled": true, "timeout": 120},
   "estimate_tilt": {"enabled": true, "timeout": 30},
   "snap_to_light": {"enabled": true, "timeout": 60},
   "show_info": {"enabled": true, "timeout": 15},

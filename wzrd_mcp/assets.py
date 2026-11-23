@@ -48,7 +48,9 @@ ROLES: dict[str, str] = {
     "surface": "dark colour-corrected surface at the canvas — nano_banana image_1, subtraction background",
     "surface_ambient": "rectified, aligned ambient photo, undarkened",
     "segmentation": "flat-colour region map — extract_color_regions input",
-    "depth": "depth map of the locked crop (near = bright, 0 = sky/void) — Parallax, sample_depth; show setup makes it",
+    "depth": "depth map of the locked crop as tuned in show setup (near = bright, 0 = sky/void; by default relative to the wall's own plane, foreground cut) — Parallax, surface_depth, a generator's depth input",
+    "relief": "the wall's fine relief, 16-bit signed (32768 = flat, brighter = proud, darker = recessed) — surface_relief; for a picture use map:depth_relief",
+    "depth_model": "the depth model's own map of the locked crop, untouched — show setup's depth tuning starts from it; use `depth`",
 }
 
 _lock = threading.Lock()
@@ -273,7 +275,8 @@ def unpin(asset: str, *, name: Optional[str] = None) -> dict[str, dict]:
 
 #: A locked crop's files (`<show>/surfaces/<run>_<suffix>`) -> the asset each is pinned as.
 _CROP_ROLES = {"_lit.png": "surface_lit", "_surface.png": "surface",
-               "_ambient.png": "surface_ambient", "_depth.png": "depth"}
+               "_ambient.png": "surface_ambient", "_depth_tuned.png": "depth", "_relief.png": "relief",
+               "_depth.png": "depth_model"}
 #: Args that route or label a call, not what it renders: ignored when matching records.
 _ROUTING_ARGS = ("dest", "out", "wait", "seed")
 

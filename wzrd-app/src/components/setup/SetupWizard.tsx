@@ -1,9 +1,9 @@
 // Show setup (docs/TODO/show-setup.md, W1): the venue-day steps before
-// anything renders — Show · Photos · Surface · Segmentation · Regions — as one
+// anything renders — Show · Photos · Surface · Segmentation · Regions · Depth — as one
 // modal, opened from the project menu ("New show…", "Show setup…") and ⚙
 // Setup. It works on its own show (state/setup.ts `project`, default = the
 // open one) and passes `project=` on every hub call; the engine keeps playing
-// the open show until the Regions step's Build & open. Steps are freely clickable; a step shows ✓ once its assets
+// the open show until the Regions step's Build & open, which lands on Depth with the show open. Steps are freely clickable; a step shows ✓ once its assets
 // are pinned (the hub's `<project>/assets.json`, polled, so an agent's pins
 // show up too). Each step puts its own lock-in button in the footer
 // (common.tsx `StepCommit`, portalled into `CommitSlot`).
@@ -17,6 +17,7 @@ import { Btn } from '../../ui/primitives';
 import { Modal } from '../../ui/media/Modal';
 import { Note, Spinner } from './common';
 import { CommitSlot } from './setupShared';
+import { DepthStep } from './DepthStep';
 import { PhotosStep } from './PhotosStep';
 import { RegionsStep } from './RegionsStep';
 import { SegmentationStep } from './SegmentationStep';
@@ -82,6 +83,8 @@ function stepDone(step: SetupStep, info: ProjectInfo | null): boolean {
       return has('surface_lit') && has('surface');
     case 'segmentation':
       return has('segmentation');
+    case 'depth':
+      return has('depth') && has('relief');
     case 'regions':
       return info.has_scene;
   }
@@ -151,6 +154,8 @@ function SetupWizard() {
         return <SurfaceStep info={info} />;
       case 'segmentation':
         return <SegmentationStep info={info} />;
+      case 'depth':
+        return <DepthStep info={info} />;
       case 'regions':
         return <RegionsStep info={info} />;
     }

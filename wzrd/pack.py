@@ -291,6 +291,7 @@ def build_pack(
     mask_frame: Optional[Tuple[int, int]] = None,
     surface_lit: Optional[PathLike] = None,
     depth: Optional[PathLike] = None,
+    relief: Optional[PathLike] = None,
 ) -> Dict[str, Any]:
     """Emit a pack from masks + surface + tags.
 
@@ -320,6 +321,8 @@ def build_pack(
             copied as ``depth.png``, which the engine reads as ``sample_depth``
             by the file's presence (no manifest field: it may arrive after the
             pack, see ``attach_depth``).
+        relief: The surface's relief map (``wzrd.depth_tune``), copied as
+            ``relief.png`` beside it (only with *depth*).
         surface_lit: Path to the bright crop the surface was darkened from
             (becomes ``surface_lit.png``). Preview only: the operator's
             lit view of the wall, frame-for-frame with ``surface``.
@@ -389,7 +392,7 @@ def build_pack(
         cv2.imwrite(str(output_dir / surface_lit_rel), lit_arr)
 
     if depth is not None:
-        attach_depth(output_dir, depth, (pw, ph))
+        attach_depth(output_dir, depth, (pw, ph), relief)
 
     # Reference images
     ref_capture_rel: Optional[str] = None
@@ -526,28 +529,35 @@ def build_pack(
 
 
 DEPTH_FILE = "depth.png"  # mirror of render-core/src/surface.rs::DEPTH_FILE
+RELIEF_FILE = "relief.png"  # mirror of render-core/src/surface.rs::RELIEF_FILE
 
 
-def attach_depth(pack_dir: PathLike, depth: PathLike, size: Optional[Tuple[int, int]] = None) -> Path:
+def attach_depth(pack_dir: PathLike, depth: PathLike, size: Optional[Tuple[int, int]] = None,
+                 relief: Optional[PathLike] = None) -> Path:
     """Put a depth map into a pack as ``depth.png`` (16 bits kept), resized to
-    *size* (the projector resolution; default the pack's own). The engine picks it
-    up at its next plan build."""
+    *size* (the projector resolution; default the pack's own), and with it the
+    show's relief map as ``relief.png`` (``wzrd.depth_tune``; a pack's earlier one
+    is removed without it, since it belonged to the depth map being replaced). The
+    engine picks both up at its next plan build."""
     pack_dir = Path(pack_dir)
     if size is None:
         manifest = json.loads((pack_dir / "pack.json").read_text())
         size = tuple(manifest["projector_resolution"])
-    arr = cv2.imread(str(depth), cv2.IMREAD_UNCHANGED)
-    if arr is None:
-        raise FileNotFoundError(f"could not read depth map {depth}")
-    if arr.ndim == 3:
-        arr = arr[..., 0]
-    if (arr.shape[1], arr.shape[0]) != tuple(size):
-        arr = cv2.resize(arr, tuple(size), interpolation=cv2.INTER_LINEAR)
-    out = pack_dir / DEPTH_FILE
-    tmp = pack_dir / f".{DEPTH_FILE}.tmp.png"
-    cv2.imwrite(str(tmp), arr)
-    tmp.replace(out)
-    return out
+    for src, name in ((depth, DEPTH_FILE), (relief, RELIEF_FILE)):
+        if src is None:
+            (pack_dir / name).unlink(missing_ok=True)
+            continue
+        arr = cv2.imread(str(src), cv2.IMREAD_UNCHANGED)
+        if arr is None:
+            raise FileNotFoundError(f"could not read {name[:-4]} map {src}")
+        if arr.ndim == 3:
+            arr = arr[..., 0]
+        if (arr.shape[1], arr.shape[0]) != tuple(size):
+            arr = cv2.resize(arr, tuple(size), interpolation=cv2.INTER_LINEAR)
+        tmp = pack_dir / f".{name}.tmp.png"
+        cv2.imwrite(str(tmp), arr)
+        tmp.replace(pack_dir / name)
+    return pack_dir / DEPTH_FILE
 
 
 def packs_from_crop(packs_root: PathLike, crop: PathLike) -> list[Path]:

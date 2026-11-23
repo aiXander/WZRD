@@ -21,6 +21,13 @@ Promote an item into a real plan if it grows past a few hours.
   section markers ("drop in 16 bars") sent over OSC by the AI music studio
   (`~/Documents/GitHub/AI_Audio`, the show's audio half). Read-only, cue-mode like
   every agent tool (render-engine.md "Two seats").
+- **Split the live-engine skill (future, not needed yet).** About 900 of its ~2,100
+  words are shader authoring ("Generators", "Writing a WGSL effect"), loaded for a
+  plain dial turn and largely restating `upsert_effect`'s docstring; they would move
+  into `shader-craft`. Xander 2026-11-23: not yet; revisit when the skill load hurts.
+- **Layer lines: only non-default dials (declined for now, 2026-11-23).** The orient
+  read prints every dial of a layer and the effect spec repeats each default. Xander:
+  not yet; don't re-propose unless read size becomes a real problem.
 - **Image draft tier.** Muse Image (`meta/muse-image/edit` on FAL, ~$0.01/img,
   #7 on the Artificial Analysis edit board) as a cheap draft next to
   `nano_banana` — a separate tool or a `quality` arg on the main one. Current

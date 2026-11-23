@@ -125,7 +125,7 @@ TextureFlow job (how a live effect reads them: skill `shader-craft`):
 
 | Map | Pass it as |
 |---|---|
-| `edges_canny`, `lineart_xdog`, `regions_outline`, `depth_contours` | `control_input`: edges, line art, region-aware lines, relief without texture |
+| `edges_canny`, `lineart_xdog`, `regions_outline`, `depth_contours`, `depth_relief` | `control_input`: edges, line art, region-aware lines, relief without texture, the fine relief (cornices, sills, lettering) as a lit plaster cast |
 | `surface_mask`, `surface_pale` | `diffusion_mask`: the wall that returns light, or only its pale stone (for bright content) |
 | `regions_color` | `control_input` with `map_shape_input_to_ip_masks` |
 | `growth_*` | `growth_mask(order=…)`, which renders it as a mask video |

@@ -85,9 +85,9 @@ fn builtin_effect_shader_parses_and_validates() {
     let surface = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n\
                 if (mask < 0.5) { return vec4<f32>(0.0); }\n\
                 var c = surface_lit(uv, 0.0) + surface_dark(uv, 0.01) + surface_albedo(uv, 0.02);\n\
-                c += vec3<f32>(surface_depth(uv, 0.0) + surface_coverage(uv, 0.1) + region_sdf(uv) + region_inset(uv));\n\
+                c += vec3<f32>(surface_depth(uv, 0.0) + surface_relief(uv, 0.02) + surface_coverage(uv, 0.1) + region_sdf(uv) + region_inset(uv));\n\
                 c += surface_normal(uv, 0.0) + surface_flow(uv, 0.05).xyz + conditioning(MAP_LINEART_XDOG, uv, 0.0).rgb;\n\
-                c += vec3<f32>(f32(depth_bound()) + f32(surface_dark_bound()) + f32(conditioning_bound(MAP_EDGES_CANNY)));\n\
+                c += vec3<f32>(f32(depth_bound()) + f32(relief_bound()) + f32(surface_dark_bound()) + f32(conditioning_bound(MAP_EDGES_CANNY)));\n\
                 c += sample_image_alt(uv).rgb * f32(image_alt_bound()) + vec3<f32>(sample_depth(uv));\n\
                 return vec4<f32>(c, 1.0);\n}";
     for (name, body) in [("builtin", BUILTIN_BODY_WGSL), ("user", user), ("accessors", accessors), ("surface", surface)] {

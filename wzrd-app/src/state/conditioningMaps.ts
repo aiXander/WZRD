@@ -38,6 +38,7 @@ const LABELS: Record<string, string> = {
   regions_distance: 'Region distance',
   depth_normals: 'Depth normals',
   depth_contours: 'Depth contours',
+  depth_relief: 'Relief',
   surface_reflectance: 'Reflectance',
   growth_regions: 'Growth: per region',
   growth_wall: 'Growth: whole wall',

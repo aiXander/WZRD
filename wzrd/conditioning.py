@@ -30,7 +30,8 @@ folder as in ``scene.json``): the engine loads the folder by it, and only when i
 names the pack the engine plays.
 
 A map whose input the show lacks is not written: no depth map -> no surface_mask
-/ depth_*; no regions -> no regions_*; a surface_mask that would be all white (no
+/ depth_*; no relief map (``wzrd.depth_tune``, a pack from before it) -> no
+depth_relief; no regions -> no regions_*; a surface_mask that would be all white (no
 sky or voids in frame) is skipped too, since it says nothing; so are
 surface_reflectance / surface_pale when no region can put light anywhere.
 
@@ -87,6 +88,7 @@ class Surface:
         self.ambient = _read_bgr(Path(ambient), self.size) if ambient and Path(ambient).is_file() else None
         self.regions = self._masks(manifest)
         self.depth = self._depth()
+        self.relief = self._relief(depth)
         self._reflectance: Optional[np.ndarray] = None
         self._edges: Optional[np.ndarray] = None
         #: The pack.json bytes' hash: seeds every random draw (growth maps), so
@@ -121,6 +123,28 @@ class Surface:
         if (d.shape[1], d.shape[0]) != self.size:
             d = cv2.resize(d, self.size, interpolation=cv2.INTER_LINEAR)
         return d
+
+    def _relief(self, depth: Optional[PathLike]) -> Optional[np.ndarray]:
+        """The relief map as float -1..1 (``wzrd.depth_tune``: + proud, - recessed),
+        or None: the pack's ``relief.png``, or for a *depth* override the tuned
+        map's own sibling."""
+        from .depth_tune import RELIEF_SUFFIX, TUNED_SUFFIX
+
+        if depth is None:
+            p = self.pack_dir / "relief.png"
+        elif Path(depth).name.endswith(TUNED_SUFFIX):
+            p = Path(depth).with_name(Path(depth).name[: -len(TUNED_SUFFIX)] + RELIEF_SUFFIX)
+        else:
+            return None
+        r = cv2.imread(str(p), cv2.IMREAD_UNCHANGED) if p.is_file() else None
+        if r is None or r.dtype != np.uint16:
+            return None
+        if r.ndim == 3:
+            r = r[..., 0]
+        r = r.astype(np.float32) / 65535.0 * 2.0 - 1.0
+        if (r.shape[1], r.shape[0]) != self.size:
+            r = cv2.resize(r, self.size, interpolation=cv2.INTER_LINEAR)
+        return r
 
     @property
     def on_surface(self) -> np.ndarray:
@@ -379,15 +403,27 @@ def _smooth_depth(s: Surface) -> np.ndarray:
     return cv2.bilateralFilter(s.depth, 0, 0.05, _scale(s, 0.006))
 
 
-def depth_normals(s: Surface, strength: float = 12.0) -> Optional[np.ndarray]:
+#: How far the steeper slopes lean in `depth_normals` (1 - z at the surface's 90th
+#: percentile): what `conditioning_field` in the shader prelude is calibrated on.
+NORMALS_P90_LEAN = 0.02
+
+
+def depth_normals(s: Surface, strength: float = 1.0) -> Optional[np.ndarray]:
     """Surface normals from the depth map, RGB = (x, y, z)·0.5+0.5, x right, y up
-    (OpenGL / most shader code), black where there is no surface."""
+    (OpenGL / most shader code), black where there is no surface. The slopes are
+    scaled per show so its steeper ones (the 90th percentile) lean by
+    `NORMALS_P90_LEAN`: the same wall reads alike however its depth map was tuned.
+    *strength* multiplies that."""
     if s.depth is None:
         return None
-    d = _smooth_depth(s) * s.size[1] / 100.0 * strength / 12.0
-    dx = cv2.Sobel(d, cv2.CV_32F, 1, 0, ksize=3) / 8.0
-    dy = cv2.Sobel(d, cv2.CV_32F, 0, 1, ksize=3) / 8.0
-    n = np.dstack([-dx * strength, dy * strength, np.ones_like(d)])
+    d = _smooth_depth(s)
+    dx = cv2.Sobel(d, cv2.CV_32F, 1, 0, ksize=3)
+    dy = cv2.Sobel(d, cv2.CV_32F, 0, 1, ksize=3)
+    on = s.depth > 0.004
+    steep = float(np.percentile(np.hypot(dx, dy)[on], 90)) if on.any() else 0.0
+    z = 1.0 - NORMALS_P90_LEAN
+    k = strength * np.sqrt(1.0 / (z * z) - 1.0) / max(steep, 1e-9)
+    n = np.dstack([-dx * k, dy * k, np.ones_like(d)])
     n /= np.linalg.norm(n, axis=2, keepdims=True)
     rgb = n * 0.5 + 0.5
     rgb[s.depth <= 0.004] = 0
@@ -407,6 +443,18 @@ def depth_contours(s: Surface, bands: int = 14) -> Optional[np.ndarray]:
     k = np.ones((3, 3), np.uint8)
     edge = (cv2.dilate(idx, k) != cv2.erode(idx, k)) & valid
     return _u8(_drop_specks(edge, int(_scale(s, 0.02))))
+
+
+def depth_relief(s: Surface) -> Optional[np.ndarray]:
+    """The wall's fine relief (cornices, sills, lettering, joints) as a plaster cast
+    lit from the upper left: flat wall mid-grey, black off the wall. From the relief
+    map show setup's depth tuning writes (``wzrd.depth_tune``); None without one."""
+    if s.relief is None:
+        return None
+    from .depth_tune import shade_relief
+
+    on = s.on_surface if s.depth is not None else np.ones(s.relief.shape, bool)
+    return shade_relief(s.relief, on)
 
 
 # Growth maps: arrival times (``wzrd.growth``), encoded white = lights first,
@@ -474,7 +522,7 @@ SHOW_INDEX = "show_maps.json"
 _FUNCTIONS = {f.__name__: f for f in (
     edges_canny, edges_direction, lineart_xdog, surface_soft, surface_mask, surface_pale,
     regions_color, regions_outline, regions_distance, depth_normals, depth_contours,
-    surface_reflectance, growth_regions, growth_wall, growth_rise,
+    surface_reflectance, growth_regions, growth_wall, growth_rise, depth_relief,
 )}
 
 

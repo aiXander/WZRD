@@ -90,7 +90,8 @@ Nothing deploys from this repo.
 | `islands` | colour regions (greedy clustering in CIELAB) + connected components; region extract / edit / compact / from-pack |
 | `prepare_surface` | `rectify_surface`: lit (+ ambient) photo → rectified crop, dark surface, aligned ambient |
 | `level` | a photo's roll from its straight lines (the wizard's Auto-level) |
-| `depth` (+ `depth_worker`) | MoGe-3 depth of a surface crop in a throwaway uv env (MLX on Apple, PyTorch on Linux) |
+| `depth` (+ `depth_worker`) | depth map of a surface crop in a throwaway uv env: Depth Pro 2 L (PyTorch, MPS or CUDA; weights research-only) by default, MoGe-3 (MIT) selectable |
+| `depth_tune` | the model's depth map refitted to the wall by show setup's four dials: the show's depth map (range cut, tilt out) + its signed relief map |
 | `align_aids` | projector-alignment maps + the alignment clip |
 | `pack` | authors the pack (`pack.json` + `masks/` + `references/`) the engine plays |
 | `conditioning` | a show's conditioning maps (edges, regions, depth normals, growth…), passed to tools as `map:<id>` |
@@ -171,8 +172,8 @@ WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json pnpm tauri dev
 pnpm gig                                  # a show/gig: release build (no bundle), then runs it; args + env pass through. Never play a show on tauri dev.
 ../scripts/wzrd build                     # the same built app, rebuilt only when its sources changed (Xander types `wzrd build` or `wzrd show`, the same command); `wzrd stalls` = scripts/ui_stalls.py
 
-# Audio feature server (separate repo, OSC → :9000)
-cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server --open
+# Audio feature server (separate repo, OSC → :9000). The app starts it itself (Rust binary, no page); by hand, for a bare engine:
+cd ~/Documents/GitHub/Realtime_PyAudio_FFT && make start   # builds + runs the Rust engine, opens its page
 ```
 
 **Environment:** `.env`, loaded when `wzrd_mcp` is imported; `.env.example` documents the keys a session sets (API keys, TextureFlow backend, headless show). Precedence (`wzrd_mcp/__init__.py`): the shell's environment, then `.env`, then `~/.eve` (an Eden-era secrets file); none overrides a key already set. Overrides and tuning keys it omits are read where they're used (grep `getenv`): `WZRD_MEDIA_ROOT` (the media library), `WZRD_RENDER_CORE` (the binary `simulate_projection` runs), `WZRD_EFFECTS_ROOT`, `WZRD_RECIPES_ROOT`, `WZRD_PROMPTS_ROOT`, `WZRD_ENGINE_WS`, `WZRD_MODAL_ENV`, `TEXTUREFLOW_MODAL_SLOTS`, `TEXTUREFLOW_LOCAL_CTL`.
