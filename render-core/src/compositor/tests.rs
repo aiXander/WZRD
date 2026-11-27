@@ -779,9 +779,11 @@ fn region_scissor_is_bit_identical_for_every_shipped_effect() {
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let hap_q = root.join("tests/fixtures/hap_q.mov");
-    let mut cases: Vec<(EffectRegistry, String, String)> = Vec::new();
+    // One registry per effects folder, shared by its cases: a load parses every
+    // shader in the folder, so a registry per case made this test quadratic.
+    let mut cases: Vec<(std::rc::Rc<EffectRegistry>, String, String)> = Vec::new();
     for fx_dir in [None, Some(root.join("../library/effects")), Some(root.join("examples/effects"))] {
-        let reg = EffectRegistry::new(fx_dir.clone());
+        let reg = std::rc::Rc::new(EffectRegistry::new(fx_dir.clone()));
         let mut names: Vec<String> = reg
             .effects
             .iter()
@@ -790,10 +792,10 @@ fn region_scissor_is_bit_identical_for_every_shipped_effect() {
             .collect();
         names.sort();
         for n in names {
-            cases.push((EffectRegistry::new(fx_dir.clone()), n.clone(), "still.png".into()));
+            cases.push((reg.clone(), n.clone(), "still.png".into()));
             // HAP Q (scaled YCoCg) through the image path, where BC exists.
             if gpu.bc_supported && matches!(n.as_str(), "edgeGlow" | "waveWarp") {
-                cases.push((EffectRegistry::new(fx_dir.clone()), n, hap_q.display().to_string()));
+                cases.push((reg.clone(), n, hap_q.display().to_string()));
             }
         }
     }
