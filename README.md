@@ -130,7 +130,7 @@ A show is a folder under `projects/` (gitignored; move the root with `WZRD_PROJE
 No UI: for quick shader iteration, or a show that runs from a file.
 
 ```bash
-[ -d projects/fey ] || cp -R library/shows/fey projects/fey   # once, from the repo root (the app does this on first launch)
+[ -d projects/fey ] || { mkdir -p projects && cp -R library/shows/fey projects/fey; }   # once, from the repo root (the app does this on first launch)
 cd render-core
 cargo run --release -- --scene ../projects/fey/scene.json --effects ../library/effects --windowed --no-osc
 ```
