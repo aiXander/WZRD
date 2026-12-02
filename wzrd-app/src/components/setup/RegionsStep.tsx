@@ -304,6 +304,8 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
     !ID_RE.test(id) ? 'lowercase letters, digits, _ or -' : d.ids.indexOf(id) !== i ? 'already used' : null
   );
   const idsOk = regions.length > 0 && idProblems.every((p) => !p);
+  // No segmentation map at all: the build makes one region covering the whole canvas.
+  const wholeCanvas = !seg && !d.result;
   const packName = slugId(d.packName);
 
   const isOpen = showName() === project;
@@ -326,7 +328,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
   };
 
   const build = async (thenOpen: boolean) => {
-    if (!d.result || !idsOk) return;
+    if (!wholeCanvas && (!d.result || !idsOk)) return;
     setBusy('build');
     setErr(null);
     try {
@@ -339,8 +341,9 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
         if (label) labels[id] = { label };
       });
       const r = await runTool<{ pack_dir: string; region_count: number; note?: string; scene_json?: string }>('build_pack', {
-        masks: regions.map((x) => x.region_mask),
-        mask_ids: d.ids,
+        // No masks: build_pack makes the one whole-canvas region.
+        masks: wholeCanvas ? [] : regions.map((x) => x.region_mask),
+        ...(wholeCanvas ? {} : { mask_ids: d.ids }),
         ...(surface ? { surface_image: surface } : {}),
         ...(info.assets.surface_lit?.exists ? { surface_lit_image: info.assets.surface_lit.path } : {}),
         ...(capture ? { source_capture: capture.path } : {}),
@@ -350,25 +353,30 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
       });
       // The scene took the pack: regions/ keeps just what was built (regions/<pack>/),
       // the other runs and old packs go to the trash. Undo can't reach past a build.
-      let built = d.result;
-      try {
-        const { ids: _i, labels: _l, trashed: _t, ...tidied } = await runTool<PackRegions & { trashed: number }>('tidy_setup', {
-          step: 'regions',
-          regions_dir: d.result.regions_dir,
-          ids: d.ids,
-          labels: d.labels,
-          project,
+      const builtInfo = { pack_dir: r.pack_dir, region_count: r.region_count, note: r.note, scene_json: r.scene_json };
+      if (!d.result) {
+        set({ built: builtInfo }); // the whole-canvas region: no extracted regions to tidy or keep
+      } else {
+        let built = d.result;
+        try {
+          const { ids: _i, labels: _l, trashed: _t, ...tidied } = await runTool<PackRegions & { trashed: number }>('tidy_setup', {
+            step: 'regions',
+            regions_dir: d.result.regions_dir,
+            ids: d.ids,
+            labels: d.labels,
+            project,
+          });
+          built = tidied;
+        } catch (e) {
+          console.warn('tidy regions', e);
+        }
+        set({
+          built: builtInfo,
+          result: built,
+          ...(built !== d.result ? { undo: [] } : {}),
+          origin: { pack: baseName(r.pack_dir), result: built, ids: d.ids, labels: d.labels, surface, packName: d.packName },
         });
-        built = tidied;
-      } catch (e) {
-        console.warn('tidy regions', e);
       }
-      set({
-        built: { pack_dir: r.pack_dir, region_count: r.region_count, note: r.note, scene_json: r.scene_json },
-        result: built,
-        ...(built !== d.result ? { undo: [] } : {}),
-        origin: { pack: baseName(r.pack_dir), result: built, ids: d.ids, labels: d.labels, surface, packName: d.packName },
-      });
       await refreshProjectInfo(project);
       // The note names layers whose old region is gone: they now cover the whole wall.
       useStore.getState().toast(`Built a ${r.region_count}-region pack${r.note ? `. ${r.note}` : ''}`, 'ok');
@@ -411,7 +419,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
             />
           ) : (
             <StepCommit
-              label={`Build${regions.length ? ` ${regions.length} regions` : ''} & open →`}
+              label={wholeCanvas ? 'One region for the whole canvas & open →' : `Build${regions.length ? ` ${regions.length} regions` : ''} & open →`}
               busy={busy === 'build' || busy === 'open'}
               busyLabel={busy === 'open' ? 'Opening…' : 'Building…'}
               blocked={
@@ -426,13 +434,13 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                   : !d.result
                   ? seg
                     ? '↻ Extract the regions first (right panel)'
-                    : 'Pin a segmentation map in the previous step'
+                    : null
                   : !idsOk
                   ? 'Fix the region ids marked in red'
                   : null
               }
               warn={tweaked ? "Your latest tweaks aren't extracted yet: this builds the regions on screen" : null}
-              locks={<>{regions.length} regions, then opens {project} and goes on to Depth</>}
+              locks={wholeCanvas ? <>one region, <b className="text-fg">wall</b>, covering the canvas (no segmentation map), then opens {project} and goes on to Depth</> : <>{regions.length} regions, then opens {project} and goes on to Depth</>}
               secondary={
                 <>
                   {closeBtn}
@@ -440,7 +448,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                     size="lg"
                     tone="ghost"
                     className="shrink-0"
-                    disabled={!d.result || !idsOk || !!busy || unchanged}
+                    disabled={wholeCanvas ? !!busy : !d.result || !idsOk || !!busy || unchanged}
                     title="Build the pack and keep the open show on the wall"
                     onClick={() => build(false)}
                   >
@@ -478,7 +486,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
               </Note>
             ) : (
               <Note>
-                {seg ? '↻ Extract regions in the right panel splits the map into one mask per colour.' : 'Pin a segmentation map in the previous step (or pick one in the right panel).'}
+                {seg ? '↻ Extract regions in the right panel splits the map into one mask per colour.' : 'No segmentation map: pin one in the previous step or pick one in the right panel, or build the whole canvas as one region.'}
               </Note>
             )
           ) : (

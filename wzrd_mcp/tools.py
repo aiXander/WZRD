@@ -49,6 +49,23 @@ def _canvas(**sizing: Any) -> Optional[tuple[int, int]]:
     return size
 
 
+WHOLE_CANVAS_REGION = "wall"
+
+
+def _whole_canvas_mask(size: Optional[tuple[int, int]], surface: Optional[str]) -> str:
+    """A white mask the size of the canvas (else of the surface image): the one region
+    of a show built without a segmentation map."""
+    from PIL import Image
+
+    if not size and surface:
+        size = Image.open(surface).size
+    if not size:
+        raise ToolError("no masks and no canvas or surface_image to size a whole-canvas region by")
+    path = Path(mkdtemp(prefix="wzrd_wall_")) / f"{WHOLE_CANVAS_REGION}.png"
+    Image.new("L", size, 255).save(path)
+    return str(path)
+
+
 def _check_canvas_image(path: str, size: tuple[int, int], what: str) -> None:
     from PIL import Image
 
@@ -1158,10 +1175,11 @@ async def build_pack(
     is written; an existing one is repointed at it, and a layer targeting a
     region or group the pack doesn't have moves to the whole wall (`note` names them). In a project with a canvas the pack is authored at the canvas (the engine
     scales it to the projector): leave projector_width/height unset, and the
-    surface_image must be canvas-sized.
+    surface_image must be canvas-sized. No masks: one region, `wall`, covering the
+    whole canvas (a show with no segmentation map).
 
     Args:
-        masks: Mask images (paths/URLs), typically extract_color_regions' region_mask files. Max 256.
+        masks: Mask images (paths/URLs), typically extract_color_regions' region_mask files. Max 256. Empty: one whole-canvas region.
         surface_image: The darkened/aligned surface (preview overlay; sets projector resolution if not given).
         mask_ids: Semantic ids parallel to `masks` (same length); default = mask file stems.
         projector_width: Projects without a canvas only: pixels; defaults to the surface image width.
@@ -1191,6 +1209,8 @@ async def build_pack(
         _check_canvas_image(surf_path, size, "surface_image")
     if size and lit_path:
         _check_canvas_image(lit_path, size, "surface_lit_image")
+    if not resolved_masks:
+        resolved_masks, mask_ids = [_whole_canvas_mask(size, surf_path)], [WHOLE_CANVAS_REGION]
 
     # Stage masks with stable, ordered filenames so the pack's mask discovery sees
     # them in the caller's order.

@@ -119,7 +119,7 @@ Project menu → **New show…** opens the **Show setup** wizard (the screenshot
 1. **Show** — a name and the canvas size (fixed once chosen).
 2. **Photos** — a photo of the surface with the projector showing white (**Project white** does that), one in ambient light, or both. A single daylight photo also works.
 3. **Surface** — drag four corners onto the projector's light box (or let it snap to the light); the crop becomes the show's canvas.
-4. **Segmentation** — an AI segmentation map of the surface in flat colours (`nano_banana`, needs `GEMINI_API_KEY`). No key: paint the map yourself (flat colours over the crop, in any image editor) and pick it with **Choose file…** in the Regions step.
+4. **Segmentation** — an AI segmentation map of the surface in flat colours (`nano_banana`, needs `GEMINI_API_KEY`). No key: paint the map yourself (flat colours over the crop, in any image editor) and pick it with **Choose file…** in the Regions step, or **Skip** to play the whole canvas as one region.
 5. **Regions** — name, merge, split and fill the regions; these ids are what layers and clips target.
 6. **Depth** — a depth model reads the surface. The first run downloads it into a throwaway environment (a few minutes, ~1.4 GB). The default, Apple's Depth Pro 2, has **research-only weights**; MoGe-3 (MIT) is selectable.
 

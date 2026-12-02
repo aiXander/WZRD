@@ -134,6 +134,13 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
             busy={locking}
             busyLabel="Locking in…"
             onCommit={lockIn}
+            secondary={
+              map ? null : (
+                <Btn size="lg" tone="ghost" className="shrink-0" onClick={nextSetupStep} title="No map: the next step builds one region covering the whole canvas">
+                  Skip: whole canvas →
+                </Btn>
+              )
+            }
           />
           {staleMap && <Note tone="warn">{STALE_SEGMENTATION}</Note>}
           <div className="flex flex-col gap-2">

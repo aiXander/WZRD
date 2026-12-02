@@ -3952,6 +3952,12 @@ def test_groups():
             labelled = json.loads((Path(rebuilt["pack_dir"]) / "pack.json").read_text())["regions"]
             assert next(x for x in labelled if x["id"] == "a")["label"] == "Old key", labelled
 
+            # No masks (a show with no segmentation map): one region covering the whole canvas.
+            wall = await build([])
+            whole = json.loads((Path(wall["pack_dir"]) / "pack.json").read_text())["regions"]
+            assert wall["region_count"] == 1 and [x["id"] for x in whole] == ["wall"], whole
+            assert whole[0]["bbox"] == [0, 0, *canvas], whole[0]
+
     try:
         asyncio.run(run())
     finally:
