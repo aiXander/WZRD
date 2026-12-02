@@ -59,7 +59,7 @@ From the regions and depth, WZRD derives about fifteen **conditioning maps** of 
 | [uv](https://docs.astral.sh/uv/) | Python 3.10+ and its packages | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
 | Rust via [rustup](https://rustup.rs) | the engine and the app shell | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` — `rust-toolchain.toml` pins the version, rustup fetches it on the first build. Use rustup's `cargo`, not Homebrew's. |
 | Node 20+ and [pnpm](https://pnpm.io) | the app's UI | `brew install node pnpm` |
-| FFmpeg **with the `hap` encoder** | video I/O and making clips playable | `brew install ffmpeg-full`. Homebrew's plain `ffmpeg` lacks `hap`; if both are installed: `brew unlink ffmpeg && brew link --overwrite --force ffmpeg-full`. Check: `ffmpeg -hide_banner -encoders \| grep hap` |
+| FFmpeg **with the `hap` encoder** | video I/O and making clips playable | `brew install ffmpeg-full && brew link --overwrite --force ffmpeg-full` (it is keg-only, so without the link there is no `ffmpeg` on your PATH; Homebrew's plain `ffmpeg` lacks `hap`, and `brew unlink ffmpeg` first if it is installed). Check: `ffmpeg -hide_banner -encoders \| grep hap` |
 
 ### 2. Clone and install
 
@@ -119,7 +119,7 @@ Project menu → **New show…** opens the **Show setup** wizard (the screenshot
 1. **Show** — a name and the canvas size (fixed once chosen).
 2. **Photos** — a photo of the surface with the projector showing white (**Project white** does that), one in ambient light, or both. A single daylight photo also works.
 3. **Surface** — drag four corners onto the projector's light box (or let it snap to the light); the crop becomes the show's canvas.
-4. **Segmentation** — an AI segmentation map of the surface in flat colours (`nano_banana`, needs `GEMINI_API_KEY`).
+4. **Segmentation** — an AI segmentation map of the surface in flat colours (`nano_banana`, needs `GEMINI_API_KEY`). No key: paint the map yourself (flat colours over the crop, in any image editor) and pick it with **Choose file…** in the Regions step.
 5. **Regions** — name, merge, split and fill the regions; these ids are what layers and clips target.
 6. **Depth** — a depth model reads the surface. The first run downloads it into a throwaway environment (a few minutes, ~1.4 GB). The default, Apple's Depth Pro 2, has **research-only weights**; MoGe-3 (MIT) is selectable.
 

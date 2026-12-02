@@ -72,7 +72,12 @@ setup() {
   local missing=0 tool
   for tool in uv cargo pnpm ffmpeg; do
     if ! command -v "$tool" >/dev/null; then
-      echo "wzrd: $tool is missing (README → Install → Prerequisites)"
+      if [[ $tool == ffmpeg ]] && command -v brew >/dev/null && brew list ffmpeg-full >/dev/null 2>&1; then
+        # ffmpeg-full is keg-only: installed, but not on the PATH until linked.
+        echo "wzrd: ffmpeg-full is installed but not linked: brew link --overwrite --force ffmpeg-full"
+      else
+        echo "wzrd: $tool is missing (README → Install → Prerequisites)"
+      fi
       missing=1
     fi
   done
