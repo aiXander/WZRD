@@ -99,8 +99,7 @@ async def _fal_subscribe(
     second paid job. When *ctx* is provided, `with_keepalive` pings it while the job runs so the
     MCP client connection doesn't time out during long FAL jobs.
     """
-    if not os.getenv("FAL_KEY"):
-        raise ValueError("FAL_KEY environment variable is not set")
+    _require_key()
     name = tool_name or "fal"
 
     async def submit():
@@ -153,6 +152,13 @@ def _extract_urls(result: dict) -> list[str]:
     return urls
 
 
+def _require_key() -> None:
+    """Refuse before any upload or paid submit when this machine has no FAL key."""
+    if not (os.getenv("FAL_KEY") or (os.getenv("FAL_KEY_ID") and os.getenv("FAL_KEY_SECRET"))):
+        raise ToolError("No FAL key on this machine: set FAL_KEY in WZRD's .env. "
+                        "Without one, use pika_h3_image_to_video for image→video.")
+
+
 # ---------------------------------------------------------------------------
 # Local file -> FAL-visible URL
 # ---------------------------------------------------------------------------
@@ -182,6 +188,7 @@ async def _download(url: str, dest: str, tool_name: str) -> str:
 
 async def _to_fal_urls(values: list[Optional[str]]) -> list[Optional[str]]:
     """`_to_fal_url` across a list, uploading any local inputs concurrently."""
+    _require_key()
     return list(await asyncio.gather(*(_to_fal_url(v) for v in values)))
 
 

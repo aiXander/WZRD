@@ -3982,6 +3982,7 @@ def test_netwait():
                GEMINI_API_KEY="test", FAL_KEY="test", PIKA_API_KEY="test", also=("GOOGLE_GEMINI_BASE_URL",))
 
     from wzrd_mcp.server import mcp  # first: it registers the tool modules in their working order
+    from fastmcp.exceptions import ToolError
     from wzrd_mcp import fal_tools, google_tools, jobs, netwait, pika_tools
 
     with socket.socket() as s:  # a port nobody listens on yet: "the internet is down"
@@ -4053,6 +4054,15 @@ def test_netwait():
             assert len(calls) == want, f"{op.__name__}: {len(calls)} calls, want {want}"
 
     async def kling_keeps_its_job():
+        # no key: an actionable refusal before the input upload, not a fal_client crash (feedback 2026-11-25)
+        key = os.environ.pop("FAL_KEY")
+        try:
+            await fal_tools._to_fal_urls(["/nonexistent.png"])
+            raise AssertionError("uploaded without a FAL key")
+        except ToolError as exc:
+            assert "FAL_KEY" in str(exc), exc
+        finally:
+            os.environ["FAL_KEY"] = key
         # after FAL accepted the request, neither a lost connection nor a 5xx buys a second job
         for first_poll_error in (httpx.ConnectError("connection lost"), RuntimeError("502 Bad Gateway")):
             submits, gets = [], []
