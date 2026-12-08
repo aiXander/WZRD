@@ -32,6 +32,20 @@ Promote an item into a real plan if it grows past a few hours.
   #7 on the Artificial Analysis edit board) as a cheap draft next to
   `nano_banana` — a separate tool or a `quality` arg on the main one. Current
   model choices: [reference/hosted-models.md](../reference/hosted-models.md).
+- **Mask-locked surface edits in `nano_banana` (Xander 2026-12-09: future).** Nano
+  Banana 3 takes a hard mask: `image_1` annotated `reference_type: "base_image"`
+  plus a binary PNG annotated `"mask"`, where only white may change (Google's image
+  generation docs, "hard mask"). Today "leave the surface untouched" is a prompt
+  request, and it leaks: on 2026-12-09 the fey duck edit (record
+  `r_01M6MCTJF1RGWNH3X9EX5SXHBX`) lifted the darkened surface's sky and roof from
+  mean brightness 19 to 33-51 on both models, run to run, and Nano Banana 3 still
+  lifted them to 34 when told to keep image_1's exposure. On a dark show that
+  stray brightness is light thrown on the building. Shape: an optional `mask` arg
+  (a path, or built from the `region` / `group:` box the output is for), sent with
+  the annotations; then the alignment and outside-mask-change check the migration
+  used (fey surface plus a subject: `check_frames` shift and share of pixels
+  changed outside the mask, which should be about 0). Open: whether the agent-facing
+  default should always mask a region render.
 - **TextureFlow exact length without a control_input (a textureflow-lab change).**
   Agent feedback 2026-11-06: with no `control_input` the endpoint loops its 4 s
   `a_black_video.mp4` and rounds `n_seconds` up to whole loops, capped at 1.25×
