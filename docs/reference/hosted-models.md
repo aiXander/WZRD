@@ -6,7 +6,7 @@ the tools register and how their prompting craft is split out into skills:
 
 | Tool | Model | Module · key | Status |
 |---|---|---|---|
-| `nano_banana` | Nano Banana 2.1 (`gemini-nano-banana-2.1`), Google direct | `wzrd_mcp/google_tools.py` · `GEMINI_API_KEY` (fallback `VERTEX_API_KEY`) | default image tool |
+| `nano_banana` | Nano Banana 3 (`gemini-nano-banana-3`), Google direct | `wzrd_mcp/google_tools.py` · `GEMINI_API_KEY` (fallback `VERTEX_API_KEY`) | default image tool |
 | `kling_v25_image_to_video` | Kling v2.5 Turbo Pro | `wzrd_mcp/fal_tools.py` · `FAL_KEY` | enabled; video tool for best quality on request |
 | `kling_v3_image_to_video` | Kling v3 Standard | `wzrd_mcp/fal_tools.py` · `FAL_KEY` | disabled in `tools_config.json` |
 | `pika_h3_image_to_video` | Pika H3 Flex (`pika/pika-h3-flex/image-to-video`), Pika API | `wzrd_mcp/pika_tools.py` · `PIKA_API_KEY` | enabled; default video tool |
@@ -23,9 +23,15 @@ vendor calls them (Kling v3 maps them to `start_image_url` / `end_image_url`).
 Shared: `wzrd_mcp/_keepalive.py` (`with_keepalive` — pings the MCP client with
 progress every 15 s while a remote call runs, returns the moment it finishes).
 
-## Image: Nano Banana 2.1 on Google (since 2026-10-09)
+## Image: Nano Banana 3 on Google
 
-**Why this model.** Replaced Nano Banana Pro (`nano_banana_pro`, removed) after
+**Why this model.** Nano Banana 3 replaced 2.1 on Xander's call (2026-12-09:
+"better in all aspects"), at the same token prices and 1.5-3x faster. On the
+WZRD-critical case it holds a surface better: asked to add one subject to a
+marker grid, 3 kept every grid line and dot in place where 2.1 redrew the grid.
+Thinking can't be turned off on 3 and is billed; `minimal` is accepted.
+
+2.1 itself had replaced Nano Banana Pro (`nano_banana_pro`, removed) after
 a blind shootout on WZRD-shaped tasks: Xander ranked 4 images per row
 (2 models × 2 seeds) over 11 rows; 2.1 scored **40 pts, avg rank 2.18, 8 rows
 won** vs Pro's **26 pts, 2.82, 3 won**. Tied on plain compositing and new
@@ -47,7 +53,8 @@ kasbah case (share of wall pixels changed: FAL 0.12, Google 0.12–0.16).
   are `netwait` ([mcp-server.md](mcp-server.md), "Network outages"), because
   the SDK's aiohttp path retries a failed connect only once.
 - **Hangs are cut short.** Each request carries its own timeout by
-  resolution, `_ATTEMPT_TIMEOUT_S` = 60 s at 1K, 90 s at 2K, 180 s at 4K. A
+  resolution, `_ATTEMPT_TIMEOUT_S` = 60 s at 1K, 90 s at 2K, 180 s at 4K
+  (sized on 2.1's log; generous for 3, which answers 1K in under 20 s). A
   request past it is a hang, not a slow render: `netwait` sends it again (up
   to 3 times). Why tight: on 2026-11-12 one request hung 300 s (the old cap)
   while a crowd idea waited, then came back in 60 s on its resend. Every real
@@ -67,18 +74,31 @@ kasbah case (share of wall pixels changed: FAL 0.12, Google 0.12–0.16).
   (`jobs.charge`): a filtered retry, a failed image of `num_images>1`, and a
   call that ends with no image at all count toward the cap (`test.py mcp`).
 
-**Output size (measured 2026-10-10)** — the geometry every WZRD surface
-pipeline depends on:
-- An **explicit `aspect_ratio`** returns that aspect's native size: 1K =
+**Output size** — the geometry every WZRD surface pipeline depends on:
+- **The canvas grid is 2.1's native sizes and stays so**
+  (`wzrd.utils.NANO_BANANA_SIZES`, mirrored in `render-core/src/pack.rs`): 1K =
   1:1 1024×1024 · 2:3 848×1264 · 3:2 1264×848 · 3:4 896×1200 · 4:3 1200×896
   · 4:5 928×1152 · 5:4 1152×928 · 9:16 768×1376 · **16:9 1376×768** · 21:9
-  1584×672; 2K/4K are exactly ×2/×4. A reference of another aspect is
-  **cover-cropped** to it — a 16:9 surface loses ≈3 px top and bottom
-  (1.792 vs 1.778). The table is `wzrd.utils.NANO_BANANA_SIZES`.
-- **`"auto"` follows image_1's own aspect**, not the nearest native one: a
-  600×1064 region crop came back 768×1362. That is why the tool defaults to
-  `"auto"` whenever refs are given (a canvas surface stays the canvas, a
-  region crop stays its box) and to the project canvas's aspect for
+  1584×672; 2K/4K ×2/×4. Saved projects and packs carry these sizes.
+- **Nano Banana 3 at an explicit aspect** (measured 2026-12-09, 1K): 1:1
+  1024×1024 · 2:3 832×1248 · 3:2 1248×832 · 3:4 864×1152 · 4:3 1152×864 · 4:5
+  895×1120 · 5:4 1120×895 · 9:16 756×1344 · 16:9 1344×756 · 21:9 1493×640.
+  A text-to-image render is mapped onto the canvas by `uncrop_to_size`.
+- **Trap: 3 squeezes a reference, it doesn't cover-crop it.** "16:9" with a
+  1376×768 surface comes back 1344×756 holding the whole surface, squeezed
+  non-uniformly; `uncrop_to_size` then leaves it 5.7 px off at the edges
+  (a plain stretch would be 0.5 px, but stretching is wrong for every other
+  case, D8). 2.1 cover-cropped instead. So `google_tools._sent_aspect` sends
+  an explicit aspect that image_1 already has (within
+  `ASPECT_RATIO_TOLERANCE`) as `"auto"` (`test.py mcp` pins it). A
+  deliberately different aspect (a 21:9 sprite sheet from a drawing) is sent
+  as asked: that is a re-framing, not a surface edit.
+- **`"auto"` follows image_1's own aspect** at the model's pixel budget, so
+  it maps back by a uniform scale: a 1376×768 surface → 1318×736 (2K:
+  2694×1504, not exactly ×2), a 600×1064 crop → 757×1344; markers land within
+  1 px after uncrop, the fey surface's building within 1.1 px
+  (`check_frames.shift_px`). That is why the tool defaults to `"auto"`
+  whenever refs are given and to the project canvas's aspect for
   text-to-image.
 - Either way, a result that doesn't match its reference's size is mapped
   back with `wzrd.utils.uncrop_to_size` (uniform scale + centred bands) —
@@ -116,10 +136,11 @@ there is **no budget alert** on the project (the only cap is the rate tier's
 $10 per 10 min) and the tier's RPM wasn't checked (4 concurrent calls were
 fine).
 
-**Numbers (2026-10-09):** latency at 1K with 2 refs: `minimal` ~13 s,
-`medium` ~18–30 s; 2K `medium` ~40 s; 4K t2i `minimal` ~24 s. Price per
-image: $0.034 / $0.050 / $0.113 at 1K / 2K / 4K, plus ~$0.002 per input image;
-a 2-ref 1K `medium` call ≈ $0.045. Batch API is half price (≤24 h) — not
+**Numbers (Nano Banana 3, 2026-12-09):** latency at 1K: text-only 6.5–8.4 s,
+1 ref `medium` 9–16 s, 2 refs ~20 s; 2K with 1 ref ~18 s. Thinking ~350–820
+tokens. Price per image: $0.034 / $0.050 / $0.113 at 1K / 2K / 4K (an 8K tier
+exists at $0.34, the tool doesn't offer it), plus ~$0.002 per input image;
+a 1-2 ref 1K `medium` call ≈ $0.045–0.055. Batch API is half price (≤24 h) — not
 wired up. Search grounding (`enable_web_search`) works with image output.
 
 **Cast light** (a subject lighting the structure around it; the prompt craft is

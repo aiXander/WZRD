@@ -1,4 +1,4 @@
-"""Google API tool wrappers for the WZRD MCP server: Nano Banana 2.1 images.
+"""Google API tool wrappers for the WZRD MCP server: Nano Banana 3 images.
 
 Calls Google directly with the `google-genai` SDK — reference images go inline
 in the request as bytes (no upload step, no queue polling) and the result lands
@@ -32,13 +32,14 @@ from ._log import log_progress
 from .file_io import resolve_input_async
 from .server import tool
 
-# Runs Nano Banana 2.1. It replaced Nano Banana Pro on 2026-10-09 after a blind
-# shootout on WZRD tasks (scripts/fal_shootout.py): better on story continuity,
-# keyframe pairs and keeping a projection surface untouched; ~4× cheaper
-# (token-billed, ~$0.04 at 1K) and ~2× faster. It moved from FAL to Google
-# direct the same day (scripts/google_nb_probe.py: equal quality, no upload,
-# no FAL markup). The tool name is model-agnostic so the next swap is _MODEL.
-_MODEL = "gemini-nano-banana-2.1"
+# Runs Nano Banana 3 (Xander's call, 2026-12-09: better than 2.1 in every
+# respect, same token prices, ~6-8 s at 1K). Before it: Nano Banana 2.1, which
+# beat Nano Banana Pro in a blind WZRD shootout (scripts/fal_shootout.py) and
+# moved from FAL to Google direct (scripts/google_nb_probe.py). It renders at
+# slightly different native sizes than the canvas grid; `wzrd.utils.uncrop_to_size`
+# maps them back (NANO_BANANA_SIZES). The tool name is model-agnostic so the
+# next swap is _MODEL.
+_MODEL = "gemini-nano-banana-3"
 
 _MAX_REFS = 14
 _REF_MAX_SIDE = 2048  # larger refs are shrunk in memory: payload size costs latency
@@ -57,7 +58,7 @@ _FILTER_REASONS = {
     "BLOCKLIST", "SPII",
 }
 
-# USD per 1M tokens (Google list price, standard tier, 2026-10).
+# USD per 1M tokens (Google list price, standard tier; 2.1 and 3 alike, checked 2026-12-09).
 _USD_PER_M_INPUT = 1.50
 _USD_PER_M_TEXT_OUT = 7.50  # text + thought tokens
 _USD_PER_M_IMAGE_OUT = 30.0
@@ -126,12 +127,29 @@ def _load_ref(path: str) -> types.Blob:
     return types.Blob(mime_type="image/jpeg", data=buf.getvalue())
 
 
-async def _contents(prompt: str, refs: list[str]) -> list[types.Part]:
+def _sent_aspect(aspect_ratio: str, image_1: Optional[str]) -> str:
+    """The aspect to ask Google for. An explicit one that image_1 already has (within
+    `ASPECT_RATIO_TOLERANCE`, e.g. "16:9" with a 1376x768 canvas surface) goes as "auto".
+    Nano Banana 3 squeezes a reference into its own native size (16:9: 1344x756) instead of
+    cover-cropping it, and no uncrop undoes a squeeze (5.7 px off at the edges, 2026-12-09);
+    "auto" keeps image_1's own aspect, which maps back within 1 px."""
+    if aspect_ratio == "auto" or not image_1:
+        return aspect_ratio
+    from wzrd.utils import aspect_ratios_match
+
+    try:
+        w, h = (float(n) for n in aspect_ratio.split(":"))
+    except ValueError:
+        return aspect_ratio  # Google names the bad value
+    with Image.open(image_1) as im:
+        return "auto" if aspect_ratios_match(im.width / im.height, w / h) else aspect_ratio
+
+
+async def _contents(prompt: str, paths: list[str]) -> list[types.Part]:
     """`image_1:` label + image part per ref (1-based — the model's own text
     numbers inputs from 0, so the explicit labels matter), prompt last."""
     from google.genai import types
 
-    paths = await asyncio.gather(*(resolve_input_async(r) for r in refs))
     blobs = await asyncio.gather(*(asyncio.to_thread(_load_ref, p) for p in paths))
     parts: list[types.Part] = []
     for i, blob in enumerate(blobs, 1):
@@ -243,7 +261,7 @@ async def nano_banana(
     allow_over_cap: bool = False,
     ctx: Optional[Context] = None,
 ) -> dict:
-    """Generate or edit an image with Nano Banana 2.1 (Google). Keyframes on a surface, surface masking, segmentation maps, character poses.
+    """Generate or edit an image with Nano Banana 3 (Google). Keyframes on a surface, surface masking, segmentation maps, character poses.
 
     No image_urls = text-to-image. With image_urls, each reference is labelled
     image_1, image_2, … in list order and the prompt addresses them by those
@@ -256,7 +274,7 @@ async def nano_banana(
             14, best ≤10 (quality drops with more).
         num_images: Images per call (1-4). For variations, prefer parallel calls with num_images=1 and slightly different prompts.
         resolution: "1K", "2K" or "4K" (billed per output token: ~$0.034 / $0.050 / $0.113 per image). Default: the project canvas's tier, else "1K".
-        aspect_ratio: "auto", "21:9", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16", "4:1", "1:4", "8:1", "1:8". Default: "auto" with references (image_1's aspect: a canvas surface stays the canvas, a region's `shape` stays its box), else the project canvas's aspect, else "1:1".
+        aspect_ratio: "auto", "21:9", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16", "4:1", "1:4", "8:1", "1:8". Default: "auto" with references (image_1's aspect: a canvas surface stays the canvas, a region's `shape` stays its box), else the project canvas's aspect, else "1:1". One image_1 already has is sent as "auto", so the surface stays aligned.
         enable_web_search: Use Google Search grounding for current events or real-world references.
         seed: Random seed (0-2147483647). It nudges the composition but does not reproduce an image exactly.
         thinking_level: How much the model reasons before drawing. "minimal" (~30% faster, fine for simple edits), "medium" (default), or "high".
@@ -281,9 +299,11 @@ async def nano_banana(
     client, backend = _client()
     from google.genai import types
 
+    paths = list(await asyncio.gather(*(resolve_input_async(r) for r in image_urls)))
+    sent_aspect = _sent_aspect(aspect_ratio, paths[0] if paths else None)
     image_config = types.ImageConfig(image_size=resolution)
-    if aspect_ratio and aspect_ratio != "auto":
-        image_config.aspect_ratio = aspect_ratio
+    if sent_aspect != "auto":
+        image_config.aspect_ratio = sent_aspect
     config = types.GenerateContentConfig(
         response_modalities=["TEXT", "IMAGE"],
         image_config=image_config,
@@ -292,7 +312,7 @@ async def nano_banana(
         tools=[types.Tool(google_search=types.GoogleSearch())] if enable_web_search else None,
         http_options=types.HttpOptions(timeout=_ATTEMPT_TIMEOUT_S.get(resolution, 240) * 1000),
     )
-    contents = await _contents(prompt, image_urls)
+    contents = await _contents(prompt, paths)
 
     log_progress("nano_banana", f"Calling Google ({backend}, {_MODEL}) × {num_images}…")
     results = await with_keepalive(
@@ -316,7 +336,7 @@ async def nano_banana(
         costs[str(Path(path).resolve())] = usd
 
     info = {
-        "resolution": resolution, "aspect_ratio": aspect_ratio,
+        "resolution": resolution, "aspect_ratio": sent_aspect,
         "mode": "edit" if image_urls else "txt2img",
         "num_images": len(paths), "backend": backend,
         "thinking_level": thinking_level,

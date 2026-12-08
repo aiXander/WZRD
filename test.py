@@ -3100,10 +3100,11 @@ def _spend_counts_real_money():
 
         # Nano Banana: each answer bills $0.15 of input tokens. The first answer is an image, every
         # later one is filtered (each image tries 3 times), so 1 image of 2 = 4 billed answers.
-        answers = []
+        answers, aspects = [], []
 
         async def generate_content(**kw):
             answers.append(1)
+            aspects.append(kw["config"].image_config.aspect_ratio)
             if len(answers) == 1:
                 part = types.Part(inline_data=types.Blob(mime_type="image/png", data=png))
                 cand = types.Candidate(content=types.Content(role="model", parts=[part]))
@@ -3125,6 +3126,16 @@ def _spend_counts_real_money():
             except ToolError:
                 pass
             assert len(answers) == 7 and round(jobs.recent(1)[0]["est_usd"], 4) == 0.45, jobs.recent(1)[0]
+            # An aspect the surface already has goes as "auto": Nano Banana 3 squeezes a reference
+            # into its own 16:9 (1344x756) instead of cover-cropping it, and no uncrop undoes that.
+            surface = tmp / "surface.png"
+            Image.new("RGB", (1376, 768)).save(surface)
+            for aspect in ("16:9", "21:9"):
+                try:
+                    await tool.run({"prompt": "x", "image_urls": [str(surface)], "aspect_ratio": aspect})
+                except ToolError:  # filtered, as every later answer is
+                    pass
+            assert aspects[-6:] == [None] * 3 + ["21:9"] * 3, aspects
         finally:
             google_tools._client = orig
 

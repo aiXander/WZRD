@@ -26,11 +26,13 @@ ASPECT_RATIOS = {
     '9:21': 9 / 21,
 }
 
-# Nano Banana 2.1's native output size per aspect at "1K" ("2K"/"4K" are
-# exactly x2/x4). Every size measured from real outputs, 2026-10-10. It answers
-# a reference of another aspect by cover-cropping it to the nearest of these,
-# so a project canvas or region box at one of these ratios round-trips with
-# no crop at all (D7).
+# The canvas grid: the sizes a project canvas may be ("1K"; "2K"/"4K" are x2/x4),
+# saved in project.json and pack.rs's twin, so they stay as they are. Measured
+# from Nano Banana 2.1's native outputs (2026-10-10). Nano Banana 3 (since
+# 2026-12-09) renders slightly smaller at an explicit aspect (16:9 1344x756,
+# 21:9 1493x640, 9:16 756x1344, 4:3 1152x864, ...), which `uncrop_to_size` maps
+# back; with a reference it keeps image_1's own aspect, so a canvas surface
+# comes back at 1318x736 and scales onto 1376x768 within 1 px (D7).
 NANO_BANANA_SIZES = {
     '1:1': (1024, 1024),
     '2:3': (848, 1264),
@@ -49,8 +51,8 @@ DEFAULT_BASE_RESOLUTION = 1920
 
 # Aspect mismatch above which a generated image is reported as probably
 # re-framed by the model (a warning, never a reason to stretch). Below it the
-# mismatch is the model's own cover-crop to its native size — Nano Banana
-# returns 1376x768 (1.792) for a 16:9 surface — which `uncrop_to_size` undoes
+# mismatch is the model's own cover-crop to its native size — Nano Banana 2.1
+# returned 1376x768 (1.792) for a 16:9 surface — which `uncrop_to_size` undoes
 # exactly. Stretching instead was a constant 0.78 % vertical drift (D8).
 ASPECT_RATIO_TOLERANCE = 0.02
 

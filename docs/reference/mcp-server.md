@@ -572,6 +572,9 @@ set through `set_project(clip_fill=…)` any time; meaning: operator-ui.md "Clip
   `conform_to_size` (cover-crop + resize). Plain resizes remain only where
   the mapping really is a raster scale (surface/canvas → pack/projector
   resolution). Measured on real keyframes: residual 4.1 px → 0.12–0.19 px.
+  Nano Banana 3 squeezes a reference instead of cropping it at an explicit
+  aspect, so `nano_banana` sends one image_1 already has as `"auto"`
+  ([hosted-models.md](hosted-models.md), "Output size").
 - **Region boxes** (`source_box` from `extract_color_regions`) are padded to
   a Nano Banana native aspect (`islands.STANDARD_ASPECT_RATIOS` =
   `NANO_BANANA_SIZES`), and the `region_surface_image` crop has the box's
