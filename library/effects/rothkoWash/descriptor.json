@@ -1,0 +1,135 @@
+{
+  "audio": "react (bass lifts the inner light; kicks push the edges outward; 0 = none)",
+  "brief": "Stacked soft fields of warm inner light, a cool wash bleeding at the edges",
+  "description": "Generator: colour-field painting in light. Two or three soft rectangles of warm light hover stacked in a dim, hot ground, like a Rothko; each was painted wet into wet, so a cool wash has bled into its damp edge and a blue haze rims the warm. The edges creep and feather like pigment spreading in wet paper, the light inside is unevenly mottled like distemper, and the fields breathe, trading height slowly. Fits each region it plays on (frame = Region) or the whole canvas. fields = how many stacked fields (1 to 4). speed = how fast they breathe and the edges creep. bleed = how wet: 0 crisp soft-edged slabs, 1 edges dissolving into a wide cool haze. ground = the dim warm light the fields hover in (0 = black). hue = the warm colour. spectrum = how far apart the warm fields and their cool halo sit. react = the music: bass lifts the inner light, kicks push the edges out. Rothko, colour field, watercolour, wash, wet, bleed, soft, ambient, crimson, ember, blue, grain.",
+  "inputs": [
+    {
+      "default": 2,
+      "max": 4,
+      "min": 1,
+      "name": "fields",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 1.5,
+      "integrate": true,
+      "max": 6,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "bleed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.05,
+      "max": 1,
+      "min": 0,
+      "name": "ground",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.55,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.0,
+      "max": 2,
+      "min": 0,
+      "name": "spectrum",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.5,
+      "max": 3,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "frame",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Region",
+          "Canvas"
+        ]
+      }
+    },
+    {
+      "default": 1.0,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

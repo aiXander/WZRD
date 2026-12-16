@@ -1,0 +1,135 @@
+{
+  "audio": "react (each kick switches on a fresh handful of patches; bass swells them; hats deepen the flutter; 0 = none)",
+  "brief": "Soft patches of ember-to-blue light pulsing on and off like aurora",
+  "description": "Generator: pulsating aurora. Soft, irregular patches of light drift over black and each switches on and off on its own uneven clock: a quick rise, a slower fade, then dark for a while, never in step with its neighbours, so the light moves around the wall without any patch flashing in sync. While lit, a patch flutters at about three times a second. Each patch is hot ember at its heart and cools through pink and lilac to a deep blue at its edge, grainy as film. size = how big the patches are. speed = how fast they drift and how often they pulse. patches = how many there are (few lone glows to a crowded sky). flutter = the shimmer on a lit patch. hue = the colour of a patch's heart. spectrum = how far the colour travels to the edge. react = the music: each kick switches on a fresh handful of patches, bass swells them, hats deepen the flutter. Aurora, northern lights, pulse, patches, glow, grain, soft, ambient, ember, pink, blue.",
+  "inputs": [
+    {
+      "default": 1.0,
+      "max": 2.5,
+      "min": 0.3,
+      "name": "size",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1.5,
+      "integrate": true,
+      "max": 6,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "patches",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "flutter",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.0,
+      "max": 2,
+      "min": 0,
+      "name": "spectrum",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.5,
+      "max": 3,
+      "min": 0,
+      "name": "react",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "frame",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Region",
+          "Canvas"
+        ]
+      }
+    },
+    {
+      "default": 1.0,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}
