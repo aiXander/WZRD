@@ -125,6 +125,7 @@ Nothing deploys from this repo.
 - `uv run python test.py <modules you touched>` passes (`mcp` for anything in `wzrd_mcp/`).
 - Rust changes build with rustup cargo; engine or `src-tauri/` changes carry the perf gate table (rule 12).
 - UI changes pass `pnpm build` (`tsc -b`) in `wzrd-app/`.
+- An effect, shader, clip or piece you made or changed was **looked at**, not only compiled: `view_media` with `on_wall` (or `render-core --still`) at several moments, beside the reference or sketch where there is one. Fix the worst and look again. Your summary says what is still weak and what only Xander can judge on the wall, in motion.
 - Checks you couldn't run (screen-bound, paid, on the wall) are named in your summary, and screen-bound ones are appended to the AFK runbook (rule 14).
 - The doc pass is done: what shipped is in the right `docs/reference/` doc, the plan you worked from is drained.
 
