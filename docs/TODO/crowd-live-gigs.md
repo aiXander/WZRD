@@ -87,7 +87,7 @@ reactivity. **A piece is a scene fragment, not a video.**
 | Between new pieces | Replay earlier pieces. Built: the Console's piece library switches any piece off or on and sets its own loop count (seconds for a piece with no clip); deprioritize and Play next stay; a new piece lingers, returns every few turns for a while and cuts replays short ([crowd.md](../reference/crowd.md) "A new piece gets the floor"). |
 | Show flow | Xander VJs normally with the QR on the wall. Xander starts the first piece by hand from the Console and brings it up at the mixer; turns then advance on their own. In Crowd mode Xander mostly just adjusts effects and masters. |
 | QR | An always-on overlay with a Console checkbox and x, y, size and opacity. |
-| Defaults accepted | Maker model Sonnet 5.5 at medium effort (Xander, 2026-11-04; `model` + `effort` in `gig.yaml`). No credit on the wall. Uploads deleted after 30 days, no permanent gallery. `*.vercel.app` to start. |
+| Defaults accepted | Maker model Sonnet at medium effort (Xander, 2026-11-04; the alias `sonnet`, always the newest, since 2026-12-22; `model` + `effort` in `gig.yaml`). No credit on the wall. Uploads deleted after 30 days, no permanent gallery. `*.vercel.app` to start. |
 | Later, not v1 | Chain mode. Agent rejection. Modulation on one layer's dials inside a piece (dials, fader and mute are built). Copy a piece to the draft. |
 
 ## The add-on rule
@@ -128,7 +128,7 @@ existing perf baselines pass without an update. Feed costs get their own new sce
 - **A running hub keeps old code** until restarted from its lamp.
 - **One Max window for the night.** Two Makers at once share the account's 5-hour window with everything else
   on it. In tuning, read the usage meter before and after each piece to learn how many pieces a window buys; if
-  that is fewer than a night needs, set `model` to Sonnet 5.5 for shader and still pieces and keep Opus for stories.
+  that is fewer than a night needs, set `model` to `sonnet` for shader and still pieces and keep Opus for stories.
 - **Input files are untrusted.** Validate and re-encode downloaded images with Pillow before a Maker sees them.
 - **Perf rule:** feed code is under `render-core/`, so the quick gate plus the new scenarios apply.
 

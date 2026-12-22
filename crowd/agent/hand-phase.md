@@ -46,7 +46,7 @@ Don't help and don't edit. The stills reach the Console as soon as the Gate pass
 
 5 ideas by other people, one version of `maker.md`, the same judge (Xander at the wall). **Tuned when at least 3 of the 5 are good enough for the wall unedited.** Fix what failed, then re-run on ideas that version hasn't seen, or the bar stops measuring anything. This gates the tuning only; the rest of the build carries on beside it.
 
-If a piece buys too much of the Max window, try Sonnet 5.5 on shader and still pieces and keep Opus for stories: `model` in the Console's settings applies from the next Maker.
+If a piece buys too much of the Max window, try Sonnet on shader and still pieces and keep Opus for stories: `model` in the Console's settings applies from the next Maker.
 
 ## What to bring back
 
