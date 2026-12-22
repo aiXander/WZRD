@@ -10,7 +10,7 @@ INIT = {"type": "system", "subtype": "init",
         "tools": ["mcp__wzrd__show_info", "mcp__wzrd__upsert_layer", "mcp__crowd__crowd_submit"],
         "mcp_servers": [{"name": "wzrd", "status": "connected", "source": "dynamic"},
                         {"name": "crowd", "status": "connected", "source": "dynamic"}],
-        "model": "claude-opus-5-5", "apiKeySource": "none"}
+        "model": "claude-opus-5-6", "apiKeySource": "none"}
 REPLY = {"type": "assistant", "message": {"content": [{"type": "text", "text": "painting"}]}}
 RESULT_OK = {"type": "result", "subtype": "success", "is_error": False, "api_error_status": None, "result": "done",
              "num_turns": 7, "total_cost_usd": 1.25}

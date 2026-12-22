@@ -119,8 +119,8 @@ def test_the_makers_effort_is_set_in_the_gig_file_and_reaches_claude(tmp_path, m
     assert load_gig("good").agent["effort"] == "medium"
     with pytest.raises(ValueError, match="effort"):
         load_gig("bad")
-    argv = build_argv("claude", "p", Path("m.json"), Path("i.md"), [], "claude-sonnet-5-5", "medium")
-    assert argv[argv.index("--effort") + 1] == "medium" and argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
+    argv = build_argv("claude", "p", Path("m.json"), Path("i.md"), [], "sonnet", "medium")
+    assert argv[argv.index("--effort") + 1] == "medium" and argv[argv.index("--model") + 1] == "sonnet"
     assert "--effort" not in build_argv("claude", "p", Path("m.json"), Path("i.md"), [], "m"), "unset: the CLI default"
 
 
