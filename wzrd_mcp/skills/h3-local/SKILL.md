@@ -70,10 +70,11 @@ Images fix what is seen at each junction, prompts say how one becomes the next, 
 
 ## Stories with their own sound (type `story`)
 
-New on 24 Dec 2026, checked against the node graph but not rendered yet: smoke-test at 800x448 first. 2-5 keyframes, a prompt and `seconds` per transition, 6-20 s, `loop` or not; no song, so H3 invents the sound from `sound` (concrete scene
-sounds, the same line for the whole film) and nothing follows a beat. The motion LoRA is off, which also keeps the anime people out.
-Alike keyframes (one drawing in black-and-white, half and full colour) give precise change; unlike ones need a cause in the prompt
-or become a cross-fade. Leave `map` out for characters drawn on black: it draws the house through them.
+2-5 keyframes, a prompt and `seconds` per transition, 6-20 s, `loop` or not; no song, so H3 invents the sound from `sound` (concrete scene
+sounds, one line for the whole film; name something audible for every stretch, a "tense silence" can become seconds of dead sound).
+Keyframes are edits of one drawing, all seen frontally: unlike ones or another camera angle become a hard cut. A loop's last window can
+snap into the opening picture; check it. Leave the motion LoRA off (it moves more but loses the story) and `map` out for
+characters drawn on black: it draws the house through them. Best scored: colour breaking out of white lines over the whole surface.
 
 ## Cost and size
 
@@ -82,6 +83,7 @@ or become a cross-fade. Leave `map` out for characters drawn on black: it draws 
 | keyframe 1344x768 | 1 min |
 | clip 5 s, 800x448 | 3 min |
 | loop 18 s (4 images), 800x448 | 11 min |
+| story 13-18 s, 1024x576 | 9-15 min |
 | loop 18 s, 1344x768 | 53 min, and it fills the box's 32 GB RAM |
 
 Draft at 800x448, let Xander pick, then upscale the picks (`seedvr2` to 1920x1088, or `relayvsr`; not yet compared). **A bigger re-render is a different video** (the noise
