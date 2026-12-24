@@ -11,9 +11,8 @@ One RTX 3090 (`ssh rednax-beast`) renders for free. Everything goes through one 
 `uv run scripts/h3_local/h3.py` (run it bare for the job fields): `queue JOBS.json` → `status` → `pull DEST projects/<show> PREFIX`.
 It renders one job at a time, survives a closed laptop, and `ssh` failing means the box is off: say so.
 
-**Licence, unresolved (2026-12-24):** H3's open weights exclude the EU: no use, distribution or display of its output
-there. Xander has written to MiniMax for permission; ask him for the answer before anything made here is shown in
-public or published. `nano_banana`, Krea and the hosted `pika_h3_image_to_video` run under other terms.
+**Licence:** H3's open weights exclude the EU, but MiniMax approved the Pannenhuis show (Xander, 2026-12-24). For any other
+public use, ask him first. `nano_banana`, Krea and the hosted `pika_h3_image_to_video` run under other terms.
 
 ## Judge on the wall, always
 
