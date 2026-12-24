@@ -69,7 +69,8 @@ class Surface:
     """Everything a map is made from, read once from a pack.
 
     *ambient* (an undarkened photo of the wall at the canvas) defaults to the
-    show's ``surface_ambient`` asset when the pack sits in a show's ``packs/``."""
+    show's ``surface_ambient`` asset when the pack sits in a show's ``packs/``. *lit*
+    is the show's shape photo (`shape_photo`) when it has one."""
 
     def __init__(self, pack_dir: PathLike, depth: Optional[PathLike] = None,
                  ambient: Optional[PathLike] = None):
@@ -82,7 +83,8 @@ class Surface:
         self.has_lit = lit.is_file()
         if not self.has_lit:
             lit = self.pack_dir / manifest["surface"]
-        self.lit = _read_bgr(lit, self.size)
+        shape = shape_photo(_show_asset(self.pack_dir.parent.parent, "surface_lit")) if self.pack_dir.parent.name == "packs" else None
+        self.lit = _read_bgr(shape or lit, self.size)
         if ambient is None and self.pack_dir.parent.name == "packs":
             ambient = _show_asset(self.pack_dir.parent.parent, "surface_ambient")
         self.ambient = _read_bgr(Path(ambient), self.size) if ambient and Path(ambient).is_file() else None
@@ -669,6 +671,17 @@ def set_show_maps(show: PathLike, maps: Sequence[dict], skip: Sequence[str] = ()
     (out / SHOW_INDEX).write_text(json.dumps({"maps": record, "skip": list(skip)}, indent=2) + "\n")
     depth = None if (pack / "depth.png").is_file() else _show_depth(show)
     return refresh(pack, out, depth)
+
+
+def shape_photo(lit: Optional[PathLike]) -> Optional[str]:
+    """``<run>_shape.png`` beside the crop ``<run>_lit.png``, if someone made one: the
+    same picture without what hangs in front of the wall (branches, a car), so maps and
+    depth trace the building. By name, so a newly locked crop never inherits it."""
+    p = Path(lit) if lit else None
+    if p is None or not p.stem.endswith("_lit"):
+        return None
+    shape = p.with_name(p.stem[: -len("_lit")] + "_shape.png")
+    return str(shape) if shape.is_file() else None
 
 
 def _show_asset(show: Path, name: str) -> Optional[str]:

@@ -400,6 +400,8 @@ the engine loads a set only through it and only for the pack it plays, so a hub
 refresh must always end with it (the CLI without `--maps`/`-o` does too, which is
 how an old show folder is fixed by hand).
 
+**Shape photo** (`<run>_shape.png` beside `<run>_lit.png`, optional, made by hand or with `nano_banana`; `conditioning.shape_photo`): the lit crop without what hangs in front of the wall. The maps and the depth model read it instead of the crop; the crop stays the surface. Pannenhuis (2026-12-24): bare branches became edge lines H3 would have drawn over the facade, and the depth tuning's near cut only turned them into holes. Pin it as `surface_shape`, or the wizard's tidy trashes it as an unused trial.
+
 **A show's own maps** (`growth_show_1…8`, catalog entries with `"source": "show"`): slots
 with no function that a show fills with curated PNGs, e.g. growth orders the operator
 picked from a `growth_mask_batch` round. `conditioning.set_show_maps` (front end:

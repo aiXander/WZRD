@@ -1366,13 +1366,14 @@ async def tune_depth(
 async def estimate_depth(image: str, out: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
     """The surface's depth map (Depth Pro 2 L, wzrd/depth.py): a 16-bit grey PNG at the crop's size, inverse depth with near = bright, 0 = no surface (sky, voids), normalised per show. Show setup starts it in the background when a crop is locked in.
 
-    It reads the run's aligned ambient photo (`<run>_ambient.png`) when there is one (the room lit is a fairer picture of the shapes than the projector's white), else the crop. The model's map is then tuned with the show's depth dials (`tune_depth`; a new crop starts with its range open): the tuned depth map and the relief map are pinned as the show's `depth` + `relief` assets (the model's own as `depth_model`) and copied into every pack built from this crop (`<pack>/depth.png` + `relief.png`), where the engine reads them as `surface_depth` / `surface_relief` from its next plan build. A crop that is no longer the show's when the model finishes pins nothing. First run per machine: minutes (packages + ~1.4 GB of weights); then ~8 s on an M2.
+    It reads the run's shape photo (`<run>_shape.png`, `wzrd.conditioning.shape_photo`), else its aligned ambient photo (`<run>_ambient.png`) when there is one (the room lit is a fairer picture of the shapes than the projector's white), else the crop. The model's map is then tuned with the show's depth dials (`tune_depth`; a new crop starts with its range open): the tuned depth map and the relief map are pinned as the show's `depth` + `relief` assets (the model's own as `depth_model`) and copied into every pack built from this crop (`<pack>/depth.png` + `relief.png`), where the engine reads them as `surface_depth` / `surface_relief` from its next plan build. A crop that is no longer the show's when the model finishes pins nothing. First run per machine: minutes (packages + ~1.4 GB of weights); then ~8 s on an M2.
 
     Args:
         image: The locked crop (`<run>_lit.png`).
         out: Exact output path (.png). Default: `<run>_depth.png` beside the crop.
     """
     from wzrd import depth as wdepth
+    from wzrd.conditioning import shape_photo
 
     from . import assets
 
@@ -1385,7 +1386,7 @@ async def estimate_depth(image: str, out: Optional[str] = None, ctx: Optional[Co
         jobs.update(job, dest=str(dest.parent))
     jobs.submitted()
     ambient = Path(crop).with_name(wdepth.depth_path_for(crop).name.replace("_depth.png", "_ambient.png"))
-    source = str(ambient) if ambient.is_file() else crop
+    source = shape_photo(crop) or (str(ambient) if ambient.is_file() else crop)
     log_progress("estimate_depth", f"depth model on {Path(source).name}")
     res = await asyncio.to_thread(wdepth.estimate_depth, source, dest)
     show = project.active_project()
