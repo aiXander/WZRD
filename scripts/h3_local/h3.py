@@ -9,6 +9,7 @@
   h3.py status [PREFIX]          done / running / left, seconds per job
   h3.py pull DEST SHOW PREFIX    copy finished outputs whose id starts with PREFIX to DEST, and write DEST/wall/<id>: the
                                  same light on the real wall (WZRD's light model). Curate from wall/. SHOW: projects/<show>
+  h3.py check JOBS.json          build the jobs and print length and size; sends nothing to the queue
   h3.py cancel ID...             take waiting jobs off the queue (a running one finishes)
   h3.py start                    start the runner again after it stopped (status says so)
 
@@ -17,15 +18,17 @@ JOBS.json is a list. Every job has `id` (unique for good, so start it with the s
   krea      prompt, [size 1376x768, seed, lora, lora_strength .7]            Krea 2 still, ignores the surface (~15 s)
   clip      images [a,b], prompts [a->b], song, [map, strength .7, end .7]   one 5 s morph (~3 min at 800x448)
   loop      images [2..n], prompts [n, the last returns to image 1], song, … seamless loop (n=4: 18 s, ~11 min)
+  story     images [2..n], prompts [n-1; n with "loop": true], seconds [one per prompt], sound "what is heard", [style, map, strength .4,
+            end .7, size 1376x768, seed, motion_lora 0]                      6-20 s, no song: H3 makes the sound itself
   seedvr2   video, [size 1920x1088]                                          upscale to that size
   relayvsr  video                                                            upscale x2 (input at most 960 px wide)
 clip/loop also take: song_start (seconds, 0), style (added to every prompt), size 800x448, seed, length 124, motion anim2d|animatediff,
   base 1.0, peak 2.5 (beat LoRA strength), feature hybrid, set {"node.input": value} for anything else.
 map: a png from projects/<show>/conditioning/, plus map_grow (px, thickens thin lines), map_erase [[x0,y0,x1,y1]] in the
 map's own pixels (e.g. a sign's lettering).
-Paths are local; relative ones resolve from the jobs file's folder.
+Paths are local; relative ones resolve from the jobs file's folder. Runs on the box itself too (all but pull).
 """
-import hashlib, io, json, os, re, subprocess, sys, tempfile, time
+import hashlib, io, json, os, re, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -37,7 +40,9 @@ CONTROL = "minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors"
 MOTION = {"anim2d": ("H3_Anim2D_Motion_V1_768.safetensors", "Anim2D, "), "animatediff": ("H3_AnimateDiff_V2_768.safetensors", "AnimateDiff, ")}
 MAX_SIDE = 1920
 node = lambda c, **i: dict(class_type=c, inputs=i)
-ssh = lambda cmd, **k: subprocess.run(["ssh", "-o", "ConnectTimeout=10", HOST, cmd], text=True, check=True, capture_output=True, **k).stdout
+ON_BOX = socket.gethostname() == HOST
+ssh = lambda cmd, **k: subprocess.run(["bash", "-c", cmd] if ON_BOX else ["ssh", "-o", "ConnectTimeout=10", HOST, cmd], text=True, check=True, capture_output=True, cwd=Path.home(), **k).stdout
+remote = lambda p: str(Path.home() / p) if ON_BOX else f"{HOST}:{p}"
 
 
 class Uploads:
@@ -105,6 +110,25 @@ def build(j, up):
             add[f"img{i}"] = node("LoadImage", image=up.image(p, w, h)); s[f"233.image_count.images.image_{i}"] = [f"img{i}", 0]
             if i < n: s[f"233.image_count.prompt_{i}"] = j["prompts"][i - 1] + tail
         if j.get("map"): control(add, j, up, ["371", 0], ["343:11", 0], .7, .7); s["397.model"] = ["c", 0]   # between style anchor and beat LoRA
+    elif t == "story":
+        # The loop graph without its song: no audio nodes, so H3 samples picture and sound together. Each later window
+        # overlaps the one before by 22 frames, so `seconds` (new footage per prompt) becomes a longer window.
+        w, h = size(j, "1376x768"); n, loop = len(j["images"]), j.get("loop", False); m = n if loop else n - 1; sec = j["seconds"]
+        if n < 2 or len(j["prompts"]) != m or len(sec) != m: sys.exit(f"{j['id']}: {n} images{' in a loop' if loop else ''} need {m} prompts and {m} seconds")
+        win = [5 + 17 * round((x * 24 + (0 if i == 0 else 10 if loop and i == m - 1 else 22) - 5) / 17) for i, x in enumerate(sec)]
+        out["frames"] = win[0] + sum(x - 22 for x in win[1:]) + 12 * loop   # the closing window grows by 34 and loses 22
+        if not 144 <= out["frames"] <= 480: sys.exit(f"{j['id']}: {out['frames'] / 24:.1f} s, must be 6-20 s")
+        tail = ", " + j["style"] if j.get("style") else ""
+        out |= dict(base="ar", drop=["353", "354", "355", "356", "390", "397", "398", "399", "343:391", "343:392"])
+        out["dropin"] = [f"233.image_count.{x}" for i in range(1, 5) for x in (f"prompt_{i}", f"images.image_{i}")] + ["343:217.song_audio", "343:217.audio_vae"]
+        s |= {"233.width": w, "233.height": h, "233.length": win[0], "233.loop_all": loop, "233.trigger_word": "", "233.image_count": str(n), "233.custom_lengths": True,
+              "233.custom_lengths_json": json.dumps({("loop" if loop and i == m - 1 else str(i + 1)): x for i, x in enumerate(win)}),
+              "233.loop_prompt": j["prompts"][-1] + tail if loop else "", "233.shared_audio_prompt": j["sound"], "343:15.noise_seed": j.get("seed", 1),
+              "343:217.context_frames": 22, "343:220.model": ["371", 0], "343:31.strength_model": j.get("motion_lora", 0.0)}
+        for i, p in enumerate(j["images"], 1):
+            add[f"img{i}"] = node("LoadImage", image=up.image(p, w, h)); s[f"233.image_count.images.image_{i}"] = [f"img{i}", 0]
+            if i < n: s[f"233.image_count.prompt_{i}"] = j["prompts"][i - 1] + tail
+        if j.get("map"): control(add, j, up, ["371", 0], ["343:11", 0], .4, .7); s["343:220.model"] = ["c", 0]
     elif t in ("seedvr2", "relayvsr"):
         out["base"] = "empty"; ks = dict(steps=1, cfg=1.0, sampler_name="euler", scheduler="simple", denoise=1.0)
         add |= {"lv": node("LoadVideo", file=up.raw(j["video"])), "gv": node("GetVideoComponents", video=["lv", 0])}
@@ -135,11 +159,17 @@ def queue(path):
     if clash := sorted(used & set(ids)): sys.exit(f"ids already used on the box: {clash}")
     with tempfile.TemporaryDirectory() as d:
         for n, b in up.files.items(): (Path(d) / n).write_bytes(b)
-        if up.files: subprocess.run(["rsync", "-a", "--ignore-existing", d + "/", f"{HOST}:{COMFY}/input/h3_lab/"], check=True)
-    subprocess.run(["rsync", "-a", str(HERE / "box") + "/", f"{HOST}:{LAB}/"], check=True)
+        if up.files: subprocess.run(["rsync", "-a", "--ignore-existing", d + "/", remote(f"{COMFY}/input/h3_lab/")], check=True)
+    subprocess.run(["rsync", "-a", str(HERE / "box") + "/", remote(f"{LAB}/")], check=True)
     ssh(f"cd {LAB} && cat > queue.new && cat queue.new >> queue.jsonl", input="".join(json.dumps(j) + "\n" for j in jobs))
     start()
     print(f"queued {len(jobs)}: {', '.join(ids)}")
+
+
+def check(path):
+    p = Path(path).resolve(); up = Uploads(p.parent)
+    for j in json.loads(p.read_text()):
+        b = build(j, up); print(f"ok {j['id']}" + (f"  {b['frames'] / 24:.1f} s  {len(j['images'])} images  {b['set']['233.width']}x{b['set']['233.height']}" if "frames" in b else ""))
 
 
 def start():
@@ -202,6 +232,6 @@ def cancel(*ids):
     print("cancelled:", ", ".join(gone) or "none"); [print(f"{i}: running or finished, left alone") for i in ids if i not in gone]
 
 
-CMD = dict(queue=queue, status=status, pull=pull, cancel=cancel, start=start)
+CMD = dict(queue=queue, check=check, status=status, pull=pull, cancel=cancel, start=start)
 if len(sys.argv) < 2 or sys.argv[1] not in CMD: sys.exit(__doc__)
 CMD[sys.argv[1]](*sys.argv[2:])

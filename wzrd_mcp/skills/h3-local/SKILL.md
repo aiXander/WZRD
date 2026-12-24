@@ -1,6 +1,6 @@
 ---
 name: h3-local
-description: "MiniMax H3 (and Krea 2) on Xander's own GPU box: free keyframes that follow the show's edge maps, music-driven morphs and seamless loops between keyframes, upscaling. Load for building-locked generative scenes, beat-reactive video, or a large batch of free stills. Needs a shell."
+description: "MiniMax H3 (and Krea 2) on Xander's own GPU box: free keyframes that follow the show's edge maps, music-driven morphs, seamless loops or short stories with generated sound between keyframes, upscaling. Load for building-locked generative scenes, beat-reactive video, or a large batch of free stills. Needs a shell."
 metadata:
   kind: workflow
 ---
@@ -67,6 +67,13 @@ Images fix what is seen at each junction, prompts say how one becomes the next, 
   words, or use `motion: animatediff` (crisper, further from the images, less beat).
 - Keyframes come back loose (composition and palette yes, fine lines no), which is why joins don't show. Closer:
   `references/settings.md`.
+
+## Stories with their own sound (type `story`)
+
+New on 24 Dec 2026, checked against the node graph but not rendered yet: smoke-test at 800x448 first. 2-5 keyframes, a prompt and `seconds` per transition, 6-20 s, `loop` or not; no song, so H3 invents the sound from `sound` (concrete scene
+sounds, the same line for the whole film) and nothing follows a beat. The motion LoRA is off, which also keeps the anime people out.
+Alike keyframes (one drawing in black-and-white, half and full colour) give precise change; unlike ones need a cause in the prompt
+or become a cross-fade. Leave `map` out for characters drawn on black: it draws the house through them.
 
 ## Cost and size
 
