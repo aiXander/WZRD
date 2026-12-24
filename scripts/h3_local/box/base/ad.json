@@ -1,0 +1,264 @@
+{
+ "1": {
+  "inputs": {
+   "unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+   "weight_dtype": "default"
+  },
+  "class_type": "UNETLoader"
+ },
+ "3": {
+  "inputs": {
+   "lora_name": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+   "strength_model": 1.0,
+   "model": [
+    "48",
+    0
+   ]
+  },
+  "class_type": "LoraLoaderModelOnly"
+ },
+ "4": {
+  "inputs": {
+   "shift_video": [
+    "42",
+    1
+   ],
+   "shift_audio": [
+    "42",
+    2
+   ],
+   "model": [
+    "3",
+    0
+   ]
+  },
+  "class_type": "MiniMaxH3SigmaShift"
+ },
+ "7": {
+  "inputs": {
+   "noise_seed": 20261223
+  },
+  "class_type": "RandomNoise"
+ },
+ "11": {
+  "inputs": {
+   "frames": 124
+  },
+  "class_type": "H3ExperimentsVideoLength"
+ },
+ "12": {
+  "inputs": {
+   "aspect_ratio": "3:4 (Portrait Standard)",
+   "megapixels": 0.4,
+   "multiple": 32
+  },
+  "class_type": "ResolutionSelector"
+ },
+ "20": {
+  "inputs": {
+   "filename_prefix": "h3_demo/H3_AnimateDiff_FLF",
+   "format": "mp4",
+   "format.codec": "h264",
+   "format.codec.encoding": "auto",
+   "codec": "auto",
+   "video": [
+    "50:19",
+    0
+   ]
+  },
+  "class_type": "SaveVideo"
+ },
+ "23": {
+  "inputs": {
+   "max_resolution": 640,
+   "jpeg_quality": 75,
+   "suppress_default_preview": true,
+   "preview_frames": 124,
+   "preview_fps": 24,
+   "tiny_vae": "taeh3.safetensors",
+   "model": [
+    "4",
+    0
+   ],
+   "vae": [
+    "50:15",
+    0
+   ]
+  },
+  "class_type": "ModelPreviewOverrideKJ"
+ },
+ "27": {
+  "inputs": {
+   "prompt": "AnimateDiff, the moth's stained-glass wings beat faster and shatter into a whirl of stars that spiral up into a galaxy, the glowing tulip field melts into a dark pine forest around a mirror-still lake as starlight pours down like a waterfall, hand-drawn 2D animation",
+   "width": [
+    "12",
+    0
+   ],
+   "height": [
+    "12",
+    1
+   ],
+   "length": [
+    "11",
+    0
+   ],
+   "clip": [
+    "50:5",
+    0
+   ],
+   "vae": [
+    "50:15",
+    0
+   ],
+   "first_frame": [
+    "28",
+    0
+   ],
+   "last_frame": [
+    "43",
+    0
+   ]
+  },
+  "class_type": "MiniMaxH3ImageToVideo"
+ },
+ "28": {
+  "inputs": {
+   "image": "h3_demo/key2.png"
+  },
+  "class_type": "LoadImage"
+ },
+ "42": {
+  "inputs": {
+   "preset": "I2V - Safe Surreal (shift 8, 1.0 anchor)",
+   "steps": 8
+  },
+  "class_type": "H3ExperimentsCustomSigmas"
+ },
+ "43": {
+  "inputs": {
+   "image": "h3_demo/key3.png"
+  },
+  "class_type": "LoadImage"
+ },
+ "48": {
+  "inputs": {
+   "lora_name": "H3_AnimateDiff_V2_768.safetensors",
+   "strength_model": 1.0,
+   "start_sigma": 1.0,
+   "end_sigma": 0.0,
+   "model": [
+    "1",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsBypassLoRA"
+ },
+ "50:17": {
+  "inputs": {
+   "samples": [
+    "50:14",
+    0
+   ],
+   "vae": [
+    "50:15",
+    0
+   ]
+  },
+  "class_type": "VAEDecode"
+ },
+ "50:18": {
+  "inputs": {
+   "samples": [
+    "50:14",
+    0
+   ],
+   "vae": [
+    "50:16",
+    0
+   ]
+  },
+  "class_type": "VAEDecodeAudio"
+ },
+ "50:5": {
+  "inputs": {
+   "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+   "type": "minimax",
+   "device": "default"
+  },
+  "class_type": "CLIPLoader"
+ },
+ "50:14": {
+  "inputs": {
+   "noise": [
+    "7",
+    0
+   ],
+   "guider": [
+    "50:10",
+    0
+   ],
+   "sampler": [
+    "50:8",
+    0
+   ],
+   "sigmas": [
+    "42",
+    0
+   ],
+   "latent_image": [
+    "27",
+    1
+   ]
+  },
+  "class_type": "SamplerCustomAdvanced"
+ },
+ "50:15": {
+  "inputs": {
+   "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+  },
+  "class_type": "VAELoader"
+ },
+ "50:16": {
+  "inputs": {
+   "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+  },
+  "class_type": "VAELoader"
+ },
+ "50:19": {
+  "inputs": {
+   "fps": 24.0,
+   "bit_depth": "auto",
+   "color_space": "sRGB",
+   "chroma_subsampling": "auto",
+   "codec": "none",
+   "images": [
+    "50:17",
+    0
+   ],
+   "audio": [
+    "50:18",
+    0
+   ]
+  },
+  "class_type": "CreateVideo"
+ },
+ "50:8": {
+  "inputs": {
+   "sampler_name": "euler"
+  },
+  "class_type": "KSamplerSelect"
+ },
+ "50:10": {
+  "inputs": {
+   "model": [
+    "23",
+    0
+   ],
+   "conditioning": [
+    "27",
+    0
+   ]
+  },
+  "class_type": "BasicGuider"
+ }
+}

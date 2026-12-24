@@ -1,0 +1,513 @@
+{
+ "233": {
+  "inputs": {
+   "width": [
+    "264",
+    0
+   ],
+   "height": [
+    "264",
+    1
+   ],
+   "length": 124,
+   "image_count": "4",
+   "image_count.reanchor_junction": false,
+   "shared_prompt": false,
+   "loop_all": true,
+   "custom_lengths": false,
+   "custom_lengths_json": "",
+   "trigger_word": "Anim2D, ",
+   "shared_prompt_text": "",
+   "shared_audio_prompt": "",
+   "image_count.prompt_1": "the glowing jellyfish pulses to the beat and its tendrils unfurl into the stained-glass wings of a giant moth, the desert dunes ripple and bloom into a field of luminous tulips",
+   "image_count.prompt_2": "the moth's wings flare and scatter into a storm of stars that spiral into a galaxy, the tulips melt into a pine forest around a mirror lake as starlight pours down like a waterfall",
+   "image_count.prompt_3": "the galaxy waterfall twists into coils of neon smoke that become a giant koi fish, the lake surges up into towering clouds and a bronze temple bell swings into view",
+   "loop_prompt": "the koi's neon smoke streams downward and thins into the trailing tendrils of a bioluminescent jellyfish, the clouds sink into glowing desert dunes under a midnight sky",
+   "clip": [
+    "343:12",
+    0
+   ],
+   "vae": [
+    "343:11",
+    0
+   ],
+   "image_count.images.image_1": [
+    "353",
+    0
+   ],
+   "image_count.images.image_2": [
+    "354",
+    0
+   ],
+   "image_count.images.image_3": [
+    "355",
+    0
+   ],
+   "image_count.images.image_4": [
+    "356",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsFLFContinuationSchedule"
+ },
+ "264": {
+  "inputs": {
+   "aspect_ratio": "3:4 (Portrait Standard)",
+   "megapixels": 0.25,
+   "multiple": 32
+  },
+  "class_type": "ResolutionSelector"
+ },
+ "350": {
+  "inputs": {
+   "filename_prefix": "h3_demo/H3_Audio_Reactive_Flow_Loop",
+   "format": "mp4",
+   "format.codec": "auto",
+   "codec": "h264",
+   "codec.encoding": "auto",
+   "video": [
+    "343:22",
+    0
+   ]
+  },
+  "class_type": "SaveVideo"
+ },
+ "353": {
+  "inputs": {
+   "image": "h3_demo/key1.png"
+  },
+  "class_type": "LoadImage"
+ },
+ "354": {
+  "inputs": {
+   "image": "h3_demo/key2.png"
+  },
+  "class_type": "LoadImage"
+ },
+ "355": {
+  "inputs": {
+   "image": "h3_demo/key3.png"
+  },
+  "class_type": "LoadImage"
+ },
+ "356": {
+  "inputs": {
+   "image": "h3_demo/key4.png"
+  },
+  "class_type": "LoadImage"
+ },
+ "371": {
+  "inputs": {
+   "mode": "style_attn",
+   "strength": 0.26,
+   "start_block": 12,
+   "end_block": 32,
+   "start_sigma": 1.0,
+   "end_sigma": 0.88,
+   "anchor_source": "cond_only",
+   "adain_strength": 0.1,
+   "temperature": 1.0,
+   "schedule": "constant",
+   "temporal_blend": "linear",
+   "model": [
+    "343:8",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsStyleAnchor"
+ },
+ "390": {
+  "inputs": {
+   "audio": "h3_demo/djrum_galaxy_in_silence_117s.wav"
+  },
+  "class_type": "LoadAudio"
+ },
+ "397": {
+  "inputs": {
+   "lora_name": "H3_Anim2D_Motion_V1_768.safetensors",
+   "base_strength": 1.0,
+   "peak_strength": 2.5,
+   "feature": "hybrid",
+   "gamma": 1.75,
+   "attack_frames": 0,
+   "decay_frames": 4,
+   "start_seconds": 0.0,
+   "start_sigma": 1.0,
+   "end_sigma": 0.75,
+   "apply_to_keyframes": false,
+   "preview_frames": 408,
+   "model": [
+    "371",
+    0
+   ],
+   "audio": [
+    "343:391",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsAudioEnvelopeLoRA"
+ },
+ "398": {
+  "inputs": {
+   "audio_cfg": 2.5,
+   "uncond_mode": "time_reversed",
+   "start_sigma": 1.0,
+   "end_sigma": 0.75,
+   "cfg_rescale": 0.7,
+   "start_seconds": 0.0,
+   "max_duration_seconds": 20.0,
+   "model": [
+    "397",
+    0
+   ],
+   "audio_vae": [
+    "343:13",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsAudioCFG"
+ },
+ "399": {
+  "inputs": {
+   "images": [
+    "397",
+    1
+   ]
+  },
+  "class_type": "PreviewImage"
+ },
+ "343:6": {
+  "inputs": {
+   "unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+   "weight_dtype": "default"
+  },
+  "class_type": "UNETLoader"
+ },
+ "343:11": {
+  "inputs": {
+   "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+  },
+  "class_type": "VAELoader"
+ },
+ "343:12": {
+  "inputs": {
+   "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+   "type": "minimax",
+   "device": "default"
+  },
+  "class_type": "CLIPLoader"
+ },
+ "343:13": {
+  "inputs": {
+   "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+  },
+  "class_type": "VAELoader"
+ },
+ "343:31": {
+  "inputs": {
+   "lora_name": "H3_Anim2D_Motion_V1_768.safetensors",
+   "strength_model": 0.0,
+   "start_sigma": 1.0,
+   "end_sigma": 0.82,
+   "model": [
+    "343:6",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsBypassLoRA"
+ },
+ "343:30": {
+  "inputs": {
+   "lora_name": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+   "strength_model": 1.0,
+   "start_sigma": 1.0,
+   "end_sigma": 0.0,
+   "model": [
+    "343:31",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsBypassLoRA"
+ },
+ "343:338": {
+  "inputs": {
+   "lora_name": "minimax_h3_open_regenerate_2k_refiner_rank_16_bf16.safetensors",
+   "strength": 0.6,
+   "recipe_json": "{\"version\":1,\"default_multiplier\":0.0,\"overrides\":{\"diffusion_model.blocks.25.mlp.fc1\":1.0,\"diffusion_model.blocks.25.mlp.fc2\":1.0,\"diffusion_model.blocks.26.mlp.fc1\":1.0,\"diffusion_model.blocks.26.mlp.fc2\":1.0,\"diffusion_model.blocks.27.mlp.fc1\":1.0,\"diffusion_model.blocks.27.mlp.fc2\":1.0,\"diffusion_model.blocks.28.mlp.fc1\":1.0,\"diffusion_model.blocks.28.mlp.fc2\":1.0,\"diffusion_model.blocks.29.mlp.fc1\":1.0,\"diffusion_model.blocks.29.mlp.fc2\":1.0,\"diffusion_model.blocks.30.mlp.fc1\":1.0,\"diffusion_model.blocks.30.mlp.fc2\":1.0,\"diffusion_model.blocks.31.mlp.fc1\":1.0,\"diffusion_model.blocks.31.mlp.fc2\":1.0,\"diffusion_model.blocks.32.mlp.fc1\":1.0,\"diffusion_model.blocks.32.mlp.fc2\":1.0,\"diffusion_model.blocks.33.mlp.fc1\":1.0,\"diffusion_model.blocks.33.mlp.fc2\":1.0,\"diffusion_model.blocks.34.mlp.fc1\":1.0,\"diffusion_model.blocks.34.mlp.fc2\":1.0,\"diffusion_model.blocks.35.mlp.fc1\":1.0,\"diffusion_model.blocks.35.mlp.fc2\":1.0,\"diffusion_model.blocks.36.mlp.fc1\":1.0,\"diffusion_model.blocks.36.mlp.fc2\":1.0,\"diffusion_model.blocks.37.mlp.fc1\":1.0,\"diffusion_model.blocks.37.mlp.fc2\":1.0,\"diffusion_model.blocks.38.mlp.fc1\":1.0,\"diffusion_model.blocks.38.mlp.fc2\":1.0,\"diffusion_model.blocks.39.mlp.fc1\":1.0,\"diffusion_model.blocks.39.mlp.fc2\":1.0,\"diffusion_model.blocks.40.mlp.fc1\":1.0,\"diffusion_model.blocks.40.mlp.fc2\":1.0,\"diffusion_model.blocks.41.mlp.fc1\":1.0,\"diffusion_model.blocks.41.mlp.fc2\":1.0,\"diffusion_model.blocks.42.mlp.fc1\":1.0,\"diffusion_model.blocks.42.mlp.fc2\":1.0,\"diffusion_model.blocks.43.mlp.fc1\":1.0,\"diffusion_model.blocks.43.mlp.fc2\":1.0,\"diffusion_model.blocks.44.mlp.fc1\":1.0,\"diffusion_model.blocks.44.mlp.fc2\":1.0,\"diffusion_model.blocks.45.mlp.fc1\":1.0,\"diffusion_model.blocks.45.mlp.fc2\":1.0,\"diffusion_model.blocks.46.mlp.fc1\":1.0,\"diffusion_model.blocks.46.mlp.fc2\":1.0,\"diffusion_model.blocks.47.mlp.fc1\":1.0,\"diffusion_model.blocks.47.mlp.fc2\":1.0,\"diffusion_model.blocks.48.mlp.fc1\":1.0,\"diffusion_model.blocks.48.mlp.fc2\":1.0,\"diffusion_model.blocks.49.mlp.fc1\":1.0,\"diffusion_model.blocks.49.mlp.fc2\":1.0}}",
+   "bypass": true,
+   "start_sigma": 0.78,
+   "end_sigma": 0.0,
+   "model": [
+    "343:365",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsSelectiveLoRA"
+ },
+ "343:8": {
+  "inputs": {
+   "shift_video": [
+    "343:263",
+    1
+   ],
+   "shift_audio": [
+    "343:263",
+    2
+   ],
+   "model": [
+    "343:370",
+    0
+   ]
+  },
+  "class_type": "MiniMaxH3SigmaShift"
+ },
+ "343:263": {
+  "inputs": {
+   "preset": "I2V - Safe Surreal (shift 8, 1.0 anchor)",
+   "steps": [
+    "343:368",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsCustomSigmas"
+ },
+ "343:15": {
+  "inputs": {
+   "noise_seed": 20261223
+  },
+  "class_type": "RandomNoise"
+ },
+ "343:217": {
+  "inputs": {
+   "cycles": [
+    "233",
+    2
+   ],
+   "context_frames": [
+    "343:391",
+    3
+   ],
+   "locked_frames": 5,
+   "ramp_curve": "cosine",
+   "ramp_start_denoise": 0.157,
+   "ramp_end_denoise": 0.905,
+   "audio_ramp_mode": "match_video",
+   "solver": "euler",
+   "mask_playback": "loop",
+   "save_checkpoints": false,
+   "checkpoint_prefix": "h3_flow_continuation/run",
+   "song_start_seconds": 0.0,
+   "song_audio_denoise": 0.0,
+   "loop_audio_bridge": true,
+   "noise": [
+    "343:15",
+    0
+   ],
+   "guider": [
+    "343:220",
+    0
+   ],
+   "sigmas": [
+    "343:263",
+    0
+   ],
+   "latent_image": [
+    "233",
+    1
+   ],
+   "song_audio": [
+    "343:391",
+    0
+   ],
+   "audio_vae": [
+    "343:13",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsFlowContinuationSampler"
+ },
+ "343:220": {
+  "inputs": {
+   "model": [
+    "398",
+    0
+   ],
+   "conditioning": [
+    "233",
+    0
+   ]
+  },
+  "class_type": "BasicGuider"
+ },
+ "343:20": {
+  "inputs": {
+   "samples": [
+    "343:217",
+    0
+   ],
+   "vae": [
+    "343:11",
+    0
+   ]
+  },
+  "class_type": "VAEDecode"
+ },
+ "343:21": {
+  "inputs": {
+   "samples": [
+    "343:217",
+    0
+   ],
+   "vae": [
+    "343:13",
+    0
+   ]
+  },
+  "class_type": "VAEDecodeAudio"
+ },
+ "343:262": {
+  "inputs": {
+   "images": [
+    "343:20",
+    0
+   ],
+   "continuation_state": [
+    "343:217",
+    1
+   ],
+   "audio": [
+    "343:21",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsLoopOutputTrim"
+ },
+ "343:22": {
+  "inputs": {
+   "fps": 24.0,
+   "bit_depth": "auto",
+   "color_space": "sRGB",
+   "chroma_subsampling": "auto",
+   "codec": "none",
+   "images": [
+    "343:262",
+    0
+   ],
+   "audio": [
+    "343:262",
+    1
+   ]
+  },
+  "class_type": "CreateVideo"
+ },
+ "343:364": {
+  "inputs": {
+   "value": false
+  },
+  "class_type": "PrimitiveBoolean"
+ },
+ "343:365": {
+  "inputs": {
+   "switch": [
+    "343:364",
+    0
+   ],
+   "on_false": [
+    "343:30",
+    0
+   ],
+   "on_true": [
+    "343:31",
+    0
+   ]
+  },
+  "class_type": "ComfySwitchNode"
+ },
+ "343:366": {
+  "inputs": {
+   "value": 8
+  },
+  "class_type": "PrimitiveInt"
+ },
+ "343:367": {
+  "inputs": {
+   "value": 20
+  },
+  "class_type": "PrimitiveInt"
+ },
+ "343:368": {
+  "inputs": {
+   "switch": [
+    "343:364",
+    0
+   ],
+   "on_false": [
+    "343:366",
+    0
+   ],
+   "on_true": [
+    "343:367",
+    0
+   ]
+  },
+  "class_type": "ComfySwitchNode"
+ },
+ "343:369": {
+  "inputs": {
+   "value": false
+  },
+  "class_type": "PrimitiveBoolean"
+ },
+ "343:370": {
+  "inputs": {
+   "switch": [
+    "343:369",
+    0
+   ],
+   "on_false": [
+    "343:338",
+    0
+   ],
+   "on_true": [
+    "343:365",
+    0
+   ]
+  },
+  "class_type": "ComfySwitchNode"
+ },
+ "343:391": {
+  "inputs": {
+   "cycles": [
+    "233",
+    2
+   ],
+   "context_frames": 22,
+   "start_time": 0.0,
+   "end_time": "",
+   "loop_all": true,
+   "closing_extra_frames": 0,
+   "audio": [
+    "390",
+    0
+   ],
+   "latent_image": [
+    "233",
+    1
+   ],
+   "conditioning": [
+    "233",
+    0
+   ]
+  },
+  "class_type": "H3ExperimentsContinuationAudioSelector"
+ },
+ "343:392": {
+  "inputs": {
+   "audio": [
+    "343:391",
+    0
+   ]
+  },
+  "class_type": "PreviewAudio"
+ }
+}

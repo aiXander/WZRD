@@ -85,7 +85,7 @@ region's `shape` crop with `aspect_ratio="auto"`, `region=` on every call,
 the effects library); guides `image-prompting` (+ `references/anti-slop.md`),
 `video-prompting`, `textureflow` (+ style recipes, `region=`,
 `check_frames`), `character-walk` (workflow: a photo → a cartoon walk-cycle
-sheet in one `nano_banana` call → `walk_character` route → check on the wall), `preprocess-custom-requests` (workflow: outside footage → `make_playable(canvas_fit="auto")` into the show's `generated/custom-requests/` → the `custom-requests` deck), `drawing-sheets` (workflow: printed sheets of the wall → a phone photo of a drawing → `rectify_drawing` → the drawing on the wall where it was drawn). Skills name tools directly, so **renaming or
+sheet in one `nano_banana` call → `walk_character` route → check on the wall), `preprocess-custom-requests` (workflow: outside footage → `make_playable(canvas_fit="auto")` into the show's `generated/custom-requests/` → the `custom-requests` deck), `drawing-sheets` (workflow: printed sheets of the wall → a phone photo of a drawing → `rectify_drawing` → the drawing on the wall where it was drawn), `h3-local` (workflow: MiniMax H3 and Krea 2 on Xander's GPU box, free: building-locked keyframes, beat-driven morph loops, upscaling; needs a shell, because its tool is `scripts/h3_local/h3.py`, not an MCP tool: the box is Xander's own machine and the queue must outlive a session). Skills name tools directly, so **renaming or
 swapping a tool means grepping `skills/` too** — except video models: only
 the "Video models" section of `video-prompting` names them
 ([hosted-models.md](hosted-models.md)).

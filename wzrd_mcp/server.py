@@ -228,6 +228,8 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
      ("projection-story", "video-prompting"),
      ("pika_h3_image_to_video", "kling_v25_image_to_video", "extract_frames", "concat_videos",
       "check_frames", "subtract_background")),
+    ("Free, on Xander's GPU box: keyframes shaped by the show's edges, beat-driven morph loops",
+     ("h3-local",), ()),
     ("Abstract looping textures, VJ loops, region fills, style recipes, growth blooming across the "
      "wall (style images give colour and texture only, never someone's picture)",
      ("textureflow",), ("texture_flow", "growth_mask", "list_recipes", "save_recipe")),
