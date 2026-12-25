@@ -70,10 +70,11 @@ Images fix what is seen at each junction, prompts say how one becomes the next, 
 
 ## Stories with their own sound (type `story`)
 
-2-5 keyframes, a prompt and `seconds` per transition, 6-20 s, `loop` or not; no song, so H3 invents the sound from `sound` (concrete scene
+2-5 keyframes, a prompt and `seconds` per transition, 6-28 s, `loop` or not; no song, so H3 invents the sound from `sound` (concrete scene
 sounds, one line for the whole film; name something audible for every stretch, a "tense silence" can become seconds of dead sound).
 Keyframes are edits of one drawing, all seen frontally: unlike ones or another camera angle become a hard cut. A loop's last window can
-snap into the opening picture; check it. Leave the motion LoRA off (it moves more but loses the story) and `map` out for
+snap into the opening picture; check it. With a pure black first keyframe and 6.5 s
+windows, 7 of 12 long films dropped to black at a join; six with a 5.5-6 s second window didn't (cause not settled). Leave the motion LoRA off (at 0.35 it helped one film and broke another) and `map` out for
 characters drawn on black: it draws the house through them. Best scored: colour breaking out of white lines over the whole surface.
 
 ## Cost and size
@@ -83,7 +84,7 @@ characters drawn on black: it draws the house through them. Best scored: colour 
 | keyframe 1344x768 | 1 min |
 | clip 5 s, 800x448 | 3 min |
 | loop 18 s (4 images), 800x448 | 11 min |
-| story 13-18 s, 1024x576 | 9-15 min |
+| story 13-26 s, 1024x576 | 9-17 min |
 | loop 18 s, 1344x768 | 53 min, and it fills the box's 32 GB RAM |
 
 Draft at 800x448, let Xander pick, then upscale the picks (`seedvr2` to 1920x1088, or `relayvsr`; not yet compared). **A bigger re-render is a different video** (the noise

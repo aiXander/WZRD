@@ -19,7 +19,7 @@ JOBS.json is a list. Every job has `id` (unique for good, so start it with the s
   clip      images [a,b], prompts [a->b], song, [map, strength .7, end .7]   one 5 s morph (~3 min at 800x448)
   loop      images [2..n], prompts [n, the last returns to image 1], song, … seamless loop (n=4: 18 s, ~11 min)
   story     images [2..n], prompts [n-1; n with "loop": true], seconds [one per prompt], sound "what is heard", [style, map, strength .4,
-            end .7, size 1376x768, seed, motion_lora 0]                      6-20 s, no song: H3 makes the sound itself
+            end .7, size 1376x768, seed, motion_lora 0]                      6-28 s, no song: H3 makes the sound itself
   seedvr2   video, [size 1920x1088]                                          upscale to that size
   relayvsr  video                                                            upscale x2 (input at most 960 px wide)
 clip/loop also take: song_start (seconds, 0), style (added to every prompt), size 800x448, seed, length 124, motion anim2d|animatediff,
@@ -117,7 +117,7 @@ def build(j, up):
         if n < 2 or len(j["prompts"]) != m or len(sec) != m: sys.exit(f"{j['id']}: {n} images{' in a loop' if loop else ''} need {m} prompts and {m} seconds")
         win = [5 + 17 * round((x * 24 + (0 if i == 0 else 10 if loop and i == m - 1 else 22) - 5) / 17) for i, x in enumerate(sec)]
         out["frames"] = win[0] + sum(x - 22 for x in win[1:]) + 12 * loop   # the closing window grows by 34 and loses 22
-        if not 144 <= out["frames"] <= 480: sys.exit(f"{j['id']}: {out['frames'] / 24:.1f} s, must be 6-20 s")
+        if not 144 <= out["frames"] <= 672: sys.exit(f"{j['id']}: {out['frames'] / 24:.1f} s, must be 6-28 s")
         tail = ", " + j["style"] if j.get("style") else ""
         out |= dict(base="ar", drop=["353", "354", "355", "356", "390", "397", "398", "399", "343:391", "343:392"])
         out["dropin"] = [f"233.image_count.{x}" for i in range(1, 5) for x in (f"prompt_{i}", f"images.image_{i}")] + ["343:217.song_audio", "343:217.audio_vae"]
