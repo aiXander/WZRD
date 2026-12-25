@@ -9,6 +9,7 @@
   h3.py status [PREFIX]          done / running / left, seconds per job
   h3.py pull DEST SHOW PREFIX    copy finished outputs whose id starts with PREFIX to DEST, and write DEST/wall/<id>: the
                                  same light on the real wall (WZRD's light model). Curate from wall/. SHOW: projects/<show>
+                                 DEST/deleted.txt: ids he threw away, never fetched again
   h3.py check JOBS.json          build the jobs and print length and size; sends nothing to the queue
   h3.py cancel ID...             take waiting jobs off the queue (a running one finishes)
   h3.py start                    start the runner again after it stopped (status says so)
@@ -209,8 +210,9 @@ def on_wall(pairs, show):
 def pull(dest, show, prefix):
     if not (Path(show) / "assets.json").exists(): sys.exit(f"{show} is no show folder (projects/<show>)")
     dest = Path(os.path.expanduser(dest)).resolve(); (dest / "wall").mkdir(parents=True, exist_ok=True); _, done = state(); got, views = 0, []
+    gone = set((dest / "deleted.txt").read_text().split()) if (dest / "deleted.txt").exists() else ()
     for i, d in done.items():
-        if not i.startswith(prefix) or d["status"] != "success": continue
+        if i in gone or not i.startswith(prefix) or d["status"] != "success": continue
         for f in d.get("files", []):
             out = dest / (i + (".jpg" if f.endswith(".png") else Path(f).suffix))
             if not out.exists():
