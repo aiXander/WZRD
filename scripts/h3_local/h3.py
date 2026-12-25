@@ -215,7 +215,7 @@ def pull(dest, show, prefix):
             out = dest / (i + (".jpg" if f.endswith(".png") else Path(f).suffix))
             if not out.exists():
                 with tempfile.TemporaryDirectory() as t:
-                    if subprocess.run(["rsync", "-a", f"{HOST}:{COMFY}/output/h3_lab/{f}", t + "/"]).returncode: print(f"COPY FAILED: {i}"); continue
+                    if subprocess.run(["rsync", "-a", "-e", "ssh -o ConnectTimeout=15 -o ServerAliveInterval=15", f"{HOST}:{COMFY}/output/h3_lab/{f}", t + "/"]).returncode: print(f"COPY FAILED: {i}"); continue
                     part = out.with_name("part_" + out.name)
                     if f.endswith(".png"): Image.open(Path(t) / f).convert("RGB").save(part, quality=92)
                     else: part.write_bytes((Path(t) / f).read_bytes())
