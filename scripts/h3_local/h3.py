@@ -162,7 +162,8 @@ def queue(path):
         for n, b in up.files.items(): (Path(d) / n).write_bytes(b)
         if up.files: subprocess.run(["rsync", "-a", "--ignore-existing", d + "/", remote(f"{COMFY}/input/h3_lab/")], check=True)
     subprocess.run(["rsync", "-a", str(HERE / "box") + "/", remote(f"{LAB}/")], check=True)
-    ssh(f"cd {LAB} && cat > queue.new && cat queue.new >> queue.jsonl", input="".join(json.dumps(j) + "\n" for j in jobs))
+    new = f"queue.new{time.time_ns()}"   # its own name: several agents queue at once
+    ssh(f"cd {LAB} && cat > {new} && cat {new} >> queue.jsonl && rm {new}", input="".join(json.dumps(j) + "\n" for j in jobs))
     start()
     print(f"queued {len(jobs)}: {', '.join(ids)}")
 
@@ -193,6 +194,9 @@ def status(prefix=""):
 
 def on_wall(pairs, show):
     """[(media, out)]: what the audience sees when `media` is sent as light (black = nothing sent)."""
+    if len(pairs) > 4:   # a few at a time: a cut-off run keeps what it finished, one bad file stops only its own few
+        for i in range(0, len(pairs), 4): on_wall(pairs[i:i + 4], show)
+        return
     if not pairs: return
     parts = [out.with_name("part_" + out.name) for _, out in pairs]
     r = subprocess.run(["uv", "run", "python", str(HERE / "on_wall.py"), show, *(str(x) for (m, _), p in zip(pairs, parts) for x in (m, p))],
@@ -235,5 +239,6 @@ def cancel(*ids):
 
 
 CMD = dict(queue=queue, check=check, status=status, pull=pull, cancel=cancel, start=start)
-if len(sys.argv) < 2 or sys.argv[1] not in CMD: sys.exit(__doc__)
-CMD[sys.argv[1]](*sys.argv[2:])
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] not in CMD: sys.exit(__doc__)
+    CMD[sys.argv[1]](*sys.argv[2:])

@@ -864,6 +864,103 @@ def _walker_sheet(n=4, gap=True):
     return sheet
 
 
+def test_drawings():
+    """scripts/drawings.py: every drawing sent in always has a place in the counts, and a run cut off at any step picks
+    up where it was: no paid image bought twice, no film sent twice, none forgotten."""
+    import json
+    import shutil
+    import sys
+    import tempfile
+    from pathlib import Path
+    import numpy as np
+    from PIL import Image
+    sys.path.insert(0, "scripts")
+    import drawings as dr
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_drawings_")).resolve()
+    folder = tmp / "show" / "gig" / "drawings"
+    (tmp / "show" / "print").mkdir(parents=True)
+    (tmp / "show" / "print" / "sheets.json").write_text(json.dumps({"layout": {}, "canvas": [320, 176], "pages": []}))
+    for id in ("A", "B", "no_sheet", "broken"):
+        (folder / id).mkdir(parents=True)
+        Image.fromarray(np.full((300, 500, 3), 200, np.uint8)).save(folder / id / "photo.jpg")
+    (folder / "broken" / "photo.jpg").write_bytes(b"not a photo")
+
+    box, cut = {}, []  # the GPU box: id -> result (None while waiting); `cut`: where the line drops next
+    fakes = {"state": lambda: ([{"id": i} for i in box], {}), "queue": lambda p: queue(p), "start": lambda: None, "pull": lambda *a: None}
+    real, bought = {k: getattr(dr.h3, k) for k in fakes} | {"hub": dr.hub, "page": dr.page}, []
+
+    def queue(path):
+        id = json.loads(Path(path).read_text())[0]["id"]
+        assert id not in box, "sent twice"
+        if cut == ["before"]:
+            raise ConnectionError(cut.pop())
+        box[id] = None
+        if cut == ["after"]:
+            raise ConnectionError(cut.pop())
+
+    def hub(path, body=None):
+        if body:
+            bought.append(f"j{len(bought)}")
+            return {"jobs": [{"job": bought[-1]}]}
+        if cut == ["paid"]:
+            raise ConnectionError(cut.pop())
+        shutil.copy(folder / "A" / "scan.light.png", tmp / "full.png")
+        return {"jobs": [{"job": j, "status": "done", "outputs": [str(tmp / "full.png")], "est_usd": 0.03} for j in bought]}
+
+    def run(cmd, *args, drops=None):
+        cut[:] = [drops] if drops else []
+        try:
+            dr.CMD[cmd](dr.Box(folder), *args)
+        except ConnectionError:
+            assert drops
+        assert not cut, f"{cmd} never reached {drops}"
+        return {d.id: d.phase()[0] for d in dr.Box(folder).all}
+
+    def score(**labels):
+        (folder / "_review" / "labels.json").write_text(json.dumps({"labels": {f"gig_kid_{k}": v for k, v in labels.items()}}))
+
+    for name, fake in fakes.items():
+        setattr(dr.h3, name, fake)
+    dr.hub, dr.page = hub, lambda box: None
+    try:
+        at = run("prepare")
+        assert set(at) == {"A", "B", "no_sheet", "broken"} and set(at.values()) == {"to square by hand"}, at
+        for id in ("A", "B"):
+            at = run("prepare", id, "0.1,0.1", "0.9,0.1", "0.9,0.9", "0.1,0.9")
+            (folder / id / "plan.json").write_text(json.dumps({"keyframes": [{"name": "scan"}, {"name": "full", "prompt": "p"}],
+                                                               "prompts": ["it happens"], "seconds": [8], "sound": "a splash"}))
+        assert at["A"] == at["B"] == "to make" and (folder / "A" / "gig_kid_A_fallback.mp4").exists(), at
+        run("keys", "A", drops="paid")
+        run("keys", "A")
+        run("keys", "B")
+        assert len(bought) == 2, "the image paid for before the cut is found again"
+        run("queue", "A", drops="before")
+        run("queue", "B", drops="after")
+        at = run("pull")  # what a new run starts with: it sends what never arrived
+        assert list(box) == ["gig_kid_B_1", "gig_kid_A_1"] and at["A"] == at["B"] == "rendering", (box, at)
+
+        for id in box:
+            (folder / "_review" / f"{id}.mp4").touch()
+        score(A_1={"score": 4}, B_1={"score": 4, "note": "slower"})
+        assert (at := run("status"))["A"] == "approved" and at["B"] == "to redo", at
+        assert run("queue", "A", "B")["B"] == "rendering" and list(box)[2:] == ["gig_kid_B_2"], "only what is to be redone"
+        (folder / "_review" / "gig_kid_B_2.mp4").touch()
+        score(A_1={"score": 1}, B_1={"score": 4, "note": "slower"}, B_2={"score": 1})
+        b = next(d for d in dr.Box(folder).all if d.id == "B")
+        assert b.phase()[0] == "approved" and b.best().stem == "gig_kid_B_1", "two tries: the one he liked with a wish"
+        run("queue", "A")
+        assert run("redo", "A", "worse")["A"] == "fallback"
+        assert run("flag", "A", "rude")["A"] == "ask Xander (flagged)"
+        score(A_flag={"score": 1})
+        assert run("status")["A"] == "left out"
+    finally:
+        dr.hub, dr.page = real.pop("hub"), real.pop("page")
+        for name, fn in real.items():
+            setattr(dr.h3, name, fn)
+        shutil.rmtree(tmp)
+
+
 def test_sheets():
     """wzrd.sheets: a phone photo of a drawn-on sheet (perspective, uneven warm light, blur,
     noise, JPEG, shot upside down, flat and bowed 5 mm) squares back onto the canvas: a
@@ -4583,6 +4680,7 @@ TESTS = {    "darken": test_darken,
     "depth_tune": test_depth_tune,
     "walker": test_walker,
     "sheets": test_sheets,
+    "drawings": test_drawings,
     "netwait": test_netwait,
     "perf_gate": test_perf_gate,
     "textureflow": test_textureflow,

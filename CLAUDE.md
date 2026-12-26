@@ -49,6 +49,8 @@ Nothing deploys from this repo.
 
 **Desk performance is watched by agents, not by Xander.** The app logs every desk freeze (`ui-stall:` lines, `operator-ui.md` "Stall recorder"), and Xander clicks **⚑ Lag** in the top bar when he sees one. At session start run `uv run scripts/ui_stalls.py --daily`: it prints nothing when it already ran today or nothing is new. When it prints, open your first reply with one line (operator marks, the worst stall and what it names), copy each operator mark with its context into `docs/TODO/backlog.md` "UI freeze hunt" (logs are kept ten days), then run `uv run scripts/ui_stalls.py --seen`. Fix a finding in the same session when it names its cause (a command, a press) and the fix is small; otherwise it waits in the backlog for a performance session, and your own task comes first. Stalls from a DEBUG build count for less than a release build's.
 
+**"Render the queue"** (drawings parents sent in for a show on a later day → one film each on the GPU box, scored by Xander, into a deck): Claude loads the repo skill `render-drawings`; any other agent reads `.claude/skills/render-drawings/SKILL.md`. Its script, `scripts/drawings.py`, works on any folder of drawings.
+
 **Prepping a show before the projector is on site** (choosing a projector spot, how big the light box lands, cropping a daylight photo to it): Claude loads the repo skill `show-prep`; any other agent reads `.claude/skills/show-prep/SKILL.md`. It holds the phone + projector calibration.
 
 ## 4. Debugging priors
@@ -73,7 +75,7 @@ Nothing deploys from this repo.
 | `wzrd-app/` | Tauri shell: `src/` React + TS + Zustand UI, `src-tauri/` Rust host (engine thread, native preview underlay, hub spawn, decks, projects, autosave, relink, output). |
 | `crowd/` | The audience add-on; own `CLAUDE.md`. |
 | `library/` | Shipped content: `midi/` (controller templates, compiled into the app), `effects/` (seeds `~/WZRD/effects`; on Xander's Mac that folder is a symlink to `library/effects`, so effects saved in the app edit tracked files), `shows/fey/` (the example show, copied into the projects root on first run; never hand-edit: curate the working copy `projects/fey-example` in the app, then `uv run scripts/example_show.py` exports it back), `prompts/` (templates), `recipes/`, `conditioning_maps.json`. |
-| `scripts/` | Perf gate + GPU lock, effect gates (`fx_*`), model shootouts and probes. |
+| `scripts/` | Perf gate + GPU lock, effect gates (`fx_*`), the GPU box's render queue (`h3_local/`), sent-in drawings (`drawings.py`), model shootouts and probes. |
 | `projects/` | Show folders, gitignored (`WZRD_PROJECTS_ROOT` moves the root). |
 | `test.py`, `test_imgs/`, `test_results/` | Smoke tests (custom runner, no pytest), their inputs and outputs. |
 
