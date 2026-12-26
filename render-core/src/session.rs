@@ -40,6 +40,10 @@ pub struct SessionFile {
     pub clip_fade_mode: Option<u32>,
     /// The Wall correction master (0..1). `None` = never set: off.
     pub wall_correction: Option<f32>,
+    /// The Sound master (clip sound, 0..1) and the speaker it plays on, by name.
+    /// `None` = never set: off.
+    pub clip_sound: Option<f32>,
+    pub clip_speaker: Option<String>,
     /// `ui.slider` values by slider name (the SliderBank snapshot).
     pub params: BTreeMap<String, f32>,
     /// §5.5 per-layer scalar overrides: layer id → param name → value.
@@ -62,6 +66,8 @@ impl Default for SessionFile {
             clip_fade: None,
             clip_fade_mode: None,
             wall_correction: None,
+            clip_sound: None,
+            clip_speaker: None,
             params: BTreeMap::new(),
             overrides: BTreeMap::new(),
             cost_thresholds: None,

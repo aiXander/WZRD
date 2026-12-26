@@ -436,6 +436,7 @@ pub fn run() {
             rpc::read_mask_png,
             rpc::transport_set,
             rpc::clip_transport,
+            rpc::sound_clips,
             rpc::layer_clear_memory,
             rpc::param_list,
             projects::projects_list,

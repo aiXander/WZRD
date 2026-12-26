@@ -186,6 +186,25 @@ impl PassPlan {
         out
     }
 
+    /// Visit every video clip with where it stands, for `clip_sound.rs`. As of the last tick; the
+    /// gain is its layer's fader, 0 when nothing draws it.
+    pub fn playing_clips(&self, overrides: &ParamOverrides, visit: &mut dyn FnMut(crate::clip_sound::Playing)) {
+        for (img, &drawn) in self.images.iter().zip(&self.drawn).filter(|(i, _)| i.duration_sec > 0.0 && i.feed.is_none()) {
+            let raw = img.raw_playhead(self.clock_sec);
+            // The chain's clip may sit on a stage; the fader is the layer's.
+            let fader = || layer_opacity(overrides, chain_of(&self.scene, &img.layer_id).unwrap_or(&img.layer_id), false);
+            visit(crate::clip_sound::Playing {
+                layer: &img.layer_id,
+                path: &img.path,
+                raw,
+                pass_sec: img.window.pass_sec(img.duration_sec),
+                position: img.playhead(self.clock_sec).rem_euclid(img.duration_sec),
+                rate: if img.paused.is_some() { 0.0 } else { img.rate as f64 },
+                gain: if drawn { fader() } else { 0.0 },
+            });
+        }
+    }
+
     /// Visit the feeds a drawing pass of this plan reads this frame (as of the last
     /// tick): the reader's own image, or the one its fade is leaving.
     pub fn drawn_feeds(&self, visit: &mut impl FnMut(&str)) {

@@ -266,8 +266,7 @@ def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[s
         # V, not v: skips a cover image attached to the file. Niced: a batch
         # import may run while the engine plays a show.
         # The first audio track rides along as PCM (what Resolume writes next to DXV;
-        # a future clip-sound player reads it without an AAC decoder). The engine reads
-        # only the video track (video.rs), so playback is unchanged.
+        # the engine plays it without an AAC decoder: clip_sound.rs).
         _run(["nice", "-n", "10", "ffmpeg", "-y", "-v", "error", "-i", str(src), "-map", "0:V:0", "-map", "0:a:0?",
               *vf_args, *encoder, "-c:a", "pcm_s16le", str(tmp)])
         tmp.replace(dst)

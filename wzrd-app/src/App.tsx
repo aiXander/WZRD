@@ -29,7 +29,7 @@ import { setHistoryBaseline } from './state/history';
 import { hydrateOverrides, resetActionState, syncPreviewSource } from './state/actions';
 import { dropPendingCommits, refreshLiveScene } from './state/sceneCommit';
 import { ingestTelemetry } from './state/telemetry';
-import { useDecksLoader, usePlayedSignals } from './state/decks';
+import { useClipSound, useDecksLoader, usePlayedSignals } from './state/decks';
 import { useRowAutopilot } from './state/rowAutopilot';
 import { useHubWire } from './state/hub';
 import { ensureMasks } from './state/masks';
@@ -166,6 +166,7 @@ export default function App() {
   useDecksLoader();
   usePlayedSignals();
   useRowAutopilot();
+  useClipSound();
   useHubWire();
 
   // The accent (index.css `--deck`) follows where your hands are: the wall's red

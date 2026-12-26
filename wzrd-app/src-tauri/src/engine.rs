@@ -83,6 +83,7 @@ const INLINE_METHODS: &[&str] = &[
     "master.list",
     "led.get",
     "led.set",
+    "sound.clips",
 ];
 
 #[derive(Debug, Clone, Serialize)]

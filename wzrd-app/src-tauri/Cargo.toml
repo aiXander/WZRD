@@ -24,7 +24,7 @@ base64 = "0.22"
 crossbeam-channel = "0.5"
 env_logger = "0.11"
 log = "0.4"
-render-core = { path = "../../render-core" }
+render-core = { path = "../../render-core", features = ["clip-sound"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `unstable` unlocks tauri::window::WindowBuilder — the raw (webview-less)
@@ -46,7 +46,8 @@ tungstenite = "0.21"
 # for decks' migration and Relink — must match the hub's `identity.fingerprint`.
 sha1_smol = "1"
 # Hardware controllers (midi.rs): CoreMIDI in and out; WKWebView has no Web MIDI.
-midir = "0.10"
+# 0.11+: 0.10 pins an ALSA version that conflicts with cpal's (render-core's clip-sound).
+midir = "0.11.2"
 
 [target.'cfg(unix)'.dependencies]
 # applog.rs: local time for the log file's name and line stamps (localtime_r).

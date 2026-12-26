@@ -225,6 +225,7 @@ pub struct Core {
     clip_fade: Arc<ClipFade>,
     /// The Wall correction master, read into the final pass every frame.
     wall_correction: Arc<WallCorrection>,
+    clip_sound: Arc<crate::clip_sound::ClipSound>,
     /// The surface photos (and the correction's) are on the GPU: `load_preview_photos`.
     wall_photos_loaded: bool,
     /// Native preview rate (host-set, `set_preview_max_hz`; the app's UI
@@ -429,6 +430,7 @@ impl Core {
         let design_transport = Transport::new(scene.transport.bpm);
         let clip_fade = ClipFade::new();
         let wall_correction = WallCorrection::new();
+        let clip_sound = crate::clip_sound::ClipSound::new();
         let probe_thresholds = ProbeThresholds::new();
         let led = crate::led_out::LedLink::new();
         let session_dirty = Arc::new(AtomicU64::new(0));
@@ -451,6 +453,9 @@ impl Core {
                 }
                 if let Some(strength) = s.wall_correction {
                     wall_correction.set(strength);
+                }
+                if let Some(volume) = s.clip_sound {
+                    clip_sound.restore(volume, s.clip_speaker.clone());
                 }
                 for (name, value) in &s.params {
                     sliders.set(name, *value);
@@ -536,6 +541,7 @@ impl Core {
             masters: Arc::clone(&masters),
             clip_fade: Arc::clone(&clip_fade),
             wall_correction: Arc::clone(&wall_correction),
+            clip_sound: Arc::clone(&clip_sound),
             overrides: Arc::clone(&overrides),
             design_sliders: Arc::clone(&design_sliders),
             design_masters: Arc::clone(&design_masters),
@@ -631,6 +637,7 @@ impl Core {
             masters,
             clip_fade,
             wall_correction,
+            clip_sound,
             wall_photos_loaded: false,
             preview_gate: RateGate::default(),
             preview_due: false,
@@ -1790,6 +1797,7 @@ impl Core {
             promote,
             feeds,
             clip_fade,
+            clip_sound,
             bus,
             ..
         } = self;
@@ -1830,6 +1838,14 @@ impl Core {
             Some(c) if fading => Some(&c.plan),
             _ => design.as_ref().and_then(|d| d.plan.as_ref()),
         };
+        // The wall's clips are heard; during a TAKE's fade, already those it brings.
+        let heard = match (take.as_ref().filter(|_| fading), slot) {
+            (Some(t), Some(p)) => Some((p, &t.design.overrides, design_masters.speed())),
+            _ => plan.as_ref().map(|p| (p, &**overrides, masters.speed())),
+        };
+        if let Some((plan, overrides, speed)) = heard {
+            clip_sound.tick(speed, masters.brightness() <= 0.001, |visit| plan.playing_clips(overrides, visit));
+        }
         let legs = feeds::Legs {
             live: plan.as_ref(),
             live_rendered: render_live,
@@ -1839,6 +1855,9 @@ impl Core {
         let bar = (transport.beats() / 4.0).floor().max(0.0) as u64;
         feeds.tick(gpu, &ctx, legs, bar, clip_fade.mode(), bus);
         perf.end(Stage::TickFeeds, span);
+        if self.clip_sound.status_changed() {
+            self.bus.emit_masters(rpc::masters_state(&self.rpc_ctx));
+        }
     }
 
     /// Hand the rendered (or fed) legs' consumed clip staging slots back to
@@ -2500,6 +2519,8 @@ impl Core {
             clip_fade: Some(self.clip_fade.seconds()),
             clip_fade_mode: Some(self.clip_fade.mode()),
             wall_correction: Some(self.wall_correction.get()),
+            clip_sound: Some(self.clip_sound.volume()),
+            clip_speaker: self.clip_sound.speaker(),
             cost_thresholds: Some(self.probe_thresholds.snapshot()),
             ..Default::default()
         };

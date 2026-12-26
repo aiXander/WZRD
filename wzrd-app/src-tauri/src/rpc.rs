@@ -107,6 +107,12 @@ pub fn clip_transport(
     )
 }
 
+/// `sound.clips` — the clip files that may be heard on the wall (the decks marked ♪).
+#[tauri::command]
+pub fn sound_clips(state: State<AppState>, paths: Vec<String>) -> Result<Value, String> {
+    state.request("sound.clips", json!({ "paths": paths }), DEFAULT_TIMEOUT)
+}
+
 /// `layer.clearMemory` — wipe one memory layer's kept picture on a leg so it
 /// regrows from empty (runtime only: no scene write, no rev bump). Errors when
 /// the layer has no memory on that leg. Async, like `clip_transport`.

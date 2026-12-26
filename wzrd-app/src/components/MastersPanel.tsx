@@ -6,7 +6,7 @@
 // dials get the height; a click on the strip opens them again.
 // Blackout / flash / freeze have no buttons, only their keys (B, hold F, Z).
 
-import { setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';
+import { setClipFade, setClipFadeMode, setClipSound, setMaster, setWallCorrection } from '../state/actions';
 import { BLEND_MODES, type BlendMode } from '../state/scene';
 import { BRIGHTNESS_MAX } from '../state/brightness';
 import { BRIGHTNESS_CURVE, SPEED_CURVE, SPEED_MAX } from '../state/masterScale';
@@ -101,18 +101,25 @@ export function MastersPanel({ folded, onFold }: { folded: boolean; onFold: (fol
   const clipFade = useStore((s) => s.masters?.clipFade ?? 0.5);
   const clipFadeMode = useStore((s) => s.masters?.clipFadeMode ?? 0);
   const wallCorrection = useStore((s) => s.masters?.wallCorrection ?? 0);
+  const sound = useStore((s) => s.masters?.clipSound ?? 0);
+  const speaker = useStore((s) => s.masters?.clipSpeaker ?? null);
+  const speakerOpen = useStore((s) => s.masters?.clipSpeakerOpen ?? false);
+  // Up with no speaker: the readout says so instead of a level nobody hears.
+  const soundLevel = (v: number) => (v > 0 && !speakerOpen ? 'no out' : v > 0 ? pct(v) : 'off');
+  const soundColor = sound > 0 && !speakerOpen ? 'rgb(var(--bad))' : 'rgb(var(--mod))';
   if (folded) {
     const read = [
       ...MASTERS.map((d) => ({ label: d.label, value: d.fmt(Math.min(m?.[d.key] ?? d.def, d.max)), color: d.color })),
       { label: 'Clip', value: fmtFade(clipFade), color: 'rgb(var(--live))' },
       { label: 'Wall', value: pct(wallCorrection), color: 'rgb(var(--ok))' },
+      { label: 'Sound', value: soundLevel(sound), color: soundColor },
     ];
     return (
       <button
         type="button"
         onClick={() => onFold(false)}
-        title="Masters, folded (Master · Sat · Speed · Audio · Clip · Wall): MIDI and keys still ride them. Click to show the faders"
-        className="w-full h-full grid grid-cols-[repeat(6,minmax(0,1fr))_14px] items-center gap-1 px-2 text-left hover:bg-panel2 rounded-lg"
+        title="Masters, folded (Master · Sat · Speed · Audio · Clip · Wall · Sound): MIDI and keys still ride them. Click to show the faders"
+        className="w-full h-full grid grid-cols-[repeat(7,minmax(0,1fr))_14px] items-center gap-1 px-2 text-left hover:bg-panel2 rounded-lg"
       >
         {read.map((r) => (
           <span key={r.label} title={r.label} className="min-w-0 truncate text-center font-mono text-[11px]" style={{ color: r.color }}>
@@ -134,7 +141,7 @@ export function MastersPanel({ folded, onFold }: { folded: boolean; onFold: (fol
       >
         ▴
       </button>
-      <div className="flex-1 min-h-[120px] grid grid-cols-6 gap-2">
+      <div className="flex-1 min-h-[120px] grid grid-cols-7 gap-2">
         {MASTERS.map((d) => {
           // A value stored above the range (an older show's 200% master) reads as the top.
           const value = Math.min(m?.[d.key] ?? d.def, d.max);
@@ -198,6 +205,18 @@ export function MastersPanel({ folded, onFold }: { folded: boolean; onFold: (fol
           format={pct}
           title={`Wall correction: 0 = the projector's full brightness everywhere; up = the wall's own colours corrected (pale stone dimmed, dark and red patches boosted toward neutral), at the cost of brightness. Never on test patterns or the overlay. Saved with the show. Double-click: 0%.${HOW}`}
           onChange={setWallCorrection}
+        />
+        <MasterFader
+          label="Sound"
+          midi="master.clipSound"
+          value={sound}
+          min={0}
+          max={1}
+          defaultValue={0}
+          color={soundColor}
+          format={soundLevel}
+          title={`Sound of the clips on the wall, from the decks marked ♪ on their tab: one clip at a time, once per firing.\n${sound > 0 && speaker ? (speakerOpen ? `Playing on ${speaker}.` : `Waiting for ${speaker}.`) : 'Off.'} It plays on the Mac's sound output of the moment you raise it from 0; to change speaker, drop it to 0 and raise it again. Double-click: off.\nDrag · ⇧-drag fine · arrows nudge.`}
+          onChange={setClipSound}
         />
       </div>
     </div>

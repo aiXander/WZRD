@@ -351,6 +351,9 @@ pub struct RpcContext {
     pub clip_fade: Arc<crate::drivers::ClipFade>,
     /// The Wall correction master. Engine-wide: `master.set {name:"wallCorrection"}` ignores `leg`.
     pub wall_correction: Arc<crate::drivers::WallCorrection>,
+    /// The Sound master and the clips that may be heard: `master.set {name:"clipSound"}`
+    /// (ignores `leg`) and `sound.clips`.
+    pub clip_sound: Arc<crate::clip_sound::ClipSound>,
     /// §5.3 dirty stamp (epoch ms of last operator-state change; 0 = clean).
     /// The render thread debounces session sidecar writes on it.
     pub session_dirty: Arc<AtomicU64>,
@@ -516,6 +519,9 @@ pub fn masters_state(ctx: &RpcContext) -> crate::telemetry::MastersState {
         clip_fade: ctx.clip_fade.seconds(),
         clip_fade_mode: ctx.clip_fade.mode(),
         wall_correction: ctx.wall_correction.get(),
+        clip_sound: ctx.clip_sound.volume(),
+        clip_speaker: ctx.clip_sound.speaker(),
+        clip_speaker_open: ctx.clip_sound.open(),
     }
 }
 
@@ -680,6 +686,19 @@ pub fn dispatch(
             let p: Params = params(raw)?;
             let setting = ctx.led.set(p.enabled, p.target.as_deref()).map_err(RpcError::message)?;
             Ok(serde_json::to_value(setting).expect("led setting"))
+        }
+
+        // The clip files that may be heard on the wall (`clip_sound.rs`): the whole set, sent
+        // by the desk whenever its decks change or the engine starts.
+        "sound.clips" => {
+            #[derive(Deserialize)]
+            struct Params {
+                paths: std::collections::HashSet<PathBuf>,
+            }
+            let p: Params = params(raw)?;
+            let clips = p.paths.len();
+            ctx.clip_sound.set_clips(p.paths);
+            Ok(json!({ "ok": true, "clips": clips }))
         }
 
         // §5.6 two-deck verbs — queued: they mutate render-thread state and
@@ -1105,6 +1124,7 @@ pub fn dispatch(
                     ctx.perf.knob_written();
                     Some(ctx.wall_correction.set(p.value))
                 }
+                "clipSound" => Some(ctx.clip_sound.set_volume(p.value)),
                 _ => None,
             };
             if let Some(stored) = engine_wide {

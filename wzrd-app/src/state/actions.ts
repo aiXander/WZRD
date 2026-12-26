@@ -558,7 +558,7 @@ export function setMaster(name: keyof Masters, value: number) {
 }
 
 /** An engine-wide master (not per leg): the store at once, the engine throttled. */
-function setEngineMaster(name: 'clipFade' | 'clipFadeMode' | 'wallCorrection', value: number) {
+function setEngineMaster(name: 'clipFade' | 'clipFadeMode' | 'wallCorrection' | 'clipSound', value: number) {
   masterWroteAt[name] = performance.now();
   const st = useStore.getState();
   if (st.masters) st.setMasters({ ...st.masters, [name]: value });
@@ -570,6 +570,8 @@ export const setClipFade = (seconds: number) => setEngineMaster('clipFade', seco
 export const setClipFadeMode = (mode: number) => setEngineMaster('clipFadeMode', mode);
 /** Wall correction, 0..1: full brightness (0) traded for the wall's true colours (1). */
 export const setWallCorrection = (strength: number) => setEngineMaster('wallCorrection', strength);
+/** The marked decks' clip sound, 0..1. Leaving 0 picks the Mac's sound output of that moment. */
+export const setClipSound = (volume: number) => setEngineMaster('clipSound', volume);
 
 /** BLACKOUT (brightness, B) and FLASH (held F) share one memory (`brightness.ts`, where
  *  their overlap is ruled); FREEZE (speed: stop time) toggles the same way on its own. */

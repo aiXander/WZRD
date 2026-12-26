@@ -501,6 +501,14 @@ pub struct MastersState {
     /// The Wall correction master, 0..1 (engine-wide).
     #[serde(rename = "wallCorrection")]
     pub wall_correction: f32,
+    /// The Sound master, 0..1 (engine-wide, 0 = off), its speaker's name, and whether that is
+    /// open: a name with `false` is a speaker being waited for (`clip_sound.rs`).
+    #[serde(rename = "clipSound")]
+    pub clip_sound: f32,
+    #[serde(rename = "clipSpeaker")]
+    pub clip_speaker: Option<String>,
+    #[serde(rename = "clipSpeakerOpen")]
+    pub clip_speaker_open: bool,
 }
 
 /// §5.6 deck snapshot — the two-leg state the UI's promote controls render.

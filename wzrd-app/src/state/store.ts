@@ -95,6 +95,11 @@ export type MastersState = {
   /** The Wall correction master, 0..1, engine-wide: the projector divides its light
    *  by the wall's colours. Persisted per show. Absent from an older engine. */
   wallCorrection?: number;
+  /** The Sound master, 0..1, engine-wide (0 = off): the marked decks' clips play their own
+   *  sound. `clipSpeaker` is where; `clipSpeakerOpen` false = it is being waited for. */
+  clipSound?: number;
+  clipSpeaker?: string | null;
+  clipSpeakerOpen?: boolean;
 };
 /** `transport` channel — both legs' tempo, musical position (beats) and clock
  *  seconds (`sec`, what `clock.phase` runs on; absent from an older engine). */

@@ -500,10 +500,12 @@ export type WallPin = [layer: string, param: string, value: number | null];
 /**
  * Masters: the per-leg ones (`Masters` in the store; `actions.ts::setMaster` writes
  * both legs) and the engine-wide ones with no leg (`clipFade`,
- * `clipFadeMode`, `wallCorrection`).
+ * `clipFadeMode`, `wallCorrection`, `clipSound`).
  */
 export const masterSet = (name: string, value: number, leg?: LegName) =>
   invoke<unknown>('master_set', { name, value, leg: leg ?? null });
+/** The clip files that may be heard on the wall: the whole set, replacing the last. */
+export const soundClips = (paths: string[]) => invoke<unknown>('sound_clips', { paths });
 /** §5.5 effect input descriptors (ranges/steps/widgets). */
 export const effectDescribe = (name?: string) =>
   invoke<unknown>('effect_describe', { name: name ?? null });

@@ -36,6 +36,12 @@ tungstenite = "0.21"
 wgpu = { version = "30", features = ["naga-ir"] }
 winit = "0.30"
 snap = "1.1.2"
+# clip_sound.rs: the speaker. Optional: headless builds open no audio device, and on
+# Linux it needs the ALSA headers.
+cpal = { version = "0.18.2", optional = true }
+
+[features]
+clip-sound = ["dep:cpal"]
 
 [target.'cfg(unix)'.dependencies]
 # SIGTERM/SIGINT → session sidecar snapshot before exit (§5.3/§5.11).

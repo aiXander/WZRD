@@ -40,7 +40,7 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { call } from '../api/transport';
-import { paramList, paramOverride } from '../api/ipc';
+import { paramList, paramOverride, soundClips } from '../api/ipc';
 import { hubCall, libraryItems, listFolder, putSelection, type LibraryItem } from '../api/hub';
 import { outputHz, snapRate } from './cadence';
 import { refreshOutput, useOutput } from './output';
@@ -93,7 +93,12 @@ export type Slot = {
   /** The operator kept a clip made for another show's wall: no ⚠ for it (`wallBound.ts`). */
   wallOk?: boolean;
 } | null;
-export type Deck = { name: string; rows: Record<string, Slot[]> };
+export type Deck = {
+  name: string;
+  rows: Record<string, Slot[]>;
+  /** ♪ on its tab: its clips play their own sound on the wall (`setDeckSound`). */
+  sound?: boolean;
+};
 export type DecksDoc = {
   schema: 1;
   active: string;
@@ -894,6 +899,34 @@ export function deleteDeck(name: string) {
     // An auto-pilot playing from it has nothing left to play: off, so its header says so.
     for (const r of Object.values(d.layers ?? {})) if (r.autopilot?.deck === name) delete r.autopilot;
   });
+}
+
+/** ♪ on a deck's tab: may its clips be heard. The first deck switched on also needs the
+ *  Sound master up; say so instead of staying silent. */
+export function setDeckSound(name: string, on: boolean) {
+  if (on && !useStore.getState().masters?.clipSound) toast('Raise the Sound fader (Masters) to hear this deck', 'info');
+  return editDecks((d) => {
+    const deck = d.decks.find((x) => x.name === name);
+    if (deck && on) deck.sound = true;
+    else if (deck) delete deck.sound;
+  });
+}
+
+/** The clip files of the decks marked ♪, sorted. */
+function heardClips(doc: DecksDoc | null): string[] {
+  const slots = (doc?.decks ?? []).filter((d) => d.sound).flatMap((d) => Object.values(d.rows).flat());
+  return [...new Set(slots.filter((s): s is NonNullable<Slot> => !!s && !s.generator).map((s) => s.path))].sort();
+}
+
+/** App-level: the engine knows which clips may be heard, after every deck change and
+ *  every engine start (it keeps none of this itself). */
+export function useClipSound() {
+  const running = useStore((s) => s.engineRunning);
+  const engine = useStore((s) => s.project); // read anew at every engine start (`App.tsx::hydrate`)
+  const paths = useDecks((s) => heardClips(s.doc).join('\n'));
+  useEffect(() => {
+    if (running) soundClips(paths ? paths.split('\n') : []).catch((e) => console.warn('sound.clips', e));
+  }, [running, engine, paths]);
 }
 
 export function moveDeck(name: string, to: number) {

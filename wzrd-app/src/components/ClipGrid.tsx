@@ -81,6 +81,7 @@ import {
   restoreToDeck,
   rowLayer,
   renameDeck,
+  setDeckSound,
   retryConversion,
   selectRange,
   selectSlot,
@@ -475,6 +476,14 @@ function DeckTabs() {
             >
               {d.name}
               <NewCount deck={d} />
+            </button>
+            <button
+              className={'pr-1.5 h-full text-[11px] ' + (d.sound ? 'text-mod' : 'text-fg4 opacity-0 group-hover:opacity-100 hover:text-fg')}
+              onClick={() => void setDeckSound(d.name, !d.sound)}
+              aria-pressed={!!d.sound}
+              title={d.sound ? 'Its clips play their own sound on the wall (level: the Sound master). Click: silent' : 'Let its clips play their own sound on the wall'}
+            >
+              ♪
             </button>
             {/* A deck tab's ✕ asks twice: no one-slip way to lose a deck mid-set. */}
             {doc.decks.length > 1 && (

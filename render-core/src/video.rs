@@ -140,6 +140,14 @@ impl ClipWindow {
         Some((self.start * duration_sec, len, self.seam.min(len * MAX_SEAM_SHARE)))
     }
 
+    /// Seconds of raw playhead one pass takes, in point to out point.
+    pub fn pass_sec(&self, duration_sec: f64) -> f64 {
+        match self.seam_span(duration_sec) {
+            Some((_, len, fade)) => len - fade,
+            None => ((self.end - self.start) * duration_sec).max(1e-6),
+        }
+    }
+
     /// A seamless loop's second picture at a raw playhead: the clip time its
     /// start plays at while the end fades into it, and the blend weight
     /// (eased, so both ends of the fade are exactly one picture). Between
@@ -630,6 +638,53 @@ const MAX_CLIP_DIM: u32 = 16384;
 /// half-written file is an error, never an allocation sized from its data:
 /// every table is bounded by its box and every sample by the file.
 pub fn read_clip_info(file: &mut File) -> Result<ClipInfo> {
+    let (moov, len) = read_moov(file)?;
+    let mdia = track(&moov, b"vide")?.ok_or_else(|| anyhow!("no video track"))?;
+    parse_video_track(mdia, len)
+}
+
+/// A clip's audio track in memory.
+pub struct Sound {
+    pub rate: u32,
+    pub channels: usize,
+    /// Interleaved.
+    pub samples: Vec<i16>,
+}
+
+/// Read the first audio track whole (190 KB a second): 16-bit little-endian PCM, what
+/// `wzrd/clips.py` writes. `None` = the clip has no audio track.
+pub fn read_sound(path: &Path) -> Result<Option<Sound>> {
+    let mut file = File::open(path)?;
+    let (moov, len) = read_moov(&mut file)?;
+    let Some(mdia) = track(&moov, b"soun")? else { return Ok(None) };
+    let stbl = need(need(mdia, b"minf")?, b"stbl")?;
+    let entry = need(stbl, b"stsd")?.get(8..).filter(|e| e.len() >= 36).ok_or_else(|| anyhow!("truncated audio sample entry"))?;
+    if &entry[4..8] != b"sowt" {
+        bail!("its audio is {:?}, not 16-bit PCM: run make_playable on it", String::from_utf8_lossy(&entry[4..8]));
+    }
+    let channels = u16::from_be_bytes([entry[24], entry[25]]) as usize;
+    let rate = be32(entry, 32)? >> 16;
+    if channels == 0 || rate == 0 {
+        bail!("its audio track has {channels} channels at {rate} Hz");
+    }
+    let runs = chunk_runs(stbl)?;
+    let mut raw = Vec::new();
+    for (i, offset) in chunk_offsets(stbl)?.into_iter().enumerate() {
+        let bytes = samples_in_chunk(&runs, i as u32 + 1)? as u64 * channels as u64 * 2;
+        if offset.checked_add(bytes).is_none_or(|end| end > len) || raw.len() as u64 + bytes > len {
+            bail!("its audio runs past the end of the file");
+        }
+        let at = raw.len();
+        raw.resize(at + bytes as usize, 0);
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut raw[at..])?;
+    }
+    let samples = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    Ok(Some(Sound { rate, channels, samples }))
+}
+
+/// The `moov` box, and the file's length (what every sample must lie inside).
+fn read_moov(file: &mut File) -> Result<(Vec<u8>, u64)> {
     let len = file.metadata()?.len();
     let mut pos = 0u64;
     while pos + 8 <= len {
@@ -656,7 +711,7 @@ pub fn read_clip_info(file: &mut File) -> Result<ClipInfo> {
             }
             let mut moov = vec![0u8; (size - header) as usize];
             file.read_exact(&mut moov)?;
-            return parse_moov(&moov, len);
+            return Ok((moov, len));
         }
         pos = end;
     }
@@ -712,8 +767,8 @@ fn be64(d: &[u8], at: usize) -> Result<u64> {
         .ok_or_else(|| anyhow!("truncated box"))
 }
 
-/// `file_len` bounds the sample table: every sample must lie inside the file.
-fn parse_moov(moov: &[u8], file_len: u64) -> Result<ClipInfo> {
+/// The `mdia` box of the first track of this kind (`vide`, `soun`).
+fn track<'a>(moov: &'a [u8], handler: &[u8; 4]) -> Result<Option<&'a [u8]>> {
     for b in boxes(moov) {
         let (kind, trak) = b?;
         if &kind != b"trak" {
@@ -721,12 +776,37 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<ClipInfo> {
         }
         let mdia = need(trak, b"mdia")?;
         let hdlr = need(mdia, b"hdlr")?;
-        if hdlr.get(8..12) != Some(b"vide") {
-            continue;
+        if hdlr.get(8..12) == Some(handler) {
+            return Ok(Some(mdia));
         }
-        return parse_video_track(mdia, file_len);
     }
-    bail!("no video track")
+    Ok(None)
+}
+
+/// stco / co64: where each chunk starts in the file.
+fn chunk_offsets(stbl: &[u8]) -> Result<Vec<u64>> {
+    if let Some(stco) = child(stbl, b"stco")? {
+        let n = table_len(stco, 8, 4, be32(stco, 4)?, "stco")?;
+        (0..n).map(|i| be32(stco, 8 + 4 * i).map(u64::from)).collect()
+    } else {
+        let co64 = need(stbl, b"co64")?;
+        let n = table_len(co64, 8, 8, be32(co64, 4)?, "co64")?;
+        (0..n).map(|i| be64(co64, 8 + 8 * i)).collect()
+    }
+}
+
+/// stsc: run-length (first_chunk, samples_per_chunk).
+fn chunk_runs(stbl: &[u8]) -> Result<Vec<(u32, u32)>> {
+    let stsc = need(stbl, b"stsc")?;
+    (0..table_len(stsc, 8, 12, be32(stsc, 4)?, "stsc")?)
+        .map(|i| Ok((be32(stsc, 8 + 12 * i)?, be32(stsc, 12 + 12 * i)?)))
+        .collect()
+}
+
+/// `chunk_no` counts from 1.
+fn samples_in_chunk(runs: &[(u32, u32)], chunk_no: u32) -> Result<u32> {
+    let run = runs.iter().rev().find(|(first, _)| *first <= chunk_no);
+    run.map(|r| r.1).ok_or_else(|| anyhow!("stsc has no run covering chunk {chunk_no}"))
 }
 
 /// Entries a table box can hold: what follows its `header` bytes, `entry`
@@ -793,31 +873,13 @@ fn parse_video_track(mdia: &[u8], file_len: u64) -> Result<ClipInfo> {
         (0..count).map(|i| be32(stsz, 12 + 4 * i)).collect::<Result<_>>()?
     };
 
-    // stco / co64: chunk offsets.
-    let chunk_offsets: Vec<u64> = if let Some(stco) = child(stbl, b"stco")? {
-        let n = table_len(stco, 8, 4, be32(stco, 4)?, "stco")?;
-        (0..n).map(|i| be32(stco, 8 + 4 * i).map(u64::from)).collect::<Result<_>>()?
-    } else {
-        let co64 = need(stbl, b"co64")?;
-        let n = table_len(co64, 8, 8, be32(co64, 4)?, "co64")?;
-        (0..n).map(|i| be64(co64, 8 + 8 * i)).collect::<Result<_>>()?
-    };
-
-    // stsc: run-length (first_chunk, samples_per_chunk) — expand to a
-    // per-sample file offset.
-    let stsc = need(stbl, b"stsc")?;
-    let runs: Vec<(u32, u32)> = (0..table_len(stsc, 8, 12, be32(stsc, 4)?, "stsc")?)
-        .map(|i| Ok((be32(stsc, 8 + 12 * i)?, be32(stsc, 12 + 12 * i)?)))
-        .collect::<Result<_>>()?;
+    // Expand the chunk runs to a per-sample file offset.
+    let chunk_offsets = chunk_offsets(stbl)?;
+    let runs = chunk_runs(stbl)?;
     let mut offsets: Vec<u64> = Vec::with_capacity(count);
     for (ci, &chunk_off) in chunk_offsets.iter().enumerate() {
         let chunk_no = ci as u32 + 1;
-        let per_chunk = runs
-            .iter()
-            .rev()
-            .find(|(first, _)| *first <= chunk_no)
-            .map(|r| r.1)
-            .ok_or_else(|| anyhow!("stsc has no run covering chunk {chunk_no}"))?;
+        let per_chunk = samples_in_chunk(&runs, chunk_no)?;
         let mut off = chunk_off;
         for _ in 0..per_chunk {
             let Some(&size) = sizes.get(offsets.len()) else { break };

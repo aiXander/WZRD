@@ -9,7 +9,7 @@
 //   layer.prev · layer.next              move the aim a row up / down
 //   slot.<r>.<c> · cue.<r>.<c>           fire / cue the tile in row r, column c
 //   master.<name>                        brightness saturation speed audioListen
-//                                        clipFade wallCorrection (old crossfade = clipFade)
+//                                        clipFade wallCorrection clipSound (old crossfade = clipFade)
 //   mfx.<n>.strength · fx.<n>.strength   master effect n · the aimed layer's effect n
 //   take clear blackout flash freeze tap resync
 //   deck.prev · deck.next · deck.<n>     the deck tabs
@@ -33,6 +33,7 @@ import {
   setMaster,
   setMasterEffectStrength,
   setOpacity,
+  setClipSound,
   setWallCorrection,
   stopRow,
   take,
@@ -133,7 +134,7 @@ function legMaster(name: keyof Masters, scale: Scale): Target {
   };
 }
 
-function engineMaster(name: 'clipFade' | 'wallCorrection', scale: Scale, write: (v: number) => void): Target {
+function engineMaster(name: 'clipFade' | 'wallCorrection' | 'clipSound', scale: Scale, write: (v: number) => void): Target {
   return {
     kind: 'fader',
     get: () => {
@@ -151,6 +152,7 @@ const MASTERS: Record<string, () => Target> = {
   audioListen: () => legMaster('audioListen', linear(1)),
   clipFade: () => engineMaster('clipFade', fadeTime, setClipFade),
   wallCorrection: () => engineMaster('wallCorrection', linear(1), setWallCorrection),
+  clipSound: () => engineMaster('clipSound', linear(1), setClipSound),
 };
 
 // ---------- buttons ----------
@@ -308,6 +310,7 @@ const MASTER_NAMES: Record<string, string> = {
   audioListen: 'Audio listen',
   clipFade: 'Clip fade',
   wallCorrection: 'Wall correction',
+  clipSound: 'Clip sound',
 };
 const ACTION_NAMES: Record<string, string> = {
   take: 'TAKE',

@@ -194,6 +194,9 @@ conventions"). What the sweep left:
 
 ## Clips
 
+- **Steps that drop a clip's sound.** `subtract_video` and `concat_videos` write through `utils.VideoWriter` (frames only)
+  and Smooth passes `-an` (`interpolate.py`), so what they make is silent on the wall. Copy the source's audio in (concat:
+  each part's, minus the dropped boundary frames).
 - **Non-macOS smoothing backend.** `wzrd/interpolate.py` only has Apple's interpolator
   ([mcp-server.md](../reference/mcp-server.md)); the app hides Smooth elsewhere.
   `rife-ncnn-vulkan` v4.6 (~36 MB binary + model, no Python) is the candidate. M2,

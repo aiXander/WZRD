@@ -227,8 +227,8 @@ async def pika_h3_image_to_video(
     Cost is what Pika settles: the day's first few renders are free ($0 in `jobs`, `info.free_left_today` counts
     them down); one the Pika balance can't cover is refused before it's sent (`info.balance_left_usd`).
 
-    The mp4 carries generated audio; the playable clip keeps it (the engine plays no sound yet). Which video
-    model to use, and how to prompt one for projection: skill `video-prompting`.
+    The mp4 carries generated audio; the playable clip keeps it, heard on the wall when the
+    operator marked its deck ♪. Which video model to use, and how to prompt one for projection: skill `video-prompting`.
 
     Args:
         prompt: Text description of the desired video motion and content (up to 8000 chars).
