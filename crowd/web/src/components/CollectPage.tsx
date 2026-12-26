@@ -138,7 +138,8 @@ export function CollectPage({ slug, gig }: { slug: string; gig: CrowdState["gig"
   return (
     <div lang={gig.lang} className={`${display.variable} ${body.variable} ${styles.page}`}>
       <main className={styles.column}>
-        <p className={styles.wordmark}>WZRD</p>
+        {/* eslint-disable-next-line @next/next/no-img-element -- a small static SVG */}
+        <img src="/wzrd.svg" alt="WZRD" width={789} height={784} className={styles.logo} />
 
         {sent ? (
           <section role="status">
