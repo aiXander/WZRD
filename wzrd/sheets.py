@@ -511,8 +511,9 @@ def _template(pages: list[Path], layout: Layout, canvas: tuple[int, int], observ
     The page is the one whose lines are found in the photo (`hit`) and that
     explains most of what's dark there (`explained`): a page whose lines are
     a subset of another's hits as well, but explains less. Pages with the same
-    lines (plain, or over a pale photo) tie, harmlessly: flattening the paper
-    already takes the pale photo out. `observed` is the photo's darkness 0..1 at canvas size.
+    lines (plain, or over a pale photo) tie, so a page's pale photo only counts as
+    printed when the photo shows it: otherwise it would eat thin pen strokes.
+    `observed` is the photo's darkness 0..1 at canvas size.
     """
     dark = observed > 0.35
     best, best_name, best_score = None, None, 0.0
@@ -530,25 +531,17 @@ def _template(pages: list[Path], layout: Layout, canvas: tuple[int, int], observ
         explained = float(near_lines[dark].mean()) if dark.any() else 0.0
         score = hit + explained
         if hit > 0.5 and score > best_score:
+            pale = (cv2.dilate(lines.astype(np.uint8), np.ones((9, 9), np.uint8)) == 0) & ~dark
+            a, b = cv2.blur(observed, (5, 5))[pale], cv2.blur(printed, (5, 5))[pale]
+            # On eight sheets without the pale photo at most 0.22; on a (simulated) one with it 0.48.
+            if a.size and a.std() > 0 and b.std() > 0 and np.corrcoef(a, b)[0, 1] < 0.35:
+                printed = np.where(near_lines, printed, 0).astype(np.float32)
             best, best_name, best_score = printed, p.stem, score
     return best, best_name
 
 
-def rectify_drawing(photo: str | Path, show: str | Path | None, canvas: tuple[int, int] | None, out_stem: str | Path) -> dict:
-    """Square a phone photo of a sheet onto the canvas. Writes `<stem>.drawing.png`, `.strokes.png`, `.light.png`.
-
-    `show` gives the sheets' layout and printed pages (`<show>/print/`); without
-    them the default layout is used and no printed lines are removed. `canvas`
-    defaults to the size in `sheets.json`.
-    """
-    layout, pages = _layout_for(Path(show) if show else None)
-    if canvas is None:
-        meta = Path(show) / "print" / "sheets.json" if show else None
-        if not (meta and meta.is_file()):
-            raise ValueError("no canvas size: pass one, or make the sheets with `python -m wzrd.sheets make`")
-        canvas = tuple(json.loads(meta.read_text())["canvas"])
-    canvas = (int(canvas[0]), int(canvas[1]))
-    img = np.array(ImageOps.exif_transpose(Image.open(photo)).convert("RGB"))
+def _find_sheet(img: np.ndarray, layout: Layout, canvas: tuple[int, int]) -> tuple[np.ndarray, dict, float]:
+    """The sheet's corner squares in a photo, the bends of its frame (`_trace_frame`) and how well they fit."""
     gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
     # Whether the frame traces well depends on the photo's size (grain, blur), so a sheet refused at one size passes
     # at the next: try a few and keep the best fit.
@@ -572,6 +565,33 @@ def rectify_drawing(photo: str | Path, show: str | Path | None, canvas: tuple[in
     if fit < 0.7 or margin < 0.7:
         raise ValueError("found dark squares, but no sheet frame between them: "
                          "is this one of the show's drawing sheets, whole in the photo?")
+    return marks, curves, fit
+
+
+def rectify_drawing(photo: str | Path, show: str | Path | None, canvas: tuple[int, int] | None, out_stem: str | Path,
+                    corners: list[tuple[float, float]] | None = None) -> dict:
+    """Square a phone photo of a sheet onto the canvas. Writes `<stem>.drawing.png`, `.strokes.png`, `.light.png`.
+
+    `show` gives the sheets' layout and printed pages (`<show>/print/`); without
+    them the default layout is used and no printed lines are removed. `canvas`
+    defaults to the size in `sheets.json`. `corners`, for a photo whose corner squares can't be found: the drawn
+    box's top-left, top-right, bottom-right and bottom-left corner in the (upright) photo, as fractions.
+    """
+    layout, pages = _layout_for(Path(show) if show else None)
+    if canvas is None:
+        meta = Path(show) / "print" / "sheets.json" if show else None
+        if not (meta and meta.is_file()):
+            raise ValueError("no canvas size: pass one, or make the sheets with `python -m wzrd.sheets make`")
+        canvas = tuple(json.loads(meta.read_text())["canvas"])
+    canvas = (int(canvas[0]), int(canvas[1]))
+    img = np.array(ImageOps.exif_transpose(Image.open(photo)).convert("RGB"))
+    if corners:
+        box = np.array([[0, 0], [canvas[0], 0], canvas, [0, canvas[1]]], np.float32) * layout.box_w / canvas[0]
+        to_photo = cv2.getPerspectiveTransform(box, (np.array(corners) * img.shape[1::-1]).astype(np.float32))
+        marks = cv2.perspectiveTransform(layout.mark_centres(canvas)[None], to_photo)[0]
+        fit, curves = 1.0, {k: np.zeros(canvas[k in ("left", "right")]) for k in ("top", "bottom", "left", "right")}
+    else:
+        marks, curves, fit = _find_sheet(img, layout, canvas)
     # A phone photo is 2-4x the canvas. Warped straight down, each canvas pixel samples 4 photo pixels
     # and a thin pen line falls between samples in places (a dashed line): area-shrink to ~1.25x first.
     k = max(float(np.linalg.norm(marks[1] - marks[0])), float(np.linalg.norm(marks[2] - marks[1]))) / (1.25 * canvas[0])
