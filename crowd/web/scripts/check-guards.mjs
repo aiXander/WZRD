@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { put } from "@vercel/blob/client";
+import { ulid } from "ulid";
 import { PRODUCTION_URL } from "./deployment.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -30,10 +31,12 @@ function check(name, ok, detail = "") {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** A phone: fetch that keeps its device cookie. */
+/** A phone: fetch that keeps its device cookie. Each has its own name, since a name belongs to the first phone using it. */
+let phones = 0;
 function phone() {
   let cookie = "";
-  return async (path, init = {}) => {
+  const nickname = `Checker ${++phones}`;
+  const request = async (path, init = {}) => {
     const res = await fetch(`${BASE}${path}`, {
       ...init,
       headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}), ...init.headers },
@@ -42,6 +45,7 @@ function phone() {
     if (set) cookie = set.split(";")[0];
     return res;
   };
+  return Object.assign(request, { nickname });
 }
 
 const conductor = (path, body, token = TOKEN) =>
@@ -52,7 +56,7 @@ const conductor = (path, body, token = TOKEN) =>
   });
 const sync = async (body) => (await conductor("sync", { gig: GIG, ...body })).json();
 const send = (p, prompt, extra = {}) =>
-  p(`/api/g/${GIG}/ideas`, { method: "POST", body: JSON.stringify({ prompt, nickname: "Checker", ...extra }) });
+  p(`/api/g/${GIG}/ideas`, { method: "POST", body: JSON.stringify({ prompt, nickname: p.nickname, ...extra }) });
 
 const tokenRequest = (p, pathname) =>
   p(`/api/g/${GIG}/upload`, {
@@ -203,6 +207,20 @@ check("state has no Set-Cookie", !state.headers.get("set-cookie"));
 check("state never exposes a device id", !stateText.includes(device) && !stateText.includes(eDevice));
 const detail = await fetch(`${BASE}/api/g/${GIG}/ideas/${id}`);
 check("idea route has no Set-Cookie, no device id", !detail.headers.get("set-cookie") && !(await detail.text()).includes(device));
+
+// --- a collect gig: no limit per phone, but a photo and a yes are required, and nothing is listed
+await conductor("gig", { gig: GIG, public: { title: "Collect check", mode: "collect", cooldown_s: 60, max_waiting: 1 }, state: "open" });
+const parent = phone();
+const photoUrl = `https://${process.env.BLOB_READ_WRITE_TOKEN.split("_")[3].toLowerCase()}.public.blob.vercel-storage.com/g/${GIG}/ideas/x.jpg`;
+const drawing = (extra) => send(parent, "", { nickname: "Emma", images: [photoUrl], consent: true, ...extra });
+check("collect: refused without consent", (await (await drawing({ consent: false })).json()).code === "no_consent");
+check("collect: refused without a photo", (await drawing({ images: [] })).status === 400);
+const sameId = ulid();
+const sends = [await drawing({}), await drawing({}), await drawing({ id: sameId }), await drawing({ id: sameId })];
+check("collect: one phone sends several without waiting", sends.every((r) => r.status === 201), sends.map((r) => r.status).join(", "));
+check("collect: a repeated send is one drawing", (await sync({})).new_ideas.filter((i) => i.id === sameId).length === 1);
+const listed = await (await fetch(`${BASE}/api/g/${GIG}/state?collect=1`)).json();
+check("collect: names and drawings aren't listed", listed.ideas.length === 0 && !JSON.stringify(listed).includes("Emma"));
 
 const purge = await (await conductor("purge", { gig: GIG })).json();
 check("purge removes the gig and its blobs", purge.gig_removed === true && purge.blobs >= 1, `${purge.blobs} blobs`);

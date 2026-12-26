@@ -11,8 +11,11 @@ export async function buildState(slug: string): Promise<CrowdState | null> {
   const [gig] = await db.select().from(gigs).where(eq(gigs.slug, slug));
   if (!gig) return null;
 
+  const pub = gig.public;
+  const collect = pub.mode === "collect";
   const closed = gig.state === "closed";
-  const rows = await db
+  // A collect gig lists nothing: its names and drawings are for the maker of the show, not for whoever has the link.
+  const rows = collect ? [] : await db
     .select({
       id: ideas.id,
       nickname: ideas.nickname,
@@ -27,13 +30,14 @@ export async function buildState(slug: string): Promise<CrowdState | null> {
     .orderBy(asc(ideas.createdAt))
     .limit(MAX_LISTED_IDEAS);
 
-  const pub = gig.public;
   return {
     server_now: new Date().toISOString(),
     last_sync_at: gig.snapshotAt?.toISOString() ?? null,
     gig: {
       state: gig.state as GigState,
       title: pub.title,
+      mode: collect ? "collect" : "live",
+      moved_to: pub.moved_to ?? null,
       lang: langOf(pub),
       text: pub.text ?? {},
       starts_at: pub.starts_at ?? null,

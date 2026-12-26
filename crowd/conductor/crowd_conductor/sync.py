@@ -98,6 +98,38 @@ def reencode_image(data: bytes, dest: Path) -> None:
         image.convert("RGBA" if has_alpha else "RGB").save(dest, "PNG")
 
 
+async def pull(cloud: CloudClient, slug: str, dest: Path) -> tuple[int, int, list[str]]:
+    """Every drawing of a collect gig that `dest` doesn't hold yet. Returns (already here, new, failures).
+
+    A drawing's folder appears only once its photo and words are both in it, so a cut connection leaves nothing
+    half-done and the next pull tries again.
+    """
+    have, new, failed = 0, 0, []
+    dest.mkdir(parents=True, exist_ok=True)
+    for idea in (await cloud.sync({"gig": slug}))["new_ideas"]:
+        id = str(idea["id"])
+        if not _SAFE_ID.match(id):
+            continue
+        if (dest / id).is_dir():
+            have += 1
+            continue
+        part = dest / f".{id}.part"
+        try:
+            data = await cloud.fetch_image(idea["images"][0])
+            part.mkdir(exist_ok=True)
+            with Image.open(io.BytesIO(data)) as source:  # untrusted: a fresh file, without its metadata
+                ImageOps.exif_transpose(source).convert("RGB").save(part / "photo.jpg", quality=95)
+        except Exception as exc:  # noqa: BLE001 - one bad photo must not stop the others
+            failed.append(f"{id} ({idea['nickname']}): {exc!r}")
+            continue
+        (part / "idea.json").write_text(json.dumps(
+            {"id": id, "name": idea["nickname"], "words": idea["prompt"], "sent_at": idea["created_at"],
+             "image_url": idea["images"][0]}, indent=2, ensure_ascii=False))
+        part.rename(dest / id)
+        new += 1
+    return have, new, failed
+
+
 def _epoch(value: Any) -> float:
     if isinstance(value, (int, float)):
         return float(value)

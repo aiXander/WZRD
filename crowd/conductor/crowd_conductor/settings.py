@@ -38,13 +38,18 @@ class Gig:
     folder: Path
 
 
+COLLECT = "collect"  # `public.mode` of a gig without a live wall: the page only takes in drawings
+
+
 def load_gig(slug: str) -> Gig:
     folder = gig_folder(slug)
     path = folder / "gig.yaml"
     if not path.is_file():
         raise FileNotFoundError(f"no gig file at {path}")
     data = yaml.safe_load(path.read_text()) or {}
-    agent = data.get("agent") or {}
+    public, agent = data.get("public") or {}, data.get("agent") or {}
+    if public.get("mode") == COLLECT:
+        return Gig(slug=slug, public=public, agent=agent, folder=folder)  # no Conductor runs it, so nothing to require
     if missing := [k for k in _REQUIRED if k not in agent]:
         raise ValueError(f"{path}: agent: is missing {', '.join(missing)}")
     if agent.get("effort") is not None and agent["effort"] not in EFFORTS:
@@ -52,7 +57,7 @@ def load_gig(slug: str) -> Gig:
     qr = agent["qr"]
     if isinstance(qr, dict) and True in qr:  # YAML 1.1 reads a bare `on:` key as the boolean true
         qr["on"] = qr.pop(True)
-    return Gig(slug=slug, public=data.get("public") or {}, agent=agent, folder=folder)
+    return Gig(slug=slug, public=public, agent=agent, folder=folder)
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,5 @@
-import { ulid } from "ulid";
+import { eq, sql } from "drizzle-orm";
+import { isValid, ulid } from "ulid";
 import { db, ideas } from "@/db";
 import { isOurBlobUrl } from "@/lib/blob-store";
 import { readOrCreateDevice } from "@/lib/device";
@@ -15,6 +16,8 @@ export async function POST(req: Request, ctx: RouteContext<"/api/g/[slug]/ideas"
       prompt?: unknown;
       images?: unknown;
       nickname?: unknown;
+      id?: unknown;
+      consent?: unknown;
     } | null;
     if (!body) throw new GuardError(400, "bad_request", limits.t.err.unreadable);
 
@@ -33,10 +36,24 @@ export async function POST(req: Request, ctx: RouteContext<"/api/g/[slug]/ideas"
       throw new GuardError(400, "bad_image", limits.t.err.badImage);
     }
     const nickname = cleanNickname(body.nickname);
-    await assertNameFree(slug, device, nickname, limits.t);
+    const row = { gig: slug, device, nickname, prompt, images: images as string[] };
 
+    if (limits.collect) {
+      if (images.length === 0) throw new GuardError(400, "no_photo", limits.t.collectNoPhoto);
+      if (body.consent !== true) throw new GuardError(400, "no_consent", limits.t.collectNoConsent);
+      // The phone picks the id, so a send repeated after a lost answer is still one drawing.
+      const id = typeof body.id === "string" && isValid(body.id) ? body.id : ulid();
+      await db.insert(ideas).values({ id, ...row }).onConflictDoNothing();
+      const [{ number }] = await db
+        .select({ number: sql<number>`count(*)::int` })
+        .from(ideas)
+        .where(eq(ideas.gig, slug));
+      return Response.json({ id, number }, { status: 201 });
+    }
+
+    await assertNameFree(slug, device, nickname, limits.t);
     const id = ulid();
-    await db.insert(ideas).values({ id, gig: slug, device, nickname, prompt, images: images as string[] });
+    await db.insert(ideas).values({ id, ...row });
     return Response.json({ id }, { status: 201 });
   } catch (err) {
     if (err instanceof GuardError) return guardResponse(err);

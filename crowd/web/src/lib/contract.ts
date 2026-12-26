@@ -18,6 +18,10 @@ export type IdeaStateName =
 
 export interface GigPublic {
   title: string;
+  /** `collect`: no live show, the page only takes in drawings for a later one (`CollectPage`). Missing means live. */
+  mode?: "collect";
+  /** Another gig's slug: this page sends everyone there, so a printed QR code outlives its gig. */
+  moved_to?: string;
   /** The phone page's language (`i18n.ts`); missing means English. */
   lang?: Lang;
   /** This gig's own wording for the page: a key from `i18n.ts` → its text, replacing the language's default. */
@@ -92,6 +96,8 @@ export interface CrowdState {
   gig: {
     state: GigState;
     title: string;
+    mode: "live" | "collect";
+    moved_to: string | null;
     lang: Lang;
     text: Record<string, string>;
     starts_at: string | null;

@@ -1,4 +1,4 @@
-"""`crowd conduct | gig push | gig surface | gig purge | simulate`."""
+"""`crowd conduct | gig push | gig state | gig pull | gig surface | gig purge | simulate`."""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ import uvicorn
 from .conductor import PORT, Conductor, from_env
 from .dispatcher import Maker
 from .paths import GigPaths
-from .settings import load_gig
+from .settings import COLLECT, load_gig
 from .surface import build_kit
-from .sync import CloudClient, CloudDown
+from .sync import CloudClient, CloudDown, pull
 
 
 def _cloud() -> CloudClient:
@@ -60,6 +60,9 @@ def conduct(args: argparse.Namespace) -> int:
     from .app import build_app
 
     gig = load_gig(args.slug)
+    if gig.public.get("mode") == COLLECT:
+        sys.exit(f"{args.slug} only collects drawings: a Conductor would start a paid Maker for each one. "
+                 f"Fetch them with `crowd gig pull {args.slug}`.")
     conductor = from_env(gig, GigPaths.for_slug(args.slug), _maker_factory(args), port=args.port)
     preflight.register(conductor, real_claude=not args.fake_maker)
     if args.open:
@@ -80,6 +83,33 @@ def gig_push(args: argparse.Namespace) -> int:
     except CloudDown as exc:
         sys.exit(str(exc))
     return 0
+
+
+def gig_state(args: argparse.Namespace) -> int:
+    """Opens or closes a gig from here. With a Conductor running, use the Console: it owns the state then."""
+    try:
+        print(asyncio.run(_cloud().push_gig({"gig": args.slug, "state": args.state})))
+    except CloudDown as exc:
+        sys.exit(str(exc))
+    return 0
+
+
+def gig_pull(args: argparse.Namespace) -> int:
+    """Copies a collect gig's drawings into `<gig folder>/drawings/<id>/`: `photo.jpg` and `idea.json`.
+
+    Never answers the cloud, so it keeps offering every drawing and a pull is always complete and safe to repeat.
+    """
+    gig = load_gig(args.slug)
+    if gig.public.get("mode") != COLLECT:
+        sys.exit(f"{args.slug} is a live gig: its Conductor downloads the ideas")
+    try:
+        have, new, failed = asyncio.run(pull(_cloud(), args.slug, gig.folder / "drawings"))
+    except CloudDown as exc:
+        sys.exit(str(exc))
+    print(f"{args.slug}: {have + new + len(failed)} drawings sent in, {new} new, {len(failed)} not downloaded")
+    for line in failed:
+        print(f"  {line}")
+    return 1 if failed else 0
 
 
 def gig_surface(args: argparse.Namespace) -> int:
@@ -137,6 +167,13 @@ def main() -> None:
     p = gig.add_parser("push", help="publish gig.yaml's public: section")
     p.add_argument("slug")
     p.set_defaults(fn=gig_push)
+    p = gig.add_parser("state", help="open or close the phone page of a gig that has no Conductor running")
+    p.add_argument("slug")
+    p.add_argument("state", choices=["before", "open", "paused", "closed"])
+    p.set_defaults(fn=gig_state)
+    p = gig.add_parser("pull", help="download a collect gig's drawings into its folder")
+    p.add_argument("slug")
+    p.set_defaults(fn=gig_pull)
     p = gig.add_parser("surface", help="publish a show's wall photo and regions to the phones")
     p.add_argument("slug")
     p.add_argument("show_dir")

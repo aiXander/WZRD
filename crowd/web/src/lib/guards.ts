@@ -21,6 +21,8 @@ export function guardResponse(err: GuardError): Response {
 export interface SendLimits {
   max_images: number;
   prompt_max: number;
+  /** A collect gig: one phone may send any number of drawings, for any number of children. */
+  collect: boolean;
   /** The gig's words, for the caller's own refusals. */
   t: Strings;
 }
@@ -37,6 +39,15 @@ export async function assertCanSend(slug: string, device: string): Promise<SendL
   if (gig.banned.includes(device)) throw new GuardError(403, "banned", t.err.banned);
 
   const pub: GigPublic = gig.public;
+  const limits: SendLimits = {
+    max_images: pub.max_images ?? GIG_DEFAULTS.max_images,
+    prompt_max: pub.prompt_max ?? GIG_DEFAULTS.prompt_max,
+    collect: pub.mode === "collect",
+    t,
+  };
+  // Cooldown and max_waiting share out a live wall. Nothing plays here, so "waiting" would only ever grow.
+  if (limits.collect) return limits;
+
   const cooldown = pub.cooldown_s ?? GIG_DEFAULTS.cooldown_s;
   const maxWaiting = pub.max_waiting ?? GIG_DEFAULTS.max_waiting;
 
@@ -57,9 +68,5 @@ export async function assertCanSend(slug: string, device: string): Promise<SendL
   if (usage.waiting >= maxWaiting) {
     throw new GuardError(429, "max_waiting", t.err.maxWaiting(maxWaiting));
   }
-  return {
-    max_images: pub.max_images ?? GIG_DEFAULTS.max_images,
-    prompt_max: pub.prompt_max ?? GIG_DEFAULTS.prompt_max,
-    t,
-  };
+  return limits;
 }
