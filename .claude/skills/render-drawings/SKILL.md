@@ -19,13 +19,13 @@ for Het Pannenhuis `projects/pannenhuis/gigs/pannenhuis/drawings`.
 2. **`prepare DIR`**, then `pull DIR`: squares new photos, makes each one's free fallback clip, fetches films that finished
    since last time and prints where every drawing stands.
 3. **Say the cost before you start**, from that status: "23 to make: 3.8 GPU hours and about $2.53". Then start; this is what
-   he asked for. Films of **two steps** by default; **one step (8 s)** once more than ~80 wait, or when the GPU hours no
-   longer fit before the show with room for one redo.
+   he asked for. Every film is **one step, 8 s** (Xander, 2026-12-26; his best score of the pilot was one). Two steps, 12-14 s,
+   only when he asks for a longer one: twice the GPU time and images.
 4. **Clear "to square by hand" yourself.** Look at the photo, read off the drawn box's four corners as fractions, and run
    `prepare DIR ID x,y x,y x,y x,y`. A drawing on plain paper: the paper's own corners. Only a photo with nothing to see goes
    to Xander.
 5. **Split the "to make" and "to redo" drawings over Opus subagents, about 8 each**, in parallel (`model: "opus"`). Brief:
-   "Read `.claude/skills/render-drawings/references/film.md` and make the films for DIR, IDs …, N steps." Each queues a film
+   "Read `.claude/skills/render-drawings/references/film.md` and make the films for DIR, IDs …" Each queues a film
    as soon as its keyframes are right, so the GPU starts at once.
 6. **While the box renders**, `pull DIR` every ~20 minutes (in the background, `sleep` between). For each new film look at
    its contact sheet, `_review/<film>_sheet.jpg`: first cell the scan, then the film on the real wall. Throw out what is

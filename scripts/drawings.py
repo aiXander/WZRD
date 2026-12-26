@@ -207,7 +207,7 @@ def status(box):
             print(f"\n{name}\n  " + "\n  ".join(rows))
     if waiting := len(phases["to make"]) + len(phases["to redo"]):
         print(f"\n{waiting} films to make: " + " or ".join(
-            f"{name} {waiting * FILM_MIN[n] / 60:.1f} GPU hours + ${waiting * n * IMAGE_USD:.2f}" for name, n in (("two steps", 2), ("one step (8 s)", 1))))
+            f"{name} {waiting * FILM_MIN[n] / 60:.1f} GPU hours + ${waiting * n * IMAGE_USD:.2f}" for name, n in (("8 s", 1), ("two steps", 2))))
     print(f"spent on keyframes so far: ${sum(k.get('usd') or 0 for d in box.all for k in d.state['keys'].values()):.2f}"
           f" · scan warnings: {[(d.id, w) for d in box.all for w in (d.state.get('scan') or {}).get('warnings', [])]}")
 

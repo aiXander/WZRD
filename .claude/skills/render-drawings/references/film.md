@@ -21,11 +21,13 @@ Rude or private: `flag` instead of a film (SKILL.md, *Limits*). Report per ID in
 
 ## Which keyframes
 
-| The scan is | Two steps | One step |
+One step of 8 s, unless your brief says two.
+
+| The scan is | One step, 8 s | Two steps |
 |---|---|---|
-| **lines** (pen, pencil, felt-tip; some filled spots are fine) | `scan` → `half` → `full`, 6 + 7.5 s | `scan` → `full`, 8 s |
-| **filled in** (crayon, marker; `ink` in `state.json` from about 0.2) | `bare` → `scan` → `full`, 6 + 6 s, only when much of the house stayed empty | `bare` → `scan`, 8 s |
-| **almost empty** (`ink` under 0.002) | `scan` → `full`, 8 s: their one small thing causes everything | the same |
+| **lines** (pen, pencil, felt-tip; some filled spots are fine) | `scan` → `full` | `scan` → `half` → `full`, 6 + 7.5 s |
+| **filled in** (crayon, marker; `ink` in `state.json` from about 0.2) | `bare` → `scan` | `bare` → `scan` → `full`, 6 + 6 s, only when much of the house stayed empty |
+| **almost empty** (`ink` under 0.002) | `scan` → `full`: their one small thing causes everything | the same as one step |
 
 - **half**: only the cause and what it touched first is in colour, the rest still lines on black.
 - **full**: colour over everything, edge to edge, in the medium they used.
@@ -35,6 +37,8 @@ Rude or private: `flag` instead of a film (SKILL.md, *Limits*). Report per ID in
 Every keyframe is made from the scan alone, so name the same colours in `half` and `full`. (`"from": ["full"]` makes one from another keyframe.)
 
 ## plan.json
+
+A film of two steps; one step is one entry in `prompts`, `[8]` in `seconds` and no `half`.
 
 The script adds the rest to every prompt: "keep every shape where it is", "no new figures or text", the locked camera, the style for pen drawings.
 
@@ -48,7 +52,7 @@ The script adds the rest to every prompt: "keep every shape where it is", "no ne
  "sound": "<what you hear, in order, one line>"}
 ```
 
-One step is one entry in `prompts` and `[8]` in `seconds`. Letters the child wrote: say "the same letters as drawn".
+Letters the child wrote: say "the same letters as drawn".
 
 For a filled-in drawing the keyframes are `bare`, `{"name": "scan"}` and, in two steps, `full`; the first prompt tells how their
 colours come in, the second how the crayon runs on past the lines:
