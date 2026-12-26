@@ -21,17 +21,17 @@ position, what projects, what is recessed and which way faces point; the edges a
 corners where light stops; the best places to stage something. Show it to the
 operator once, then `save_surface_reading`. Use its names in every prompt.
 
+A keyframe is either a photo edit **on the surface**, or **light on black**.
+
 ## Keyframes on a surface
 
-- **Every keyframe starts from the surface: `asset:surface` is `image_1`, every
+- **Every one starts from the surface: `asset:surface` is `image_1`, every
   call.** A good earlier keyframe goes in only as an extra reference (`image_2`
-  onward) for the look or the subject's shape, and the prompt says so: "copy the
-  background from image_1; take only the tower's shape and colours from image_2".
-  An edit of a keyframe inherits its building offset and adds its own: on the fey
-  lighthouse (2026-11-07) three chained edits drifted 4.05 → 5.54 → 11.74 px
-  against a 2 px limit, the video model kept the offset, and after subtraction
-  every stone edge ghosted. Nothing repairs that later, since the redraw is local
-  distortion, not a global shift. "This frame, polished" works the same way:
+  onward): "copy the background from image_1; take only the tower's shape and colours
+  from image_2".
+  An edit of a keyframe inherits its building offset and adds its own (three chained
+  edits drifted 4 → 5.5 → 11.7 px against a 2 px limit), and after subtraction every
+  stone edge ghosts. Nothing repairs that later. "This frame, polished" works the same way:
   regenerate from the surface with that frame as `image_2`. A frame you did edit
   directly goes through `check_keyframes` before anything uses it.
 - **Background lock, stated explicitly.** Say that the background from image_1
@@ -41,7 +41,7 @@ operator once, then `save_surface_reading`. Use its names in every prompt.
   window lights up, a door opens, a pattern is projected onto a wall area.
 - **Name references by label and role**, never by the character's identity:
   "the character in image_2", "the texture in image_3". Let the reference
-  carry the look; extra descriptive words bias the output away from it.
+  carry the look.
 - **Scale and pose.** Characters render too big by default: state the size
   relative to a surface feature ("about as tall as the doorway"). Ask for a new
   pose or action that fits the moment, never the reference's pose.
@@ -53,10 +53,8 @@ operator once, then `save_surface_reading`. Use its names in every prompt.
   light multiplied by the material under it: pale stone and plaster return most
   of it, brick and wood less, slate roofs and dark foliage very little, glass,
   sky and voids nothing. The body, face and main action sit on the palest
-  material; thin extremities may cross darker areas, and a dark material can
-  still carry big, simple shapes, losing fine detail. Judge by what lies behind
-  the whole silhouette, not where the feet are: a character on a ledge can have
-  its body in front of the dark roof above it. **Read the materials from the
+  material; a dark one can still carry big, simple shapes. Judge by what lies behind
+  the whole silhouette, not the feet: on a ledge, the body can be in front of a dark roof. **Read the materials from the
   photos you already have**: `asset:surface_lit` shows what each material is,
   `asset:surface` the same wall dark. Name the spot by real features in the prompt
   ("on the pale stone of the central bay, clear of the dark roof"). The prompt's
@@ -66,17 +64,13 @@ operator once, then `save_surface_reading`. Use its names in every prompt.
   - **Coloured material** looks mid-bright, but returns mostly its own colour, so
     cold light on red brick dies.
 
-  `map:surface_reflectance` is the same lit photo turned into one brightness per
-  spot. Open it only when materials are hard to tell apart in the photo. Never
-  pass it as a reference image: on the fey chateau (2026-11-04) it moved no
-  subject, and it shifted the background's overall brightness, which subtraction
-  keeps as a faint wash of light over the stone.
+  `map:surface_reflectance` is the same lit photo as one brightness per spot, for
+  materials that are hard to tell apart. Never pass it as a reference image: it shifts
+  the background's brightness, which subtraction keeps as a faint wash.
   **The surface photo (`asset:surface`) is the only reference a surface keyframe needs.** Say the
-  rest in plain words, by the real features ("along the arch's outer edge", "up the
-  left pilaster"); don't pass conditioning maps (`map:edges_canny`, `map:depth_contours`…)
-  or `asset:surface_lit` as extra references. They add nothing the photo doesn't show,
-  the model traces them loosely, a second picture of the wall invites it to redraw the
-  wall, and the lit photo leaks daylight into the result.
+  rest in plain words, by the real features ("along the arch's outer edge"). Conditioning
+  maps and `asset:surface_lit` as extra references add nothing: the model traces them
+  loosely, redraws the wall, and the lit photo leaks daylight into the result.
   **A keyframe hides a misplacement:** the model paints the subject
   equally bright on any material and background subtraction keeps it that way,
   so a character on a slate roof looks perfect until it is on the wall.
@@ -84,20 +78,35 @@ operator once, then `save_surface_reading`. Use its names in every prompt.
   rename the spot in the prompt and regenerate.
 - **Off-canvas = gone.** A character leaving the frame disappears in reality.
 - **Bright, luminous subjects.** Projection is additive light on a dark
-  surface: favour glowing, high-luminance subjects; dark subjects emit no light
-  and vanish. A subject that gives off light usually lights the wall too: see
+  surface: dark subjects emit no light and vanish. So does a colour no brighter than the
+  wall behind it, however vivid (a blue whale lost its body): subtraction keys on
+  brightness. A subject that gives off light usually lights the wall too: see
   "Cast light" below.
-- **One frame, no relations.** Comparative wording ("now she is closer than
-  before") only works if the earlier keyframe is passed as a reference; then
-  name it ("continue from image_3: …"). Otherwise describe the frame absolutely.
+- **One frame, no relations.** Comparative wording ("closer than before") only works
+  with the earlier keyframe as a named reference ("continue from image_3: …").
 - **Placement**: spell out left/right/top/bottom explicitly; the model
   sometimes mirrors.
+
+## Light on black
+
+For a picture that fills the wall, or a drawing. On Pannenhuis the subjects painted onto
+the photo came out dim and got none of Xander's 4s.
+
+- `asset:surface_lit` is `image_1`, for the layout only: "image_1 shows the layout of a
+  real house front; keep exactly its framing, with everything in the right place on the
+  real gable, windows and awning. Everything I do not describe is pure black (#000000)."
+- Nothing is subtracted, so an edit can't ghost: a film's frames are edits of one drawing.
+  Judge them with `simulate_projection`; `check_keyframes` is for photo edits.
+- **A drawing that turns to colour** (Xander's best-scored films): make the colour frame
+  first, then "redraw image_1 as the same drawing before anyone coloured it in, every line
+  at exactly the same place", then the middle from [colour, uncoloured], "the moment in
+  between". Lines stay put (median under 0.3 px), a child's scanned strokes too. Colouring
+  in an invented colourless scene lost the building.
 
 ## Cast light: the subject lights the structure
 
 A torch, flame, lantern, glowing creature or lit window that also lights the
-real wall around it stops looking like a sticker and starts looking like it is
-there. It works because of the pipeline: subtraction keeps whatever differs from
+real wall around it stops looking like a sticker: subtraction keeps whatever differs from
 the surface, so the keyframe's lit stone survives with its joints and relief in
 it, lands back on that same relief, and the real wall seems lit from the source.
 
@@ -106,13 +115,10 @@ look is flat or graphic (stencils, logos, text, line art), when the piece wants
 a clean subject on black, or when several sources would fill the wall and lose
 the dark that makes each one read. Say which you chose when you propose a look.
 
-The image and video models light a structure well on their own, so keep the brief
-short: one or two plain sentences, physical rather than vague. Name the source and
-its colour, say it casts natural shadows, and say how far the light reaches. For
-example: "The torch lights the pale stone around it and casts natural shadows behind
-the character and the protruding elements of the facade; the rest of the building
-stays as dark as in image_1." "Light spill onto the surrounding surface" is too
-vague and gives a flat round disc.
+Keep the brief to one or two plain, physical sentences: the source and its colour,
+natural shadows, how far the light reaches. "The torch lights the pale stone around it
+and casts natural shadows behind the character and the protruding elements of the
+facade; the rest of the building stays as dark as in image_1." "Light spill" is too vague and gives a flat round disc.
 
 Two traps to always cover:
 
@@ -126,8 +132,7 @@ Add to the terminal block: `no overall brightening or darkening of the image, no
 haze or fog, no flat circular halo.`
 
 Rays are a look to ask for by name ("rays fan out across the wall as distinct
-shafts, cut off by the features they meet"). Keep them on the wall: a beam in open
-air crosses the roof or sky, where nothing returns it.
+shafts, cut off by the features they meet"), on the wall: open air returns nothing.
 
 Aim the pool as you aim the subject: place the source so its light lands on pale
 material, since the pool obeys the same multiply as the subject.
@@ -152,11 +157,8 @@ once `check_keyframes` says "Fine as it is" (`shift_px` under `limit_px`). A
 "Regenerate" keyframe is regenerated from `asset:surface`, never patched by
 editing it.
 
-Follow `do`, and also regenerate when the wall shows:
-
-- a pool that is a round disc ignoring the structure;
-- something lit far from the source (a distant window or dormer);
-- a body that dims or vanishes.
+Follow `do`, and also regenerate when the wall shows a round pool ignoring the structure,
+something lit far from the source, or a body that dims or vanishes.
 
 ## The prompt formula (anti-slop)
 

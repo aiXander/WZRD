@@ -63,8 +63,7 @@ field, a cosine palette, a slow drift. Render it if you like, as a warm-up, then
 what the second and the fifth idea would be.
 
 **Get a picture early, and expect it to be wrong.** Render within the first minutes:
-nobody can predict a nonlinear system from its code, and the render often has a better
-idea than the plan.
+the render often has a better idea than the plan.
 
 **Look, and say what you see.** Before each change, describe the render as if someone
 else had made it (what dominates, what moves, what is dead) and compare that with what
@@ -124,8 +123,7 @@ aperiodic tilings; halftone and glyph systems; sync loss; Euclidean rhythms draw
 light; caustics, thin film and volumetric rays; scopes. Two combined, or one strange
 choice pushed past reason, usually goes further than more layers.
 
-A finished piece that taught you something (a trick this engine rewards, a dead end)
-goes to `report_feedback(kind="learning")`, to be folded in here.
+What a finished piece taught you goes to `report_feedback(kind="learning")`.
 
 ## The medium
 
@@ -138,11 +136,13 @@ goes to `report_feedback(kind="learning")`, to be folded in here.
 - **How much to light is a composition choice.** Thin lines leave the architecture
   standing; a flood replaces it; both are pieces. `view_media` replies with `lit`, the
   share of the box carrying light.
-- **Layers add.** A piece that fills its regions leaves less room for another on the
-  same stone: fine for a hero, worth knowing for one meant to sit under others.
+- **Layers add.** A piece that fills its regions leaves less room for others there.
+- **Overlapping soft forms melt when you sum them** into one pale wash, worst on a kick.
+  Let the stronger one cover the others and they stay objects, at the same cost.
 - **Pixels are big** (millimetres to centimetres on a facade). Detail under about three
-  pixels shimmers, and 8-bit output bands in slow dark gradients. Scale a dither by
-  brightness (`± k * sqrt(col) / 255`) so black stays exactly 0.
+  pixels shimmers, fine value noise reads as square blocks (nested sines crease
+  smoothly), and 8-bit output bands in slow dark gradients. Scale a dither by brightness
+  (`± k * sqrt(col) / 255`) so black stays exactly 0.
 
 ### The output chain is not Shadertoy's
 

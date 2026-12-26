@@ -84,6 +84,14 @@ Promote an item into a real plan if it grows past a few hours.
   `kling_*`) warn when a start/end frame fails the shift check, and an
   `align: true` on `subtract_background` registers each frame (or one global warp)
   to the surface before differencing (`wzrd/align.py` has ECC).
+- **Subtraction erases a vivid colour that is as bright as the wall (bug, found
+  2026-12-26 from agent feedback: a blue whale lost its body on pannenhuis).**
+  `wzrd/subtract.py::_Masker` compares luminance only, and both modes multiply by its
+  mask: on a grey wall of 60, pure blue `[35,35,255]` sends nothing in either mode;
+  8 levels brighter it sends blue 1 (`mask`) or 18 (`additive`). Fix: mask on colour
+  difference too (say the larger of the luminance and a down-weighted chroma
+  difference). It changes every keyframe and video, so compare `check_frames` noise on
+  real shows before and after: the model's own tint drift must not enter the mask.
 
 ## Shows: what still crosses from one wall to the next (2026-11-20, proposals, not built)
 
