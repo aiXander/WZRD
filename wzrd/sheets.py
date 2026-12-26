@@ -11,16 +11,15 @@ stroke lands on the wall exactly where it was drawn on the paper.
     python -m wzrd.sheets rectify <photo> <show dir> [--out DIR]
 
 Why it's built this way:
-- **Corner squares, found by a morphological opening.** The squares touch the
-  frame at its outer corners, so they are one connected blob with it; an
-  opening with a kernel about half a square wide erases the 1.4 mm frame and any
-  thin stroke but keeps the 6 mm squares. The kernel is swept because the
-  sheet's size in the photo isn't known.
+- **The photo is matched to the page it was printed from**, first by the page's own text and lines (SIFT), so a sheet
+  turned any way, tilted, in shadow or with a corner covered or cut off is found. The black corner squares are the
+  backup, found by a morphological opening (it erases the 1.4 mm frame, keeps the 6 mm squares).
+- **Then the photo is bent until the printed lines coincide** (`_refine`), all over the box: a sheet that curls puts
+  strokes up to 8 px off when only its corners or frame are used. The share of lines found (`fit`) says how
+  sure it is, and refuses a photo that isn't a sheet.
 - **The page layout is one set of numbers** (`Layout`), written into
   `print/sheets.json` beside the pages, so a sheet printed for an older show
   still squares up if the defaults change later.
-- **Which way up** comes from the header: the title side of the frame carries
-  far more ink than the footer side, which also catches a sheet shot upside down.
 - **The printed lines are taken from the page images themselves** (any A4 page
   PNG in the show's `print/`), so whatever was printed is what gets removed.
   Only neutral ink on a printed line is removed: a coloured stroke over a line survives.
@@ -40,7 +39,8 @@ import argparse
 import itertools
 import json
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -299,8 +299,7 @@ def find_marks(gray: np.ndarray, keep: int = 6) -> list[np.ndarray]:
     """Candidate sets of the four corner squares' centres in a photo (pixels, 4×2 each), likeliest first.
 
     Dark squares turn up in ordinary photos too (windows, tiles), so these are
-    only candidates: `rectify_drawing` keeps the one with a sheet's frame
-    between its squares. Raises ValueError when no four squares are found."""
+    only candidates: `_find_sheet` keeps the one where the printed lines fit. Raises ValueError when no four squares are found."""
     long_side = max(gray.shape)
     f = 1600 / long_side
     small = cv2.resize(gray, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else gray.copy()
@@ -361,148 +360,237 @@ def _order(pts: np.ndarray) -> np.ndarray:
     return np.roll(pts, -start, 0)
 
 
-def _to_canvas(marks: np.ndarray, layout: Layout, canvas: tuple[int, int], margin_mm: float = 0.0) -> np.ndarray:
-    """Homography photo → canvas pixels (optionally a canvas grown by margin_mm on every side)."""
-    s = canvas[0] / layout.box_w
-    dst = (layout.mark_centres(canvas) + margin_mm) * s
+def _to_canvas(marks: np.ndarray, layout: Layout, canvas: tuple[int, int]) -> np.ndarray:
+    """Homography photo → canvas pixels."""
+    dst = layout.mark_centres(canvas) * canvas[0] / layout.box_w
     return cv2.getPerspectiveTransform(marks.astype(np.float32), dst.astype(np.float32))
 
 
-def _upright(marks: np.ndarray, gray: np.ndarray, layout: Layout, canvas: tuple[int, int]) -> np.ndarray:
-    """Order the marks TL, TR, BR, BL of the *sheet*: the long side is the top, and the title side is up."""
-    if np.linalg.norm(marks[1] - marks[0]) < np.linalg.norm(marks[3] - marks[0]):
-        marks = np.roll(marks, -1, 0)  # a portrait photo of a landscape sheet
+_MARGIN = 9.0  # mm of paper round the box that alignment and paper brightness also look at: it holds the frame and squares
+
+
+@dataclass(frozen=True, eq=False)
+class _Page:
+    """A printed page, ready to look for in a photo."""
+
+    samples: tuple  # `_samples`
+    features: tuple  # `_features`
+
+
+@lru_cache(maxsize=16)  # a night squares many photos of the same few pages
+def _load_page(path: Path, _mtime: int, layout: Layout, canvas: tuple[int, int]) -> _Page:
+    image = np.array(Image.open(path).convert("L"))
+    return _Page(_samples(image, layout, canvas), _features(image, 1500))
+
+
+def _samples(page: np.ndarray, layout: Layout, canvas: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Where the page is checked against a photo: points on the edges of its printed lines (canvas px), the direction
+    across the line at each, and the printed darkness along that direction, `_WIN` px either way."""
     s = canvas[0] / layout.box_w
-    _, _, _, bh = layout.box(canvas)
-    band = 22.0  # mm of header (or footer) beyond the frame
-
-    def ink(m: np.ndarray) -> float:
-        H = _to_canvas(m, layout, canvas, margin_mm=band)
-        size = (round(canvas[0] + 2 * band * s), round(canvas[1] + 2 * band * s))
-        w = cv2.warpPerspective(gray, H, size, borderValue=255).astype(np.float32)
-        top = w[: round((band - 4) * s)]
-        bottom = w[-round((band - 4) * s):]
-        paper = np.percentile(w, 90) + 1
-        return float((top / paper < 0.6).mean() - (bottom / paper < 0.6).mean())
-
-    return marks if ink(marks) >= ink(np.roll(marks, 2, 0)) else np.roll(marks, 2, 0)
-
-
-_TRY_SIDES = (1920, 1600, 1300, 1000)  # long sides, in px, a photo is also traced at
-_MARGIN = 9.0  # mm of paper kept round the box while tracing the frame: room for a few mm of bend
-
-
-def _wide(img: np.ndarray, marks: np.ndarray, layout: Layout, canvas: tuple[int, int]) -> np.ndarray:
-    """The photo squared onto the canvas plus `_MARGIN` mm of paper on every side."""
-    s = canvas[0] / layout.box_w
-    size = (round(canvas[0] + 2 * _MARGIN * s), round(canvas[1] + 2 * _MARGIN * s))
-    return cv2.warpPerspective(img, _to_canvas(marks, layout, canvas, _MARGIN), size, flags=cv2.INTER_LINEAR,
-                               borderMode=cv2.BORDER_REPLICATE)
+    x0, y0, w, h = layout.box(canvas)
+    m = round(_MARGIN * s)
+    to_page = np.array([[_MM / s, 0, (x0 - _MARGIN) * _MM], [0, _MM / s, (y0 - _MARGIN) * _MM]], np.float32)
+    ink = 1 - cv2.warpAffine(cv2.GaussianBlur(page, (0, 0), 0.4 * _MM / s), to_page, (canvas[0] + 2 * m, canvas[1] + 2 * m),
+                             flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderValue=255).astype(np.float32) / 255
+    soft = cv2.GaussianBlur(ink, (0, 0), 1.2)
+    gx, gy = cv2.Sobel(soft, cv2.CV_32F, 1, 0) / 8, cv2.Sobel(soft, cv2.CV_32F, 0, 1) / 8
+    mag = np.hypot(gx, gy)
+    mag[:4], mag[-4:], mag[:, :4], mag[:, -4:] = 0, 0, 0, 0
+    cell = 9  # the strongest edge of every 9x9 cell
+    H, W = mag.shape[0] // cell, mag.shape[1] // cell
+    blocks = mag[: H * cell, : W * cell].reshape(H, cell, W, cell).transpose(0, 2, 1, 3).reshape(H * W, -1)
+    best = blocks.argmax(1)
+    on = blocks.max(1) > 0.08
+    pts = np.stack([np.arange(H * W) % W * cell + best % cell, np.arange(H * W) // W * cell + best // cell], 1)[on]
+    normal = np.stack([gx[pts[:, 1], pts[:, 0]], gy[pts[:, 1], pts[:, 0]]], 1) / mag[pts[:, 1], pts[:, 0]][:, None]
+    t = np.arange(-_WIN, _WIN + 1)
+    prof = _look(soft, pts[:, None] + t[None, :, None] * normal[:, None])
+    return (pts - m).astype(np.float32), normal.astype(np.float32), prof
 
 
-def _trace_frame(wide: np.ndarray, layout: Layout, canvas: tuple[int, int]) -> tuple[dict, float, float]:
-    """Where each side of the printed frame really is, in a squared photo (`_wide`, grey).
+_WIN = 13
 
-    A sheet that bends bows the frame; the squares at its corners stay put.
-    Every ~4 mm along each side, the outermost dark run about as thick as the
-    frame is its centre (outermost, because only blank margin lies outside it
-    and the building's lines lie inside). A smooth curve through those points,
-    pinned at the corners, gives the side's offset from where a flat sheet
-    has it: `{side: offset in px per canvas px along it}`. Also returns the share
-    of samples on that curve (`fit`) and of blank margin just outside it
-    (`margin`): an ordinary photo with four dark squares has neither.
+
+def _look(img: np.ndarray, at: np.ndarray, border: float = 0.0) -> np.ndarray:
+    return cv2.remap(img, at[..., 0].astype(np.float32), at[..., 1].astype(np.float32), cv2.INTER_LINEAR, borderValue=border)
+
+
+def _basis(pts: np.ndarray, degree: int, canvas: tuple[int, int]):
+    """The terms u^i v^j of a polynomial over the canvas (-1..1 each way), one at a time."""
+    u, v = pts[..., 0] / canvas[0] * 2 - 1, pts[..., 1] / canvas[1] * 2 - 1
+    ui = np.ones_like(u)
+    for i in range(degree + 1):
+        term = ui
+        for _ in range(degree + 1 - i):
+            yield term
+            term = term * v
+        ui = ui * u
+
+
+@dataclass
+class _Fit:
+    """Canvas px → photo px: a homography of the canvas point moved by a smooth bend (`coef`, a polynomial of `degree`)."""
+
+    to_photo: np.ndarray
+    canvas: tuple[int, int]
+    degree: int = 1
+    coef: np.ndarray | None = None  # terms × 2, canvas px
+    fit: float = 0.0  # share of the printed line samples found where the page has them
+
+    def shift(self, pts: np.ndarray) -> np.ndarray:
+        out = np.zeros(pts.shape, np.float32)
+        if self.coef is not None:
+            for term, (cx, cy) in zip(_basis(pts, self.degree, self.canvas), self.coef):
+                out[..., 0] += cx * term
+                out[..., 1] += cy * term
+        return out
+
+    def __call__(self, pts: np.ndarray) -> np.ndarray:
+        p = pts + self.shift(pts)
+        w = p @ self.to_photo[:, :2].T + self.to_photo[:, 2]
+        return (w[..., :2] / w[..., 2:]).astype(np.float32)
+
+
+def _refine(fit: _Fit, dark: np.ndarray, samples, rounds=((30, 2), (14, 4), (7, 5), (5, 6))) -> _Fit:
+    """Bend `fit` until the page's printed lines lie on the photo's (`dark`: 0..1, neutral darkness).
+
+    Each round looks (reach) px across every sampled line for the profile the page has there, then fits one smooth
+    surface (degree) to all the offsets. A straight line only tells its offset across itself, so the fit is
+    on that component alone. Robust: a stroke or a hand over a line gives strays, which the refits drop.
     """
+    pts, normal, prof = samples
+    tm = prof - prof.mean(1, keepdims=True)
+    tm /= np.linalg.norm(tm, axis=1, keepdims=True) + 1e-6
+    outside = np.pad(np.ones(dark.shape, np.float32), 1)
+    for reach, degree in rounds:
+        t = np.arange(-reach - _WIN, reach + _WIN + 1)
+        at = fit(pts[:, None] + t[None, :, None] * normal[:, None])
+        seen = _look(outside, at + 1).min(1) > 0.99
+        win = np.lib.stride_tricks.sliding_window_view(_look(dark, at), 2 * _WIN + 1, axis=1)
+        win = win - win.mean(-1, keepdims=True)
+        spread = np.linalg.norm(win, axis=-1)
+        ncc = np.einsum("nsk,nk->ns", win, tm) / (spread + 1e-6) * (spread > 0.15)
+        o = np.arange(-reach, reach + 1)
+        k = (ncc - 0.15 * np.abs(o) / reach).argmax(1)
+        n = np.arange(len(k))
+        c, left, right = ncc[n, k], ncc[n, np.maximum(k - 1, 0)], ncc[n, np.minimum(k + 1, 2 * reach)]
+        off = o[k] + np.clip(0.5 * (left - right) / np.minimum(left - 2 * c + right, -1e-6), -0.5, 0.5)
+        good = seen & (c > 0.7)
+        if good.sum() < 60:
+            return replace(fit, fit=0.0)
+        B = np.stack(list(_basis(pts, degree, fit.canvas)), 1)
+        A = np.concatenate([B * normal[:, :1], B * normal[:, 1:]], 1)
+        y = (fit.shift(pts) * normal).sum(1) + off
+        ridge = np.diag(np.tile([0.02 if i + j <= 1 else 0.3 for i in range(degree + 1) for j in range(degree + 1 - i)], 2))
+        w = good.astype(np.float32)
+        for scale in (reach / 2, reach / 4, max(1.0, reach / 8), 1.0 if reach < 10 else reach / 8):
+            x, *_ = np.linalg.lstsq(np.concatenate([A * w[:, None], ridge]), np.concatenate([y * w, np.zeros(len(ridge))]), rcond=None)
+            res = np.abs(A @ x - y)
+            w = np.sqrt(good * np.clip(1 - (res / (3 * scale)) ** 2, 0, None) ** 2)
+        fit = replace(fit, degree=degree, coef=x.reshape(2, -1).T, fit=float((good & (res < 1.5)).mean()))
+    return fit
+
+
+def _features(gray: np.ndarray, long_side: int) -> tuple[np.ndarray, np.ndarray]:
+    f = min(1.0, long_side / max(gray.shape))
+    small = cv2.resize(gray, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else gray
+    small = cv2.createCLAHE(3.0, (8, 8)).apply(small)  # a shadow or a dim room
+    kp, des = cv2.SIFT_create(6000).detectAndCompute(small, None)
+    return np.array([k.pt for k in kp], np.float32).reshape(-1, 2) / f, des
+
+
+def _match_page(photo: tuple[np.ndarray, np.ndarray], page: _Page, layout: Layout, canvas: tuple[int, int]) -> np.ndarray | None:
+    """Homography canvas → photo from the page's own text and lines: any rotation, corners hidden or cut off."""
+    (pp, pd), (qp, qd) = photo, page.features
+    if pd is None or qd is None or min(len(pd), len(qd)) < 8:
+        return None
+    pairs = cv2.BFMatcher().knnMatch(qd, pd, k=2)
+    good = [m for m, n in pairs if m.distance < 0.8 * n.distance]
+    if len(good) < 8:
+        return None
     s = canvas[0] / layout.box_w
-    W, H = canvas
-    o = _MARGIN * s
-    paper = np.percentile(wide, 90) + 1
-    dark = wide / paper < 0.55
-    centre = layout.frame / 2 * s
-    reach = (_MARGIN - 1.0) * s  # outward: blank paper up to the squares; inward: the same distance
-    curves, hits, margins = {}, [], []
-    for side in ("top", "bottom", "left", "right"):
-        length = W if side in ("top", "bottom") else H
-        ts = np.arange(10 * s, length - 10 * s, 4 * s)
-        found_t, found_d = [], []
-        for t in ts:
-            across = int(round(t + o))
-            # Image coordinates of a profile from the blank margin outside, inward through where a flat frame is.
-            if side == "top":
-                at = o - centre
-                pos = np.arange(int(at - reach), int(at + reach))
-            elif side == "bottom":
-                at = o + H + centre
-                pos = np.arange(int(at + reach), int(at - reach), -1)
-            elif side == "left":
-                at = o - centre
-                pos = np.arange(int(at - reach), int(at + reach))
-            else:
-                at = o + W + centre
-                pos = np.arange(int(at + reach), int(at - reach), -1)
-            prof = dark[pos, across] if side in ("top", "bottom") else dark[across, pos]
-            edges = np.flatnonzero(np.diff(np.concatenate([[0], prof.astype(np.int8), [0]])))
-            runs = list(zip(edges[::2], edges[1::2]))  # [start, end) of each dark run, outermost first
-            run = next(((a, b) for a, b in runs if 0.6 * layout.frame * s <= b - a <= 2.6 * layout.frame * s), None)
-            if run is None:
-                continue
-            found_t.append(t)
-            found_d.append((pos[run[0]] + pos[run[1] - 1]) / 2 - at)
-            gap = prof[max(0, run[0] - int(3.3 * s)): max(0, run[0] - int(0.6 * s))]
-            margins.append(float(1 - gap.mean()) if gap.size else 0.0)
-        u = np.array(found_t) / length
-        d = np.array(found_d)
-        keep = np.ones(len(u), bool)
-        coef = np.zeros(5)
-        for _ in range(3):  # a degree-4 curve pinned at both corners; drop strays (a stroke over the frame) and refit
-            uu = np.concatenate([u[keep], [0, 1]])
-            dd = np.concatenate([d[keep], [0, 0]])
-            wts = np.concatenate([np.ones(keep.sum()), [10, 10]])
-            if keep.sum() < 4:
-                break
-            coef = np.polyfit(uu, dd, 4, w=wts)
-            keep = np.abs(np.polyval(coef, u) - d) < 1.0 * s
-        hits.append((keep.sum(), len(ts)))
-        curves[side] = np.polyval(coef, (np.arange(length) + 0.5) / length) if keep.sum() >= 4 else np.zeros(length)
-    fit = sum(h for h, _ in hits) / max(1, sum(n for _, n in hits))
-    margin = float(np.mean(margins)) if margins else 0.0
-    return curves, fit, margin
+    x0, y0, _, _ = layout.box(canvas)
+    src = (qp[[m.queryIdx for m in good]] / _MM - [x0, y0]) * s
+    H, inliers = cv2.findHomography(src.astype(np.float32), pp[[m.trainIdx for m in good]], cv2.USAC_MAGSAC,
+                                    0.005 * float(np.ptp(pp, 0).max()), maxIters=5000)
+    return H if H is not None and inliers.sum() >= 12 else None
 
 
-def _unbend(wide: np.ndarray, curves: dict, layout: Layout, canvas: tuple[int, int]) -> np.ndarray:
-    """The box, with the frame's traced bends taken out: each side's offset, blended across the sheet."""
-    s = canvas[0] / layout.box_w
-    W, H = canvas
-    o = _MARGIN * s
-    yy, xx = np.mgrid[:H, :W].astype(np.float32)
-    u, v = (xx + 0.5) / W, (yy + 0.5) / H
-    dy = (1 - v) * curves["top"][None, :] + v * curves["bottom"][None, :]
-    dx = (1 - u) * curves["left"][:, None] + u * curves["right"][:, None]
-    return cv2.remap(wide, (xx + o + dx).astype(np.float32), (yy + o + dy).astype(np.float32), cv2.INTER_LINEAR,
-                     borderMode=cv2.BORDER_REPLICATE)
+def _find_sheet(gray: np.ndarray, dark: np.ndarray, pages: list[_Page], layout: Layout, canvas: tuple[int, int]) -> _Fit:
+    """Where the sheet is in a photo. First by the page's own text and lines; when that fails (a page
+    drawn full), by its four corner squares, tried in all four rotations. Either way the printed lines decide."""
+    photo = _features(gray, 1800)
+    best = _Fit(np.eye(3), canvas)
+    for page in pages:
+        H = _match_page(photo, page, layout, canvas)
+        if H is not None:
+            best = max(best, _refine(_Fit(H, canvas), dark, page.samples), key=lambda f: f.fit)
+        if best.fit > 0.8:  # found; which page it is, `_template` decides
+            return best
+    if best.fit > 0.6:
+        return best
+    no_marks = None
+    try:
+        quads = find_marks(gray)
+    except ValueError as exc:
+        quads, no_marks = [], exc
+    for quad in quads:
+        for turn in range(4):
+            H = np.linalg.inv(_to_canvas(np.roll(_order(quad), -turn, 0), layout, canvas))
+            for page in pages:
+                best = max(best, _refine(_Fit(H, canvas), dark, page.samples), key=lambda f: f.fit)
+    if best.fit < _MIN_FIT:
+        raise no_marks or ValueError("found dark squares, but no sheet frame between them: "
+                                     "is this one of the show's drawing sheets, whole in the photo?")
+    return best
 
 
-def _flatten(rgb: np.ndarray) -> np.ndarray:
-    """Divide out the light falling on the paper: a smooth quadratic fitted to the paper-coloured pixels."""
+_MIN_FIT = 0.35  # sheets, also damaged ones, fit 0.5 or more; other photos under 0.15
+
+
+# ---------------------------------------------------------------------------
+# From the squared photo to the strokes
+# ---------------------------------------------------------------------------
+def _flatten(rgb: np.ndarray, margin: int) -> np.ndarray:
+    """Divide out the light falling on the paper. `rgb` has `margin` px of undrawn paper round the box.
+
+    A smooth quadratic through the paper-coloured pixels, then the shadows it can't follow (a phone, a hand): a
+    neutral, even darkening that runs on into the margin, which a coloured-in area never does.
+    """
     h, w = rgb.shape[:2]
-    small = cv2.resize(rgb, (160, max(2, round(160 * h / w))), interpolation=cv2.INTER_AREA).astype(np.float64)
+    # The printed lines closed away: what's left is paper, fills and shadow.
+    small = cv2.morphologyEx(cv2.resize(rgb, (320, max(2, round(320 * h / w))), interpolation=cv2.INTER_AREA),
+                             cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))).astype(np.float32)
     sh, sw = small.shape[:2]
-    yy, xx = np.mgrid[:sh, :sw]
-    X = np.stack([np.ones_like(xx), xx, yy, xx * xx, xx * yy, yy * yy], -1).reshape(-1, 6) / [1, sw, sh, sw * sw, sw * sh, sh * sh]
-    v = small.max(-1).reshape(-1)
-    sat = (small.max(-1) - small.min(-1)).reshape(-1) / (v + 1)
-    keep = (v > np.percentile(v, 40)) & (sat < 0.25)
-    bg = np.empty((h, w, 3), np.float32)
-    by, bx = np.mgrid[:h, :w].astype(np.float32)
-    bx, by = bx * sw / w, by * sh / h  # the small image's pixel grid, so the same normalisation applies
-    Xb = [np.ones_like(bx), bx / sw, by / sh, bx * bx / (sw * sw), bx * by / (sw * sh), by * by / (sh * sh)]
+    v, u = np.mgrid[:sh, :sw].astype(np.float32) / np.float32([sh, sw]).reshape(2, 1, 1)
+    X = np.stack([np.ones_like(u), u, v, u * u, u * v, v * v], -1)
+    top = small.max(-1)
+    sat = (top - small.min(-1)) / (top + 1)
+    keep = (top >= np.percentile(top, 40)) & (sat <= np.percentile(sat, 40) + 0.12)
+    bg = np.empty_like(small)
     for ch in range(3):
-        y = small[..., ch].reshape(-1)
         k = keep.copy()
-        for _ in range(2):  # refit without the pixels the first fit calls ink
-            coef, *_ = np.linalg.lstsq(X[k], y[k], rcond=None)
-            k &= y > (X @ coef) * 0.85
-        bg[..., ch] = sum(c * t for c, t in zip(coef, Xb))
-    return np.clip(rgb.astype(np.float32) / np.maximum(bg, 1), 0, 1)
+        for _ in range(3):  # refit without the pixels the first fit calls ink
+            coef, *_ = np.linalg.lstsq(X[k], small[..., ch][k], rcond=None)
+            k &= small[..., ch] > (X @ coef) * 0.88
+        bg[..., ch] = X @ coef
+    bg = np.maximum(bg, 8)
+    ratio = small / bg
+    tint = ratio.max(-1) - ratio.min(-1)
+    shade = ((ratio.mean(-1) < 0.93) & (ratio.mean(-1) > 0.25) & (tint < 0.1 * ratio.max(-1) + 0.02)).astype(np.uint8)
+    n, lab = cv2.connectedComponents(shade)
+    m = max(2, round(margin * sw / w * 0.6))
+    rim = np.ones((sh, sw), bool)
+    rim[m:-m, m:-m] = False
+    share = np.bincount(lab[rim], minlength=n) / (2 * m * (sh + sw))
+    shadow = (share > 0.03)[lab] & (shade > 0)
+    if shadow.any():
+        paper = (shadow | ((ratio.min(-1) > 0.9))).astype(np.float32)
+        weight = cv2.GaussianBlur(paper, (0, 0), 1.5)
+        local = cv2.GaussianBlur(ratio * paper[..., None], (0, 0), 1.5) / np.maximum(weight, 1e-3)[..., None]
+        near = cv2.dilate(shadow.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+        bg = np.where((near & (weight > 0.05))[..., None], bg * local, bg).astype(np.float32)
+    return np.clip(rgb.astype(np.float32) / np.maximum(cv2.resize(bg, (w, h), interpolation=cv2.INTER_CUBIC), 1), 0, 1)
 
 
 def _template(pages: list[Path], layout: Layout, canvas: tuple[int, int], observed: np.ndarray) -> tuple[np.ndarray | None, str | None]:
@@ -535,47 +623,97 @@ def _template(pages: list[Path], layout: Layout, canvas: tuple[int, int], observ
             a, b = cv2.blur(observed, (5, 5))[pale], cv2.blur(printed, (5, 5))[pale]
             # On eight sheets without the pale photo at most 0.22; on a (simulated) one with it 0.48.
             if a.size and a.std() > 0 and b.std() > 0 and np.corrcoef(a, b)[0, 1] < 0.35:
-                printed = np.where(near_lines, printed, 0).astype(np.float32)
+                printed = np.where(near_lines | (cv2.dilate(printed, np.ones((3, 3), np.uint8)) > 0.115), printed, 0).astype(np.float32)  # the hatching is darker than any photo
             best, best_name, best_score = printed, p.stem, score
     return best, best_name
 
 
-def _find_sheet(img: np.ndarray, layout: Layout, canvas: tuple[int, int]) -> tuple[np.ndarray, dict, float]:
-    """The sheet's corner squares in a photo, the bends of its frame (`_trace_frame`) and how well they fit."""
-    gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
-    # Whether the frame traces well depends on the photo's size (grain, blur), so a sheet refused at one size passes
-    # at the next: try a few and keep the best fit.
-    checked, no_marks = [], None
-    long_side = max(gray.shape)
-    for side in [long_side] + [s for s in _TRY_SIDES if s < long_side]:
-        f = side / long_side
-        small = gray if f == 1 else cv2.resize(gray, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
-        try:
-            quads = find_marks(small)
-        except ValueError as exc:
-            no_marks = exc
-            continue
-        for quad in quads:
-            m = _upright(_order(quad), small, layout, canvas)
-            curves, fit, margin = _trace_frame(_wide(small, m, layout, canvas).astype(np.float32), layout, canvas)
-            checked.append((fit, margin, m / f, curves))
-    if not checked:
-        raise no_marks
-    fit, margin, marks, curves = max(checked, key=lambda t: t[0] + t[1])
-    if fit < 0.7 or margin < 0.7:
-        raise ValueError("found dark squares, but no sheet frame between them: "
-                         "is this one of the show's drawing sheets, whole in the photo?")
-    return marks, curves, fit
+def _line_strength(darkness: np.ndarray) -> np.ndarray:
+    """How dark each pixel is as part of a thin line, 0..1: averaged ~9 px along the line's own direction, so a pencil
+    line adds up while paper grain cancels out. It must be darker than the paper on both sides, so a crease's shade
+    and the rim of a dark blob score 0."""
+    best = np.zeros_like(darkness)
+    r = 8
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1].astype(np.float32)
+    for a in np.arange(12) * np.pi / 12:
+        along, across = xx * np.cos(a) + yy * np.sin(a), -xx * np.sin(a) + yy * np.cos(a)
+        g = np.exp(-(along / 3.2) ** 2 / 2)
+        line = g * np.exp(-(across / 0.9) ** 2 / 2)
+        here = cv2.filter2D(darkness, -1, line / line.sum())
+        sides = [g * np.exp(-((across + off) ** 2) / 2) for off in (-4, 4)]
+        best = np.maximum(best, here - np.maximum(*(cv2.filter2D(darkness, -1, k / k.sum()) for k in sides)))
+    return best
+
+
+_FAINT = 0.03  # line strength a stroke must reach somewhere. Higher drops half a pale drawing (0.036), lower lights show-through
+
+
+def _faint_strokes(darkness: np.ndarray, band: np.ndarray) -> np.ndarray:
+    """Light for strokes too pale for the plain threshold (0..1): a line that is clearly there in one place is followed
+    to where it nearly fades out. `band`: on or right beside a printed line, where only print would be found."""
+    s = np.where(band, 0, _line_strength(np.where(band, 0, darkness)))
+    grain = 1.4826 * np.median(np.abs(s[~band] - np.median(s[~band]))) if not band.all() else 0.0
+    high = max(_FAINT, 6 * grain)
+    # Beside a printed line its own soft edge looks like a pale stroke: ask for more there, and drop what only follows it.
+    rim = cv2.dilate(band.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 0
+    n, lab, st, _ = cv2.connectedComponentsWithStats((s > np.where(rim, 1.6, 0.5) * high).astype(np.uint8), 8)
+    strong = np.bincount(lab.ravel(), (s > high).ravel(), n)
+    beside = np.bincount(lab.ravel(), rim.ravel(), n) / np.maximum(st[:, cv2.CC_STAT_AREA], 1)
+    keep = (strong >= 8) & (np.hypot(st[:, cv2.CC_STAT_WIDTH], st[:, cv2.CC_STAT_HEIGHT]) >= 14) & (beside < 0.7)
+    keep[0] = False
+    # Lit by each pixel's own share of the line's darkness, so a line keeps its width, its ends and the gaps beside it.
+    own = cv2.GaussianBlur(np.where(band, 0, darkness), (0, 0), 0.7)
+    core = cv2.dilate(own, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    return keep[lab] * np.clip((own / np.maximum(core, 1e-3) - 0.35) / 0.35, 0, 1)
+
+
+def _bridge(alpha: np.ndarray, band: np.ndarray, length: int) -> np.ndarray:
+    """Join strokes across the printed lines they cross: inside `band` a pixel lights when a thin stroke runs up to the
+    line on both sides in one direction."""
+    pad = length
+    a = cv2.copyMakeBorder(alpha, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+    a = a * (cv2.dilate(cv2.morphologyEx(a, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)), np.ones((3, 3), np.uint8)) < 0.3)
+    out = np.zeros_like(a)
+
+    def segment(angle: float, r: int) -> np.ndarray:
+        se = np.zeros((2 * r + 1, 2 * r + 1), np.uint8)
+        dx, dy = r * np.cos(angle), r * np.sin(angle)
+        cv2.line(se, (round(r - dx), round(r - dy)), (round(r + dx), round(r + dy)), 1)
+        return se
+
+    for angle in np.arange(16) * np.pi / 16:
+        along = cv2.morphologyEx(a, cv2.MORPH_OPEN, segment(angle, 4))
+        out = np.maximum(out, cv2.morphologyEx(along, cv2.MORPH_CLOSE, segment(angle, length // 2)))
+    return np.where(band, np.maximum(alpha, out[pad:-pad, pad:-pad]), alpha)
+
+
+def _ink_light(flat: np.ndarray, alpha: np.ndarray, band: np.ndarray) -> np.ndarray:
+    """Each stroke's colour as light at full brightness (RGB 0..255); black and pencil turn white.
+
+    A thin or soft-edged stroke is ink mixed with paper, so its own pixels look greyer than the ink is. How coloured
+    an ink is, is read as chroma per darkness, averaged over the stroke nearby: paper mixed in cancels out of that. Too pale to tell from the paper's own tint: white. In `band`
+    (on a printed line) the pixel is the print's black, so the stroke's colour beside it counts.
+    """
+    absorbed = cv2.GaussianBlur((1 - flat) * (alpha * ~band)[..., None], (0, 0), 2.5)
+    deep = absorbed.max(-1)
+    purity = (deep - absorbed.min(-1)) / np.maximum(deep, 1e-3)
+    chroma = flat.max(-1) - flat.min(-1)
+    own = np.where(chroma < 0.15, 0, 1.3 * chroma / np.maximum(flat.max(-1), 1e-3))
+    sat = np.clip(np.maximum(own, np.clip((purity - 0.25) / 0.2, 0, 1) * np.clip((purity * deep - 0.04) / 0.04, 0, 1) * 0.6 * purity), 0, 1)
+    colour = np.where((chroma < 0.15)[..., None], deep[..., None] - absorbed, flat)
+    hue = cv2.cvtColor(colour.astype(np.float32), cv2.COLOR_RGB2HSV)[..., 0]
+    return cv2.cvtColor(np.dstack([hue, sat.astype(np.float32), np.ones_like(hue)]), cv2.COLOR_HSV2RGB) * 255
 
 
 def rectify_drawing(photo: str | Path, show: str | Path | None, canvas: tuple[int, int] | None, out_stem: str | Path,
                     corners: list[tuple[float, float]] | None = None) -> dict:
     """Square a phone photo of a sheet onto the canvas. Writes `<stem>.drawing.png`, `.strokes.png`, `.light.png`.
 
-    `show` gives the sheets' layout and printed pages (`<show>/print/`); without
-    them the default layout is used and no printed lines are removed. `canvas`
-    defaults to the size in `sheets.json`. `corners`, for a photo whose corner squares can't be found: the drawn
-    box's top-left, top-right, bottom-right and bottom-left corner in the (upright) photo, as fractions.
+    `show` gives the sheets' layout and printed pages (`<show>/print/`), which the photo is matched to; without
+    them only `corners` works, and no printed lines are removed. `canvas`
+    defaults to the size in `sheets.json`. `corners`, for a photo that is refused: the drawn
+    box's top-left, top-right, bottom-right and bottom-left corner in the (upright) photo, as fractions. Roughly is
+    enough on a printed sheet: the printed lines pull it into place.
     """
     layout, pages = _layout_for(Path(show) if show else None)
     if canvas is None:
@@ -585,43 +723,74 @@ def rectify_drawing(photo: str | Path, show: str | Path | None, canvas: tuple[in
         canvas = tuple(json.loads(meta.read_text())["canvas"])
     canvas = (int(canvas[0]), int(canvas[1]))
     img = np.array(ImageOps.exif_transpose(Image.open(photo)).convert("RGB"))
+    known = [_load_page(p, p.stat().st_mtime_ns, layout, canvas) for p in pages]
+
+    # Aligned at about canvas scale: enough for a fraction of a pixel, and grain averages out.
+    f = min(1.0, 2000 / max(img.shape[:2]))
+    small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else img
+    top = small.max(-1)  # the brightest channel: black print is dark in it, crayon and coloured pens hardly
+    k = max(15, max(top.shape) // 40 | 1)
+    paper = cv2.blur(cv2.morphologyEx(top, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)), (k, k)).astype(np.float32)
+    dark = cv2.GaussianBlur(1 - np.clip(top / np.maximum(paper, 1), 0, 1), (0, 0), 0.8).astype(np.float32)
     if corners:
-        box = np.array([[0, 0], [canvas[0], 0], canvas, [0, canvas[1]]], np.float32) * layout.box_w / canvas[0]
-        to_photo = cv2.getPerspectiveTransform(box, (np.array(corners) * img.shape[1::-1]).astype(np.float32))
-        marks = cv2.perspectiveTransform(layout.mark_centres(canvas)[None], to_photo)[0]
-        fit, curves = 1.0, {k: np.zeros(canvas[k in ("left", "right")]) for k in ("top", "bottom", "left", "right")}
+        box = np.array([[0, 0], [canvas[0], 0], canvas, [0, canvas[1]]], np.float32)
+        hand = _Fit(cv2.getPerspectiveTransform(box, (np.array(corners) * small.shape[1::-1]).astype(np.float32)), canvas)
+        found = max((_refine(hand, dark, p.samples) for p in known), key=lambda t: t.fit, default=hand)
+        if found.fit < _MIN_FIT:  # plain paper, or no print to hold on to: exactly where the hand put it
+            found = replace(hand, fit=1.0)
+    elif not known:
+        raise ValueError("the show has no printed sheets (print/) to find in the photo: make them, or give the corners")
     else:
-        marks, curves, fit = _find_sheet(img, layout, canvas)
-    # A phone photo is 2-4x the canvas. Warped straight down, each canvas pixel samples 4 photo pixels
+        found = _find_sheet(cv2.cvtColor(small, cv2.COLOR_RGB2GRAY), dark, known, layout, canvas)
+
+    s = canvas[0] / layout.box_w
+    m = round(_MARGIN * s)
+    yy, xx = np.mgrid[-m:canvas[1] + m, -m:canvas[0] + m].astype(np.float32)
+    at = found(np.stack([xx, yy], -1)) / f
+    # A phone photo is 2-4x the canvas. Sampled straight, each canvas pixel sees 4 photo pixels
     # and a thin pen line falls between samples in places (a dashed line): area-shrink to ~1.25x first.
-    k = max(float(np.linalg.norm(marks[1] - marks[0])), float(np.linalg.norm(marks[2] - marks[1]))) / (1.25 * canvas[0])
+    k = float(np.median(np.hypot(*(at[m, m + 1:] - at[m, m:-1]).T))) / 1.25
     if k > 1:
         img = cv2.resize(img, (round(img.shape[1] / k), round(img.shape[0] / k)), interpolation=cv2.INTER_AREA)
-        marks = marks / k
-    rgb = _unbend(_wide(img, marks, layout, canvas), curves, layout, canvas)
-    bend = max(float(np.abs(c).max()) for c in curves.values()) / (canvas[0] / layout.box_w)
+        at = at / k
+    wide = cv2.remap(img, at[..., 0], at[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    inside = (slice(m, -m), slice(m, -m))
+    cut = ((at < 0) | (at > np.array(img.shape[1::-1], np.float32) - 1)).any(-1)[inside]
+    bend = float(np.abs(found.shift(np.stack([xx, yy], -1)[inside][::8, ::8])).max()) / s
 
-    flat = _flatten(rgb)
+    flat = _flatten(wide, m)[inside]
     darkness = 1 - flat.min(-1)
+    darkness[cut] = 0
     chroma = flat.max(-1) - flat.min(-1)
     printed, page = _template(pages, layout, canvas, darkness)
     if printed is None:
         printed = np.zeros(canvas[::-1], np.float32)
     # The frame sits just outside the box, but a pixel of misfit or blur brings it in along the edges.
-    edge = max(2, round(0.6 * canvas[0] / layout.box_w))
+    edge = max(2, round(0.6 * s))
     printed[:edge], printed[-edge:], printed[:, :edge], printed[:, -edge:] = 1, 1, 1, 1
     # Neutral ink is the kid's only where it's darker than what was printed there (lines widened for a
     # few pixels of misfit; a pale photo print counts too). Coloured ink is always theirs.
-    printed = cv2.dilate(printed, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    printed = cv2.dilate(printed, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
     floor = np.where(chroma < 0.18, 0.12 + 1.5 * printed, 0.12)
-    alpha = np.clip((darkness - floor) / 0.15, 0, 1).astype(np.float32)  # a faint ballpoint line reaches full light
+    band = cv2.dilate((printed > 0.1).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    # Crayon leaves white grain that would be black holes in the light: an area that is mostly coloured in counts whole.
+    fill = cv2.medianBlur((np.where(band, 0, darkness) * 255).astype(np.uint8), 7).astype(np.float32) / 255
+    alpha = np.clip((np.maximum(darkness, fill) - floor) / 0.15, 0, 1).astype(np.float32)  # a ballpoint line reaches full light
     alpha *= _keep_strokes(alpha, printed, chroma)
+    alpha = np.maximum(alpha, _faint_strokes(darkness, band)).astype(np.float32)
+    n, lab, st, _ = cv2.connectedComponentsWithStats((alpha > 0.2).astype(np.uint8), 8)
+    # Specks that are pale too: grain of a dark photo, bits beside a stroke. A pen's dot is small but dark.
+    peak = np.zeros(n)
+    np.maximum.at(peak, lab.ravel(), cv2.GaussianBlur(darkness, (0, 0), 1.0).ravel())
+    crumb = (st[:, cv2.CC_STAT_AREA] < 25) & (peak < 0.2)
+    alpha[crumb[lab] & (lab > 0)] = 0
+    alpha = _bridge(alpha, cv2.dilate(band.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0, round(4.2 * s))
+    # A line of 1-2 px hardly shows on a facade: whatever is thinner than 3 px gets a soft pixel on each side.
+    square = np.ones((3, 3), np.uint8)
+    thin = np.clip(alpha - cv2.dilate(cv2.morphologyEx(alpha, cv2.MORPH_OPEN, square), square), 0, 1)
+    alpha = np.maximum(alpha, 0.5 * cv2.dilate(thin, cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))))
 
-    hsv = cv2.cvtColor((flat * 255).astype(np.uint8), cv2.COLOR_RGB2HSV).astype(np.float32)
-    sat = np.where(chroma < 0.15, 0, np.clip(hsv[..., 1] * 1.3, 0, 255))
-    light_hsv = np.stack([hsv[..., 0], sat, np.full_like(sat, 255)], -1).astype(np.uint8)
-    light = cv2.cvtColor(light_hsv, cv2.COLOR_HSV2RGB).astype(np.float32) * alpha[..., None]
-
+    light = _ink_light(flat, alpha, band) * alpha[..., None]
     stem = Path(out_stem)
     stem.parent.mkdir(parents=True, exist_ok=True)
     paths = {k: stem.with_name(f"{stem.name}.{k}.png") for k in ("drawing", "strokes", "light")}
@@ -629,14 +798,16 @@ def rectify_drawing(photo: str | Path, show: str | Path | None, canvas: tuple[in
     Image.fromarray(np.dstack([(flat * 255).astype(np.uint8), (alpha * 255).astype(np.uint8)])).save(paths["strokes"])
     Image.fromarray(light.astype(np.uint8)).save(paths["light"])
     warnings = []
-    if fit < 0.75:
-        warnings.append(f"only {fit:.0%} of the frame was traced (a fold, a hand over it?): strokes can sit a few pixels off")
+    if found.fit < 0.5:
+        warnings.append(f"only {found.fit:.0%} of the printed lines were found (a fold, a hand, very blurred?): strokes can sit a few pixels off")
+    if cut.mean() > 0.01:
+        warnings.append(f"{cut.mean():.0%} of the drawing is outside the photo")
     if page is None and pages:
         warnings.append("this isn't one of the show's printed pages, so the printed lines are still in strokes/light")
     ink = float((alpha > 0.5).mean())
     if ink < 0.002:
         warnings.append("almost nothing is drawn on this sheet")
-    return {**{k: str(v) for k, v in paths.items()}, "canvas": list(canvas), "fit": round(fit, 3), "bend_mm": round(bend, 1),
+    return {**{k: str(v) for k, v in paths.items()}, "canvas": list(canvas), "fit": round(found.fit, 3), "bend_mm": round(bend, 1),
             "page": page, "ink": round(ink, 4), "warnings": warnings}
 
 

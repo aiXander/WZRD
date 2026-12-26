@@ -965,7 +965,8 @@ def test_sheets():
     """wzrd.sheets: a phone photo of a drawn-on sheet (perspective, uneven warm light, blur,
     noise, JPEG, shot upside down, flat and bowed 5 mm) squares back onto the canvas: a
     stroke lands within 3 px of where it was drawn, the printed lines drop out of the strokes while a black stroke
-    over them turns to white light, and a photo with no sheet in it is refused."""
+    over them turns to white light, and a photo with no sheet in it is refused. Also shot 45 degrees askew with a corner
+    covered (came out turned a quarter, or refused), and a pencil line far too pale for the plain threshold."""
     import json
     import tempfile
     from dataclasses import asdict
@@ -991,8 +992,9 @@ def test_sheets():
     cv2.circle(drawn, to_page(120, 90), round(30 * S), (230, 40, 40), -1)            # a red sun
     cv2.line(drawn, to_page(150, 180), to_page(520, 200), (20, 20, 20), round(5 * S))  # black marker across the printed line
     cv2.line(drawn, to_page(470, 290), to_page(620, 335), (70, 70, 150), max(1, round(0.8 * S)), cv2.LINE_AA)  # thin ballpoint
+    cv2.line(drawn, to_page(230, 330), to_page(420, 310), (226, 226, 226), round(1.2 * S), cv2.LINE_AA)  # faint pencil
 
-    def shoot(bend_mm, name):
+    def shoot(bend_mm, name, askew=False):
         h, w = drawn.shape[:2]
         yy, xx = np.mgrid[:h, :w].astype(np.float32)
         bent = cv2.remap(drawn, xx + 0.5 * bend_mm * sheets._MM * np.sin(np.pi * yy / h),
@@ -1005,6 +1007,12 @@ def test_sheets():
         shot = shot * (0.55 + 0.45 * xx / W)[..., None] * np.float32([1, 0.93, 0.8])
         shot = cv2.GaussianBlur(shot.astype(np.float32), (0, 0), 1.6) + np.random.default_rng(0).normal(0, 6, shot.shape)
         shot = np.clip(shot, 0, 255).astype(np.uint8)[::-1, ::-1]  # upside down
+        if askew:
+            tl = M @ [8 * sheets._MM, 24 * sheets._MM, 1]  # a thumb over the top-left square
+            shot = shot.copy()
+            cv2.circle(shot, (W - int(tl[0] / tl[2]), H - int(tl[1] / tl[2])), W // 16, (190, 150, 125), -1)
+            m = cv2.getRotationMatrix2D((W / 2, H / 2), 45, 0.7)
+            shot = cv2.warpAffine(shot, m, (W, H), borderValue=(120, 95, 70))
         shot = cv2.resize(shot, None, fx=1920 / max(shot.shape[:2]), fy=1920 / max(shot.shape[:2]), interpolation=cv2.INTER_AREA)
         Image.fromarray(shot).save(tmp / f"{name}.jpg", quality=80)
         return sheets.rectify_drawing(tmp / f"{name}.jpg", tmp, None, tmp / "out" / name)
@@ -1012,8 +1020,8 @@ def test_sheets():
     printed = np.zeros(canvas[::-1], np.uint8)
     cv2.rectangle(printed, (200, 100), (440, 260), 1, 2)
     away = cv2.dilate(cv2.line(np.zeros_like(printed), (150, 180), (520, 200), 1, 5), np.ones((15, 15), np.uint8)) == 0
-    for bend in (0, 5):
-        res = shoot(bend, f"bend{bend}")
+    for bend, askew in ((0, False), (5, False), (0, True)):
+        res = shoot(bend, f"bend{bend}{askew}", askew)
         assert res["page"] == "1_test" and res["fit"] > 0.75 and not res["warnings"], res
         rgba = np.array(Image.open(res["strokes"]))
         alpha = rgba[..., 3] / 255.0
@@ -1024,6 +1032,8 @@ def test_sheets():
         light = np.array(Image.open(res["light"])).astype(float)
         on_line = light[cv2.line(np.zeros_like(printed), (300, 190), (360, 193), 1, 1) > 0]
         assert on_line.min(1).mean() > 150, "a black stroke becomes white light"
+        pencil = np.mean([light[round(330 - 20 * t) - 2: round(330 - 20 * t) + 3, round(230 + 190 * t)].max() > 100 for t in np.linspace(0.05, 0.95, 40)])
+        assert pencil > 0.9, f"bent {bend} mm, askew {askew}: a faint pencil line must light up ({pencil:.0%} lit)"
         pen = [light[round(290 + 45 * t), round(470 + 150 * t)].max() for t in np.linspace(0.05, 0.95, 40)]
         lit = max(np.mean([light[round(290 + 45 * t) + dy, round(470 + 150 * t)].max() > 100 for t in np.linspace(0.05, 0.95, 40)])
                   for dy in (-1, 0, 1))
@@ -1035,7 +1045,7 @@ def test_sheets():
         raise AssertionError("a photo with no sheet must be refused")
     except ValueError as e:
         assert "corner squares" in str(e)
-    print("  sheets: squared within 3 px (upside down, flat and bowed), printed lines out, black ink lit, thin pen whole, non-sheet refused")
+    print("  sheets: squared within 3 px (upside down, bowed, 45 degrees askew with a corner covered), printed lines out, black ink lit, thin pen and faint pencil whole, non-sheet refused")
 
 
 def test_depth_tune():

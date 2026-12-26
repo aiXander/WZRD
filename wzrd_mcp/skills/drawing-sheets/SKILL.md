@@ -14,18 +14,18 @@ at the same spot, so their monster sits on the roof they drew it on.
 
 ## Square the photo first
 
-`rectify_drawing(photo)` finds the four squares and undoes the phone's angle,
-light and rotation (an upside-down or portrait shot is fine). Its three outputs
+`rectify_drawing(photo)` matches the photo to the printed page and undoes the phone's
+angle, light, shadows, rotation and the paper's curl. Its three outputs
 are canvas-sized, so they need no placing or fitting:
 
 | Output | What it is | Use it for |
 |---|---|---|
-| `light` | the strokes as projector light on black; dark ink turned white, colours kept | the wall, as it is |
+| `light` | the strokes as projector light on black; dark ink turned white, colours kept, faint pencil brought up and thin lines a touch thicker | the wall, as it is |
 | `strokes` | only what was drawn (RGBA, printed lines removed), in the ink's own colours | cutting out a figure; knowing where they drew |
 | `drawing` | the whole sheet squared, paper flattened to white, printed lines kept | the reference image for `nano_banana` |
 
-- A refusal means a corner square wasn't found (cut off, covered by a hand, blurred). Use the photo as an ordinary picture instead.
-- `warnings` with a low `fit` (a curled or folded sheet): strokes may sit a few pixels off. That's fine for light, but not for a hard edge.
+- A refusal means the printed page wasn't found in the photo (another picture, or far too little of the sheet). Use the photo as an ordinary picture instead.
+- `warnings` with a low `fit` (a folded or mostly hidden sheet): strokes may sit a few pixels off. That's fine for light, but not for a hard edge.
 - On a crowd night, the Conductor has already squared every photo when the gig has `drawings: true`. The `DRAWINGS` line in your first message names the files, so don't call the tool again.
 
 ## Put it on the wall

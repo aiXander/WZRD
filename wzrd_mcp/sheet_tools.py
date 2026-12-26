@@ -25,11 +25,11 @@ async def rectify_drawing(photo: str, ctx: Optional[Context] = None) -> dict:
 
     Reply (all canvas-sized PNGs): `drawing` (the sheet, squared, paper flattened to white),
     `strokes` (only what was drawn, the printed lines removed, RGBA), `light` (the strokes as
-    projector light on black: dark ink turns white, colours stay); `fit` (0-1, how well the frame
-    landed), `page` (which printed sheet), `ink` (share of the canvas drawn on), `warnings`.
+    projector light on black: dark ink turns white, colours stay); `fit` (0-1, the share of the
+    printed lines found in place), `page` (which printed sheet), `ink` (share of the canvas drawn on), `warnings`.
 
     Args:
-        photo: A photo of the whole sheet, all four black corner squares in view.
+        photo: A photo of the sheet, any way up; a covered or cut-off corner is fine.
     """
     from wzrd import sheets
 
