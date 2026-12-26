@@ -72,7 +72,8 @@ Images fix what is seen at each junction, prompts say how one becomes the next, 
 
 2-5 keyframes, a prompt and `seconds` per transition, 6-28 s, `loop` or not; no song, so H3 invents the sound from `sound` (concrete scene
 sounds, one line for the whole film; name something audible for every stretch, a "tense silence" can become seconds of dead sound).
-Keyframes are edits of one drawing, all seen frontally: unlike ones or another camera angle become a hard cut. A loop's last window can
+Keyframes are edits of one drawing, all seen frontally: unlike ones or another camera angle become a hard cut. Open every prompt with
+"The whole drawing, seen front-on, never moves or grows:": without it the camera zoomed in on small figures and snapped back. A loop's last window can
 snap into the opening picture; check it. With a pure black first keyframe and 6.5 s
 windows, 7 of 12 long films dropped to black at a join; six with a 5.5-6 s second window didn't (cause not settled). Leave the motion LoRA off (at 0.35 it helped one film and broke another) and `map` out for
 characters drawn on black: it draws the house through them. Best scored: colour breaking out of white lines over the whole surface.

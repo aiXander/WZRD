@@ -24,13 +24,13 @@ Rude or private: `flag` instead of a film (SKILL.md, *Limits*). Report per ID in
 | The scan is | Two steps | One step |
 |---|---|---|
 | **lines** (pen, pencil, felt-tip; some filled spots are fine) | `scan` → `half` → `full`, 6 + 7.5 s | `scan` → `full`, 8 s |
-| **filled in** (crayon, marker; `ink` in `state.json` from about 0.2) | `bare` → `scan` → `full`, 6 + 6 s | `bare` → `scan`, 8 s |
+| **filled in** (crayon, marker; `ink` in `state.json` from about 0.2) | `bare` → `scan` → `full`, 6 + 6 s, only when much of the house stayed empty | `bare` → `scan`, 8 s |
 | **almost empty** (`ink` under 0.002) | `scan` → `full`, 8 s: their one small thing causes everything | the same |
 
 - **half**: only the cause and what it touched first is in colour, the rest still lines on black.
 - **full**: colour over everything, edge to edge, in the medium they used.
 - **bare**: a filled-in drawing before anyone coloured it: that way their own colours, not invented ones, flood in. In one step
-  the film ends on their own page, as they made it.
+  the film ends on their own page, as they made it: the best result of the pilot.
 
 Every keyframe is made from the scan alone, so name the same colours in `half` and `full`. (`"from": ["full"]` makes one from another keyframe.)
 
@@ -67,7 +67,6 @@ colours come in, the second how the crayon runs on past the lines:
 - **Every figure gets something to do** in the last step, small and in place: ducks, swings, shakes itself.
 - **At most 8 s in one step.** Longer windows went black or invented things.
 - **Say "colour" or "scribbles" in `prompts` and `sound`, never "crayon" or "brush"**: named tools fly into the picture as real objects.
-- **Keep small figures small.** "They leap up together" made the camera zoom in on them: let the colour travel instead.
 - **Colours from the drawing first**; invent only what was left white.
 - **Sound: things that make a noise** (a splash, a creaking rope, a tin whistle), for every stretch of the film. Names of creatures
   come out as cartoon voices.
