@@ -32,7 +32,7 @@ One step of 8 s, unless your brief says two.
 - **half**: only the cause and what it touched first is in colour, the rest still lines on black.
 - **full**: colour over everything, edge to edge, in the medium they used.
 - **bare**: a filled-in drawing before anyone coloured it: that way their own colours, not invented ones, flood in. In one step
-  the film ends on their own page, as they made it: the best result of the pilot.
+  the film ends on their own page, as they made it.
 
 Every keyframe is made from the scan alone, so name the same colours in `half` and `full`. (`"from": ["full"]` makes one from another keyframe.)
 
@@ -67,6 +67,9 @@ colours come in, the second how the crayon runs on past the lines:
 
 ## What makes it work
 
+- **The whole house, early, and everyone in it.** Of the seven pilot films Xander liked two, both of the drawing with the whale,
+  elephant and giraffe. In his favourite the whale blew by second 2, half the house was in colour by second 3, and every
+  animal did something. Most of the ones he disliked kept the colour on one figure for 6 to 9 s.
 - **Prompts are verbs**: what moves, what it hits, what changes there. The keyframes already hold the look.
 - **Every figure gets something to do** in the last step, small and in place: ducks, swings, shakes itself.
 - **At most 8 s in one step.** Longer windows went black or invented things.
