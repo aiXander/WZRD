@@ -4066,8 +4066,10 @@ def test_netwait():
             try:
                 await netwait.through_outages(op, host="x", tool="t")
                 raise AssertionError("should have failed")
-            except (aiohttp.ServerDisconnectedError, ValueError):
-                pass
+            except ToolError as exc:  # an outage reads as a refusal, not a crash (feedback 2026-12-25)
+                assert op is lost and "ServerDisconnectedError" in str(exc), exc
+            except ValueError:
+                assert op is bug
             assert len(calls) == want, f"{op.__name__}: {len(calls)} calls, want {want}"
 
     async def kling_keeps_its_job():

@@ -45,11 +45,11 @@ _MAX_REFS = 14
 _REF_MAX_SIDE = 2048  # larger refs are shrunk in memory: payload size costs latency
 _FILTER_RETRIES = 2
 # One request's cap, per resolution. A request that passes it is treated as a hang: dropped and sent
-# again (netwait: up to MAX_RESENDS while the network is up). Tight on purpose: a crowd idea waits on
-# it. hub.log, 2026-11-12, 503 renders: 1K p99 52 s (2 of 382 took 83 / 92 s, those now resend),
-# 2K every real one ≤ 82 s; the hangs ran 200-370 s, and one that hung 300 s came back in 60 s
-# on its resend. No 4K data yet: twice 2K, a guess.
-_ATTEMPT_TIMEOUT_S = {"1K": 60, "2K": 90, "4K": 180}
+# again (netwait: up to MAX_RESENDS while the network is up). A crowd idea waits on it, so no looser
+# than the slowest real renders: Nano Banana 3 has slow spells. At 60 s (sized on 2.1), 24 of its
+# 363 1K renders were cut off while 24 others finished at 50-59 s, and one job lost all four tries
+# (2026-12-25). Real hangs ran 200-370 s. No 4K data yet: a guess.
+_ATTEMPT_TIMEOUT_S = {"1K": 120, "2K": 180, "4K": 300}
 _HOSTS = {"gemini": "generativelanguage.googleapis.com", "vertex": "aiplatform.googleapis.com"}
 
 # Finish/block reasons that mean "a content filter fired". Often flaky, so retried.

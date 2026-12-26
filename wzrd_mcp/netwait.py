@@ -103,7 +103,7 @@ async def through_outages(
     free: bool = False, budget_s: Optional[float] = None,
 ) -> T:
     """`await op()`, re-running it across connection failures (module doc). Any other error passes
-    straight through, and so does the last network error once the caps are hit."""
+    straight through; once the caps are hit, a ToolError names the last network error."""
     max_failures = MAX_FREE_RETRIES if free else MAX_RESENDS
     budget_s = budget_s or (POLL_BUDGET_S if free else SEND_BUDGET_S)
     failures, waited = 0, 0.0
@@ -118,7 +118,10 @@ async def through_outages(
         if up or not (free or isinstance(err, _kinds()["never_sent"])):
             failures += 1
             if failures > max_failures:
-                raise err
+                raise ToolError(
+                    f"{host} failed {failures} times in a row (last: {type(err).__name__}{f': {err}' if str(err) else ''}). "
+                    "Already retried: it is probably slow or down, so wait a few minutes before calling again."
+                ) from err
         if up:  # the network is fine and the call still failed: back off, it may be the server
             log_progress(tool, f"{type(err).__name__} talking to {host}; retry {failures}/{max_failures}")
             await asyncio.sleep(min(2.0 ** failures, MAX_BACKOFF_S))

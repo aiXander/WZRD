@@ -53,13 +53,13 @@ kasbah case (share of wall pixels changed: FAL 0.12, Google 0.12–0.16).
   are `netwait` ([mcp-server.md](mcp-server.md), "Network outages"), because
   the SDK's aiohttp path retries a failed connect only once.
 - **Hangs are cut short.** Each request carries its own timeout by
-  resolution, `_ATTEMPT_TIMEOUT_S` = 60 s at 1K, 90 s at 2K, 180 s at 4K
-  (sized on 2.1's log; generous for 3, which answers 1K in under 20 s). A
-  request past it is a hang, not a slow render: `netwait` sends it again (up
-  to 3 times). Why tight: on 2026-11-12 one request hung 300 s (the old cap)
-  while a crowd idea waited, then came back in 60 s on its resend. Every real
-  render in the log answered within 92 s at 1K and 82 s at 2K. The hangs ran
-  200–370 s.
+  resolution, `_ATTEMPT_TIMEOUT_S` = 120 s at 1K, 180 s at 2K, 300 s at 4K. A
+  request past it counts as a hang: `netwait` sends it again (up to 3 times),
+  then fails with a `ToolError`. Real hangs ran 200–370 s and a crowd idea waits
+  on them, so the cap stays near the slowest real render. **Re-size it when the
+  model changes:** 60 s at 1K fitted 2.1, but 3 has slow spells (24 of 363
+  renders cut off, 24 more done at 50–59 s, one job failed on all four tries,
+  2026-12-24/25).
 - `_contents()` — per ref, a `"image_N:"` text part (1-based) then the image
   bytes; prompt last. Refs > 2048 px or not JPEG/PNG/WebP are shrunk and
   re-encoded to JPEG in memory, never on disk.
