@@ -388,6 +388,7 @@ def _upright(marks: np.ndarray, gray: np.ndarray, layout: Layout, canvas: tuple[
     return marks if ink(marks) >= ink(np.roll(marks, 2, 0)) else np.roll(marks, 2, 0)
 
 
+_TRY_SIDES = (1920, 1600, 1300, 1000)  # long sides, in px, a photo is also traced at
 _MARGIN = 9.0  # mm of paper kept round the box while tracing the frame: room for a few mm of bend
 
 
@@ -549,11 +550,24 @@ def rectify_drawing(photo: str | Path, show: str | Path | None, canvas: tuple[in
     canvas = (int(canvas[0]), int(canvas[1]))
     img = np.array(ImageOps.exif_transpose(Image.open(photo)).convert("RGB"))
     gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
-    checked = []
-    for quad in find_marks(gray):
-        m = _upright(_order(quad), gray, layout, canvas)
-        curves, fit, margin = _trace_frame(_wide(gray, m, layout, canvas).astype(np.float32), layout, canvas)
-        checked.append((fit, margin, m, curves))
+    # Whether the frame traces well depends on the photo's size (grain, blur), so a sheet refused at one size passes
+    # at the next: try a few and keep the best fit.
+    checked, no_marks = [], None
+    long_side = max(gray.shape)
+    for side in [long_side] + [s for s in _TRY_SIDES if s < long_side]:
+        f = side / long_side
+        small = gray if f == 1 else cv2.resize(gray, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+        try:
+            quads = find_marks(small)
+        except ValueError as exc:
+            no_marks = exc
+            continue
+        for quad in quads:
+            m = _upright(_order(quad), small, layout, canvas)
+            curves, fit, margin = _trace_frame(_wide(small, m, layout, canvas).astype(np.float32), layout, canvas)
+            checked.append((fit, margin, m / f, curves))
+    if not checked:
+        raise no_marks
     fit, margin, marks, curves = max(checked, key=lambda t: t[0] + t[1])
     if fit < 0.7 or margin < 0.7:
         raise ValueError("found dark squares, but no sheet frame between them: "
