@@ -8,9 +8,11 @@ lost response can't lose one, and we resend our changes until a POST has succeed
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import re
+import tempfile
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -102,11 +104,16 @@ async def pull(cloud: CloudClient, slug: str, dest: Path) -> tuple[int, int, lis
     """Every drawing of a collect gig that `dest` doesn't hold yet. Returns (already here, new, failures).
 
     A drawing's folder appears only once its photo and words are both in it, so a cut connection leaves nothing
-    half-done and the next pull tries again.
+    half-done and the next pull tries again. A drawing withdrawn since the last pull moves to `_withdrawn/`.
     """
     have, new, failed = 0, 0, []
     dest.mkdir(parents=True, exist_ok=True)
-    for idea in (await cloud.sync({"gig": slug}))["new_ideas"]:
+    reply = await cloud.sync({"gig": slug})
+    for id in map(str, reply["withdrawn"]):
+        if _SAFE_ID.match(id) and (dest / id).is_dir():
+            (dest / "_withdrawn").mkdir(exist_ok=True)
+            (dest / id).rename(dest / "_withdrawn" / id)
+    for idea in reply["new_ideas"]:
         id = str(idea["id"])
         if not _SAFE_ID.match(id):
             continue
@@ -128,6 +135,23 @@ async def pull(cloud: CloudClient, slug: str, dest: Path) -> tuple[int, int, lis
         part.rename(dest / id)
         new += 1
     return have, new, failed
+
+
+async def push_lights(cloud: CloudClient, slug: str, folder: Path) -> int:
+    """Shows the web's drawings page what was read off each photo: every new or changed `<id>/scan.light.png`."""
+    sent_file = folder / "_lights.json"
+    sent, count = json.loads(sent_file.read_text()) if sent_file.exists() else {}, 0
+    for scan in sorted(folder.glob("*/scan.light.png")):
+        id, digest = scan.parent.name, hashlib.sha256(scan.read_bytes()).hexdigest()
+        if not _SAFE_ID.match(id) or sent.get(id) == digest:
+            continue
+        with tempfile.TemporaryDirectory() as tmp, Image.open(scan) as image:
+            image.save(small := Path(tmp) / f"light_{id}.webp", quality=90)  # twin: LIGHT in web/src/lib/admin.ts
+            await cloud.upload_asset(slug, small)
+        sent[id] = digest
+        sent_file.write_text(json.dumps(sent))
+        count += 1
+    return count
 
 
 def _epoch(value: Any) -> float:

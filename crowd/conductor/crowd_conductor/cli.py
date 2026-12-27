@@ -1,4 +1,4 @@
-"""`crowd conduct | gig push | gig state | gig pull | gig surface | gig purge | simulate`."""
+"""`crowd conduct | gig push | gig state | gig pull | gig lights | gig surface | gig purge | simulate`."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from .dispatcher import Maker
 from .paths import GigPaths
 from .settings import COLLECT, load_gig
 from .surface import build_kit
-from .sync import CloudClient, CloudDown, pull
+from .sync import CloudClient, CloudDown, pull, push_lights
 
 
 def _cloud() -> CloudClient:
@@ -112,6 +112,15 @@ def gig_pull(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def gig_lights(args: argparse.Namespace) -> int:
+    try:
+        count = asyncio.run(push_lights(_cloud(), args.slug, load_gig(args.slug).folder / "drawings"))
+    except CloudDown as exc:
+        sys.exit(str(exc))
+    print(f"{args.slug}: {count} new or changed light images sent to the drawings page")
+    return 0
+
+
 def gig_surface(args: argparse.Namespace) -> int:
     """Publishes a show's wall photo and regions, so phones have them before the Conductor first runs."""
     with tempfile.TemporaryDirectory() as out:
@@ -174,6 +183,9 @@ def main() -> None:
     p = gig.add_parser("pull", help="download a collect gig's drawings into its folder")
     p.add_argument("slug")
     p.set_defaults(fn=gig_pull)
+    p = gig.add_parser("lights", help="send what was read off each drawing to the hidden drawings page")
+    p.add_argument("slug")
+    p.set_defaults(fn=gig_lights)
     p = gig.add_parser("surface", help="publish a show's wall photo and regions to the phones")
     p.add_argument("slug")
     p.add_argument("show_dir")

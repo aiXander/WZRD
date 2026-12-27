@@ -41,7 +41,8 @@ uv run crowd conduct <slug>              # Console at http://127.0.0.1:8790
 uv run crowd gig push <slug>             # publish gig.yaml's public: section, no redeploy
 uv run crowd gig surface <slug> <show dir>   # the wall photo + regions on the phones, before the Conductor runs
 uv run crowd gig state <slug> open|closed     # a collect gig (public.mode: collect): the page only takes in drawings for a later show
-uv run crowd gig pull <slug>             # …and its drawings land in <gig folder>/drawings/<id>/ (photo.jpg + idea.json)
+uv run crowd gig pull <slug>             # …and its drawings land in <gig folder>/drawings/<id>/ (photo.jpg + idea.json); withdrawn ones move to _withdrawn/
+uv run crowd gig lights <slug>           # …and what was read off each photo goes to the hidden drawings page
 uv run crowd gig purge <slug>            # delete the gig's blobs and rows
 uv run python scripts/console_dev.py --port 8791   # the Console on fakes
 uv run python ../../scripts/perf_lock.py run --label "crowd engine" -- uv run python scripts/real_engine_check.py

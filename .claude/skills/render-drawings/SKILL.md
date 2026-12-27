@@ -17,7 +17,8 @@ for Het Pannenhuis `projects/pannenhuis/gigs/pannenhuis/drawings`.
 1. **Pull** what came in: `cd crowd/conductor && uv run crowd gig pull <gig>` (`crowd/CLAUDE.md` *Commands* sets the two
    variables it needs). It names every drawing it could not download: report those.
 2. **`prepare DIR`**, then `pull DIR`: squares new photos, makes each one's free fallback clip, fetches films that finished
-   since last time and prints where every drawing stands.
+   since last time and prints where every drawing stands. Then `uv run crowd gig lights <gig>` (as in step 1): Xander looks at
+   what was read off each photo on the hidden drawings page.
 3. **Say the cost before you start**, from that status: "23 to make: 3.8 GPU hours and about $2.53". Then start; this is what
    he asked for. Every film is **one step, 8 s** (Xander, 2026-12-26; his best score of the pilot was one). Two steps, 12-14 s,
    only when he asks for a longer one: twice the GPU time and images.
