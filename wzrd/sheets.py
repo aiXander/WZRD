@@ -713,7 +713,7 @@ def _bridge(alpha: np.ndarray, band: np.ndarray, length: int) -> np.ndarray:
 
 
 def _ink_light(flat: np.ndarray, alpha: np.ndarray, band: np.ndarray) -> np.ndarray:
-    """Each stroke's colour as light at full brightness (RGB 0..255); black and pencil turn white.
+    """Each stroke's colour as light at full brightness (RGB 0..255); black, pencil and blue ballpoint turn white.
 
     A thin or soft-edged stroke is ink mixed with paper, so its own pixels look greyer than the ink is. How coloured
     an ink is, is read as chroma per darkness, averaged over the stroke nearby: paper mixed in cancels out of that. Too pale to tell from the paper's own tint: white. In `band`
@@ -725,6 +725,11 @@ def _ink_light(flat: np.ndarray, alpha: np.ndarray, band: np.ndarray) -> np.ndar
     chroma = flat.max(-1) - flat.min(-1)
     own = np.where(chroma < 0.15, 0, 1.3 * chroma / np.maximum(flat.max(-1), 1e-3))
     sat = np.clip(np.maximum(own, np.clip((purity - 0.25) / 0.2, 0, 1) * np.clip((purity * deep - 0.04) / 0.04, 0, 1) * 0.6 * purity), 0, 1)
+    # Blue ballpoint pressed hard is a greyish blue (purity up to 0.63 on eight real sheets); blue crayon starts at 0.69, and
+    # purple felt-tip at hue 272. Xander wants pen as pure white, however dense.
+    near = cv2.cvtColor((deep[..., None] - absorbed).astype(np.float32), cv2.COLOR_RGB2HSV)[..., 0]
+    pen = np.clip((near - 200) / 10, 0, 1) * np.clip((272 - near) / 5, 0, 1) * np.clip((0.7 - purity) / 0.04, 0, 1)
+    sat = sat * (1 - pen)
     colour = np.where((chroma < 0.15)[..., None], deep[..., None] - absorbed, flat)
     hue = cv2.cvtColor(colour.astype(np.float32), cv2.COLOR_RGB2HSV)[..., 0]
     return cv2.cvtColor(np.dstack([hue, sat.astype(np.float32), np.ones_like(hue)]), cv2.COLOR_HSV2RGB) * 255

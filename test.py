@@ -994,6 +994,8 @@ def test_sheets():
     cv2.line(drawn, to_page(150, 180), to_page(520, 200), (20, 20, 20), round(5 * S))  # black marker across the printed line
     cv2.line(drawn, to_page(470, 290), to_page(620, 335), (70, 70, 150), max(1, round(0.8 * S)), cv2.LINE_AA)  # thin ballpoint
     cv2.line(drawn, to_page(230, 330), to_page(420, 310), (226, 226, 226), round(1.2 * S), cv2.LINE_AA)  # faint pencil
+    cv2.rectangle(drawn, to_page(480, 50), to_page(520, 90), (60, 62, 120), -1)  # ballpoint scribbled dense
+    cv2.rectangle(drawn, to_page(545, 50), to_page(585, 90), (50, 90, 215), -1)  # blue crayon
     cv2.rectangle(drawn, to_page(20, 200), to_page(80, 250), (250, 190, 205), -1)  # pale pink felt-tip
     patch = cv2.GaussianBlur(cv2.ellipse(np.zeros(drawn.shape[:2], np.float32), (to_page(330, 215), (round(170 * S), round(70 * S)), 20), 1, -1), (0, 0), 6 * S)
     drawn = (drawn * (1 - patch[..., None] * np.float32([0.2, 0.31, 0.42]))).astype(np.uint8)
@@ -1038,6 +1040,8 @@ def test_sheets():
         assert on_line.min(1).mean() > 150, "a black stroke becomes white light"
         assert light[210:250, 270:400].max(-1).mean() < 5, "a soft patch on the paper is not drawn"
         assert (light[208:242, 28:72].max(-1) > 200).mean() > 0.95, "a pale felt-tip fill is drawn"
+        assert light[55:85, 485:515].min(-1).mean() > 235, "dense blue ballpoint becomes white light"
+        assert np.ptp(light[55:85, 550:580], -1).mean() > 100, "blue crayon stays blue"
         pencil = np.mean([light[round(330 - 20 * t) - 2: round(330 - 20 * t) + 3, round(230 + 190 * t)].max() > 100 for t in np.linspace(0.05, 0.95, 40)])
         assert pencil > 0.9, f"bent {bend} mm, askew {askew}: a faint pencil line must light up ({pencil:.0%} lit)"
         pen = [light[round(290 + 45 * t), round(470 + 150 * t)].max() for t in np.linspace(0.05, 0.95, 40)]
