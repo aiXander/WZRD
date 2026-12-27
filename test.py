@@ -966,7 +966,8 @@ def test_sheets():
     noise, JPEG, shot upside down, flat and bowed 5 mm) squares back onto the canvas: a
     stroke lands within 3 px of where it was drawn, the printed lines drop out of the strokes while a black stroke
     over them turns to white light, and a photo with no sheet in it is refused. Also shot 45 degrees askew with a corner
-    covered (came out turned a quarter, or refused), and a pencil line far too pale for the plain threshold."""
+    covered (came out turned a quarter, or refused), and a pencil line far too pale for the plain threshold. A soft
+    brown patch on the paper (damp, or lamplight in a shadow) gives no light; a pale felt-tip fill does."""
     import json
     import tempfile
     from dataclasses import asdict
@@ -993,6 +994,9 @@ def test_sheets():
     cv2.line(drawn, to_page(150, 180), to_page(520, 200), (20, 20, 20), round(5 * S))  # black marker across the printed line
     cv2.line(drawn, to_page(470, 290), to_page(620, 335), (70, 70, 150), max(1, round(0.8 * S)), cv2.LINE_AA)  # thin ballpoint
     cv2.line(drawn, to_page(230, 330), to_page(420, 310), (226, 226, 226), round(1.2 * S), cv2.LINE_AA)  # faint pencil
+    cv2.rectangle(drawn, to_page(20, 200), to_page(80, 250), (250, 190, 205), -1)  # pale pink felt-tip
+    patch = cv2.GaussianBlur(cv2.ellipse(np.zeros(drawn.shape[:2], np.float32), (to_page(330, 215), (round(170 * S), round(70 * S)), 20), 1, -1), (0, 0), 6 * S)
+    drawn = (drawn * (1 - patch[..., None] * np.float32([0.2, 0.31, 0.42]))).astype(np.uint8)
 
     def shoot(bend_mm, name, askew=False):
         h, w = drawn.shape[:2]
@@ -1032,6 +1036,8 @@ def test_sheets():
         light = np.array(Image.open(res["light"])).astype(float)
         on_line = light[cv2.line(np.zeros_like(printed), (300, 190), (360, 193), 1, 1) > 0]
         assert on_line.min(1).mean() > 150, "a black stroke becomes white light"
+        assert light[210:250, 270:400].max(-1).mean() < 5, "a soft patch on the paper is not drawn"
+        assert (light[208:242, 28:72].max(-1) > 200).mean() > 0.95, "a pale felt-tip fill is drawn"
         pencil = np.mean([light[round(330 - 20 * t) - 2: round(330 - 20 * t) + 3, round(230 + 190 * t)].max() > 100 for t in np.linspace(0.05, 0.95, 40)])
         assert pencil > 0.9, f"bent {bend} mm, askew {askew}: a faint pencil line must light up ({pencil:.0%} lit)"
         pen = [light[round(290 + 45 * t), round(470 + 150 * t)].max() for t in np.linspace(0.05, 0.95, 40)]

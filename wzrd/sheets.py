@@ -551,11 +551,15 @@ _MIN_FIT = 0.35  # sheets, also damaged ones, fit 0.5 or more; other photos unde
 # ---------------------------------------------------------------------------
 # From the squared photo to the strokes
 # ---------------------------------------------------------------------------
+_GRAIN = 0.03  # stains, shadows and lamplight measure under 0.02 on real photos, crayon and pencil fills 0.05 and up
+
+
 def _flatten(rgb: np.ndarray, margin: int) -> np.ndarray:
     """Divide out the light falling on the paper. `rgb` has `margin` px of undrawn paper round the box.
 
-    A smooth quadratic through the paper-coloured pixels, then the shadows it can't follow (a phone, a hand): a
-    neutral, even darkening that runs on into the margin, which a coloured-in area never does.
+    A smooth quadratic through the paper-coloured pixels, then what it can't follow: shadows, two lamps of different
+    colour, damp or stained patches. Those are smooth and fade out; what someone coloured in has grain, a strong
+    colour or a sharp edge. A neutral darkening that runs on into the margin is a shadow however sharp or deep.
     """
     h, w = rgb.shape[:2]
     # The printed lines closed away: what's left is paper, fills and shadow.
@@ -576,20 +580,41 @@ def _flatten(rgb: np.ndarray, margin: int) -> np.ndarray:
         bg[..., ch] = X @ coef
     bg = np.maximum(bg, 8)
     ratio = small / bg
+
+    # Grain: how much a pixel typically differs from its surroundings, as a share of the paper there. A few pen lines don't count (a median).
+    grey = cv2.min(cv2.min(rgb[..., 0], rgb[..., 1]), rgb[..., 2]).astype(np.float32)
+    soft = cv2.GaussianBlur(grey, (0, 0), 3)
+    grain = cv2.medianBlur(np.clip(np.abs(grey - soft) / np.maximum(soft, 8) * 1000, 0, 255).astype(np.uint8), 31)
+    smooth = cv2.resize(grain, (sw, sh), interpolation=cv2.INTER_AREA) < _GRAIN * 1000
+    low = ratio.min(-1)
+    step = cv2.morphologyEx(cv2.GaussianBlur(ratio, (0, 0), 0.7), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).max(-1)
+    # A tinted patch with a sharp edge most of the way round is a felt-tip fill.
+    patch = ((low < 0.9) & smooth).astype(np.uint8)
+    n, lab = cv2.connectedComponents(patch)
+    rim = patch - cv2.erode(patch, np.ones((3, 3), np.uint8), borderValue=1)
+    depth = cv2.dilate(1 - low, np.ones((9, 9), np.uint8))  # how dark the patch is just inside its edge
+    sharp = cv2.dilate((step > 0.6 * depth).astype(np.uint8), np.ones((3, 3), np.uint8))
+    filled = np.bincount(lab.ravel(), (rim * sharp).ravel(), n) > 0.5 * np.maximum(np.bincount(lab.ravel(), rim.ravel(), n), 1)
+    filled[0] = False
+    paper = smooth & (low > 0.55) & ~filled[lab]
+
     tint = ratio.max(-1) - ratio.min(-1)
     shade = ((ratio.mean(-1) < 0.93) & (ratio.mean(-1) > 0.25) & (tint < 0.1 * ratio.max(-1) + 0.02)).astype(np.uint8)
     n, lab = cv2.connectedComponents(shade)
     m = max(2, round(margin * sw / w * 0.6))
-    rim = np.ones((sh, sw), bool)
-    rim[m:-m, m:-m] = False
-    share = np.bincount(lab[rim], minlength=n) / (2 * m * (sh + sw))
-    shadow = (share > 0.03)[lab] & (shade > 0)
-    if shadow.any():
-        paper = (shadow | ((ratio.min(-1) > 0.9))).astype(np.float32)
-        weight = cv2.GaussianBlur(paper, (0, 0), 1.5)
-        local = cv2.GaussianBlur(ratio * paper[..., None], (0, 0), 1.5) / np.maximum(weight, 1e-3)[..., None]
-        near = cv2.dilate(shadow.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
-        bg = np.where((near & (weight > 0.05))[..., None], bg * local, bg).astype(np.float32)
+    border = np.ones((sh, sw), bool)
+    border[m:-m, m:-m] = False
+    share = np.bincount(lab[border], minlength=n) / (2 * m * (sh + sw))
+    paper = (paper | ((share > 0.03)[lab] & (shade > 0))).astype(np.float32)
+    if (k := paper > 0).mean() > 0.2:  # the first fit saw only the brightest paper, and can run wild in a dark corner
+        bg = np.maximum(X @ np.linalg.lstsq(X[k], small[k], rcond=None)[0], 8)
+        ratio = small / bg
+    # The paper's own colour here; under a fill, that of the nearest paper.
+    local = np.ones_like(ratio)
+    for sigma in (24, 6, 1.5):
+        weight = cv2.GaussianBlur(paper, (0, 0), sigma)[..., None]
+        local = (cv2.GaussianBlur(ratio * paper[..., None], (0, 0), sigma) + 0.05 * local) / (weight + 0.05)
+    bg = (bg * local).astype(np.float32)
     return np.clip(rgb.astype(np.float32) / np.maximum(cv2.resize(bg, (w, h), interpolation=cv2.INTER_CUBIC), 1), 0, 1)
 
 
