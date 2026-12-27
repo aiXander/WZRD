@@ -50,6 +50,8 @@ NO_TEXT = " No new figures, no new text or letters."
 FILM_MIN = {1: 5.6, 2: 9.8}  # GPU minutes by number of transitions, as measured
 IMAGE_USD = 0.055
 ORDER = ("to square by hand", "ask Xander (flagged)", "to make", "to redo", "rendering", "to score", "approved", "fallback", "left out")
+# twin: STATUS in crowd/web/src/app/g/[slug]/admin/[key]/page.tsx
+PAGE_CODES = dict(zip(ORDER, ("square", "ask", "wait", "wait", "render", "review", "approved", "fallback", "out")))
 
 
 def write_json(path, data):
@@ -197,10 +199,12 @@ def prepare(box, *args):
 # -- status ----------------------------------------------------------------------------------------------------------
 
 def status(box):
-    phases = {name: [] for name in ORDER}
+    phases, codes = {name: [] for name in ORDER}, {}
     for d in box.all:
         name, why = d.phase()
+        codes[d.id] = PAGE_CODES[name]
         phases[name].append(d.id + (f": {why}" if why else ""))
+    write_json(box.dir / "_status.json", codes)  # `crowd gig lights` shows it on the drawings page
     print(f"{len(box.all)} drawings: " + ", ".join(f"{len(v)} {k}" for k, v in phases.items() if v))
     for name, rows in phases.items():
         if rows and name != "approved":

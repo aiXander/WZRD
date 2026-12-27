@@ -138,15 +138,20 @@ async def pull(cloud: CloudClient, slug: str, dest: Path) -> tuple[int, int, lis
 
 
 async def push_lights(cloud: CloudClient, slug: str, folder: Path) -> int:
-    """Shows the web's drawings page what was read off each photo: every new or changed `<id>/scan.light.png`."""
+    """Shows the web's drawings page what was read off each photo: every `<id>/scan.light.png` that is new or changed, or
+    whose status (`_status.json`, written by `scripts/drawings.py status`) changed. The status rides in the file name."""
     sent_file = folder / "_lights.json"
     sent, count = json.loads(sent_file.read_text()) if sent_file.exists() else {}, 0
+    status_file = folder / "_status.json"
+    status = json.loads(status_file.read_text()) if status_file.exists() else {}
     for scan in sorted(folder.glob("*/scan.light.png")):
-        id, digest = scan.parent.name, hashlib.sha256(scan.read_bytes()).hexdigest()
+        id = scan.parent.name
+        tag = f"_{status[id]}" if id in status else ""
+        digest = hashlib.sha256(scan.read_bytes()).hexdigest() + tag
         if not _SAFE_ID.match(id) or sent.get(id) == digest:
             continue
         with tempfile.TemporaryDirectory() as tmp, Image.open(scan) as image:
-            image.save(small := Path(tmp) / f"light_{id}.webp", quality=90)  # twin: LIGHT in web/src/lib/admin.ts
+            image.save(small := Path(tmp) / f"light_{id}{tag}.webp", quality=90)  # twin: LIGHT in web/src/lib/admin.ts
             await cloud.upload_asset(slug, small)
         sent[id] = digest
         sent_file.write_text(json.dumps(sent))

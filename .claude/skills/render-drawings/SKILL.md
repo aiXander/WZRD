@@ -37,7 +37,7 @@ for Het Pannenhuis `projects/pannenhuis/gigs/pannenhuis/drawings`.
 8. **Redo**: what he sent back stands under "to redo" with his note; back to step 5 for those. After two failures the script
    settles on the fallback, their own strokes moving, and shows that on the page too.
 9. **`deck DIR`** puts the approved films in the show's deck "Kids"; repeat it whenever more are approved.
-10. **Report the counts from `status`**: they add up to every drawing sent in. Name the ones that wait on him.
+10. `uv run crowd gig lights <gig>` puts each drawing's status on the hidden page. **Report the counts from `status`**: they add up to every drawing sent in. Name the ones that wait on him.
 
 Done when every drawing is approved, fallback, left out by him, or waiting on his score or his answer.
 

@@ -10,6 +10,18 @@ const when = new Intl.DateTimeFormat("nl-BE", {
 });
 const count = (n: number) => `${n} ${n === 1 ? "tekening" : "tekeningen"}`;
 
+// twin: PAGE_CODES in scripts/drawings.py
+const STATUS: Record<string, string> = {
+  square: "Foto moet nog rechtgezet",
+  ask: "Nog te beslissen",
+  wait: "Wacht op film",
+  render: "Film wordt gemaakt",
+  review: "Film klaar, nog te bekijken",
+  approved: "Film goedgekeurd",
+  fallback: "Eigen lijnen bewegen",
+  out: "Doet niet mee",
+};
+
 export async function generateMetadata({ params }: PageProps<"/g/[slug]/admin/[key]">): Promise<Metadata> {
   const { slug, key } = await params;
   const drawings = await load(slug, key);
@@ -38,6 +50,7 @@ export default async function Page({ params }: PageProps<"/g/[slug]/admin/[key]"
           <header>
             <h2>{d.name}</h2>
             <time dateTime={d.at.toISOString()}>{when.format(d.at)}</time>
+            {d.status && <span className={d.status === "out" ? styles.out : styles.status}>{STATUS[d.status]}</span>}
             {d.words && <p>{d.words}</p>}
           </header>
           <Picture src={d.photo} alt={`Foto van de tekening van ${d.name}`} />

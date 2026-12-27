@@ -39,6 +39,12 @@
 .drawing time {
   color: #aaa;
 }
+.status {
+  color: #ffd21f;
+}
+.out {
+  color: #aaa;
+}
 .drawing header p {
   flex-basis: 100%;
   overflow-wrap: anywhere;
