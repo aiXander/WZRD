@@ -1,0 +1,92 @@
+{
+  "audio": "built in: every kick drops a new ring on each head",
+  "bounds": "region",
+  "brief": "Rust-red heads with electric rings born at the eyes, breaking into spirals",
+  "description": "The red-blue reaction: heads full of rust-red liquid in which electric-blue rings are born at the eyes and mouths, spread, collide and wipe each other out (a live Barkley excitable medium). Positions hard-coded on the pannenhuis-masks canvas (28 Dec alignment). speed; chaos = calm targets (0) to torn spirals (1); kick = size of the ring each kick drops; liquid and rings = the two colours. Memory effect: Clear starts over. Belousov-Zhabotinsky, chemistry, waves, organic.",
+  "inputs": [
+    {
+      "default": 1,
+      "integrate": true,
+      "max": 2,
+      "min": 0.1,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.22,
+      "max": 1,
+      "min": 0,
+      "name": "chaos",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#e0301a",
+      "name": "liquid",
+      "type": "color"
+    },
+    {
+      "default": "#2a78ff",
+      "name": "rings",
+      "type": "color"
+    }
+  ],
+  "memory": {
+    "scale": 0.5,
+    "steps": 4
+  }
+}

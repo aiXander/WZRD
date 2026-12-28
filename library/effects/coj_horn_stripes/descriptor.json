@@ -1,0 +1,99 @@
+{
+  "audio": "grow",
+  "brief": "Candy stripes climb the horns, then run down over the whole head (alpha)",
+  "description": "grow: 0 nothing, 0.5 horns, crossbar and ears are candy-striped to the tip, 1 the rings have run down over the whole head (eyes and mouth stay free). curl winds the stripes round like a screw, speed sends them to the tip or back, spacing and balance set the bands. Black as a colour really covers. Set the row's blend to alpha: the dark parts then really cover. Made for the three heads of the pannenhuis-masks show (canvas positions); on a Face row it plays on that head alone.",
+  "inputs": [
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "grow",
+      "type": "float"
+    },
+    {
+      "default": 26,
+      "max": 70,
+      "min": 10,
+      "name": "spacing",
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": -4,
+      "name": "curl",
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "integrate": {
+        "wrap": 1.0
+      },
+      "max": 4,
+      "min": -4,
+      "name": "speed",
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 0.9,
+      "min": 0.1,
+      "name": "balance",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ff2410",
+      "name": "stripe",
+      "type": "color"
+    },
+    {
+      "default": "#fff3dc",
+      "name": "between",
+      "type": "color"
+    }
+  ]
+}

@@ -1,0 +1,127 @@
+{
+  "audio": "built in: a kick startles the fly and thickens the lines",
+  "bounds": "canvas",
+  "brief": "Three pen-line faces watch a fly cross the room; the big mouth swallows it",
+  "description": "The fly: three faces in one white pen line, six eyes that follow a golden fly along curtain, bar, noses and horns, until the Loudmouth snaps it out of the air, and burps it up again. Positions hard-coded on the pannenhuis-masks canvas (28 Dec alignment). speed (integrated, a whole story in 1/speed bars); buzz = how wildly it flies; size of the fly; width of the lines; decay = how long the dotted trail stays; kick startles fly and faces. For the whole room. Comedy, insect, line drawing, eyes following, cartoon.",
+  "inputs": [
+    {
+      "default": 0.125,
+      "integrate": {
+        "clock": "bars"
+      },
+      "max": 1,
+      "min": 0,
+      "name": "speed",
+      "step": 0.001,
+      "type": "float",
+      "ui": {
+        "curve": 3
+      }
+    },
+    {
+      "default": 0.8,
+      "max": 3,
+      "min": 0,
+      "name": "buzz",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1.7,
+      "max": 3,
+      "min": 0.6,
+      "name": "size",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 2.3,
+      "max": 6,
+      "min": 1,
+      "name": "width",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.55,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "ink",
+      "type": "color"
+    },
+    {
+      "default": "#ffcf1a",
+      "name": "fly",
+      "type": "color"
+    }
+  ],
+  "memory": {
+    "scale": 1,
+    "steps": 1
+  }
+}

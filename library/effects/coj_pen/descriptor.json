@@ -1,0 +1,106 @@
+{
+  "audio": "built in: a kick plucks the line like a string and sends a bead of light along it",
+  "brief": "One white pen line draws all three faces without lifting, then eats itself",
+  "description": "One line, three faces: a single pen stroke enters at the crossbar, draws the one-eyed head, the bull horn to horn, and the long ears, ends as the tongue, and its tail rubs everything out. Positions hard-coded on the pannenhuis-masks canvas (28 Dec alignment). speed (integrated, bars); hand = draw it yourself with the fader (0 = by itself); width; wobble = how nervous the hand is; kick plucks the line and sends a bead along it. Minimal, drawing, contour, Picasso, La Linea.",
+  "inputs": [
+    {
+      "default": 0.125,
+      "integrate": {
+        "clock": "bars"
+      },
+      "max": 1,
+      "min": 0,
+      "name": "speed",
+      "step": 0.001,
+      "type": "float",
+      "ui": {
+        "curve": 3
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "hand",
+      "step": 0.001,
+      "type": "float"
+    },
+    {
+      "default": 2.3,
+      "max": 6,
+      "min": 1,
+      "name": "width",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.35,
+      "max": 2,
+      "min": 0,
+      "name": "wobble",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "ink",
+      "type": "color"
+    }
+  ]
+}

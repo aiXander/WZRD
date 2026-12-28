@@ -1,0 +1,116 @@
+{
+  "audio": "built in: every kick taps one end and a wave runs",
+  "brief": "A coiled steel spring along the ceiling; every kick sends a hot wave down it",
+  "description": "Spring reverb: one long coiled spring drawn in light along the ceiling crescent; a tap sends a compression wave down it that bounces between the ends and dies out. Positions hard-coded on the pannenhuis-masks canvas (28 Dec alignment). coils; wire = thickness; size = how much of the ceiling it fills; tension = wave speed; damp = how fast a wave dies; kick = strength of a tap (alternating ends; without music somebody taps it every few seconds). Slinky, reverb tank, steel, line.",
+  "inputs": [
+    {
+      "default": 58,
+      "max": 110,
+      "min": 20,
+      "name": "coils",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 2.2,
+      "max": 5,
+      "min": 1,
+      "name": "wire",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0.4,
+      "name": "size",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0.2,
+      "name": "tension",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.35,
+      "max": 3,
+      "min": 0.05,
+      "name": "damp",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 3
+      }
+    },
+    {
+      "default": 0.8,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#e8f0ff",
+      "name": "wire",
+      "type": "color"
+    },
+    {
+      "default": "#ff3c00",
+      "name": "pulse",
+      "type": "color"
+    }
+  ]
+}

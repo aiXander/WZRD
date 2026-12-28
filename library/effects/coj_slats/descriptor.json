@@ -1,0 +1,133 @@
+{
+  "audio": "built in: a kick rattles the rods",
+  "bounds": "canvas",
+  "brief": "Twelve white rods swing off the woodwork into fans and stars, and click back",
+  "description": "Slat dance (after Schlemmer): twelve thin white rods lie on posts, beam, crossbar, horns and ears, swing off into fans, stars, a blind and a hoop, and click back into the architecture, leaving chronophotograph echoes. Positions hard-coded on the pannenhuis-masks canvas (28 Dec alignment). speed = figures a bar (integrated); figure 0 = by itself, 1 star, 2 three fans, 3 rain, 4 zigzag, 5 three stars, 6 blind, 7 hoop; swing = extra half turns; width; decay = how long the echoes stay; kick. For the whole room. Bauhaus, minimal, sticks, lines.",
+  "inputs": [
+    {
+      "default": 0.5,
+      "integrate": {
+        "clock": "bars"
+      },
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0,
+      "max": 7,
+      "min": 0,
+      "name": "figure",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "By itself",
+          "Star",
+          "Three fans",
+          "Rain",
+          "Zigzag",
+          "Three stars",
+          "Blind",
+          "Hoop"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "swing",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 2.6,
+      "max": 8,
+      "min": 1,
+      "name": "width",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "rods",
+      "type": "color"
+    },
+    {
+      "default": "#8fa6c8",
+      "name": "echoes",
+      "type": "color"
+    }
+  ],
+  "memory": {
+    "scale": 1,
+    "steps": 1
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "brief": "The look's own eyes roll, squint and stare at one head",
+  "description": "Puppeteers the eyes that are already in the clip: they roll inside their own rim, the clip's own skin narrows over them. victim = who everyone stares at (that head's eyes swell and tremble). On Nobody, life makes them glance at each other and the bar by themselves. size = how much round the eye moves along. Made for the three heads of the pannenhuis-masks show (canvas positions); on a Face row it plays on that head alone.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 0,
+      "max": 4,
+      "min": 0,
+      "name": "victim",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Nobody",
+          "Face 1",
+          "Face 2",
+          "Face 3",
+          "The bar"
+        ]
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "life",
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "squint",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1.4,
+      "min": 0.7,
+      "name": "size",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1.5,
+      "min": 0,
+      "name": "shock",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

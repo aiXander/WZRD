@@ -1,0 +1,134 @@
+{
+  "audio": "built in: a kick swells the relief and the mouths; mids shake the mouth trace",
+  "bounds": "region",
+  "brief": "Heads drawn by phosphor lines that lift over nose, brow and lips",
+  "description": "Scan-processed heads (after the Rutt/Etra): each head is drawn only by horizontal phosphor lines lifted by its real relief; the open mouth carries a scope trace. Positions hard-coded on the pannenhuis-masks canvas (28 Dec alignment). lines = gap between lines; lift = how far the form pushes them; bow = sway of the raster; collapse folds a head to one bright line, then a dot (1); dropout = heads losing their picture by themselves; phosphor 0 white, 1 amber, 2 green; beam = line width. CRT, raster, oscilloscope, video synth.",
+  "inputs": [
+    {
+      "default": 8,
+      "max": 14,
+      "min": 4,
+      "name": "lines",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.9,
+      "max": 2,
+      "min": 0,
+      "name": "lift",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.2,
+      "max": 1,
+      "min": 0,
+      "name": "bow",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "collapse",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "dropout",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "phosphor",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2.5,
+      "min": 0.5,
+      "name": "beam",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "integrate": {
+        "clock": "bars"
+      },
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.8,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

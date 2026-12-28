@@ -1,0 +1,92 @@
+{
+  "audio": "built in: a kick makes the audience hop",
+  "brief": "Eyes in the dark curtain; now and then the whole audience bursts out laughing",
+  "description": "Canned audience: two rows of round heads sit in the curtain, only their eyes lit, until a laugh runs along the rows; one gets it far too late, one sleeps through everything. Positions hard-coded on the pannenhuis-masks canvas (28 Dec alignment). every = seconds between laughs; laugh = hold them laughing by hand (0-1); heads = size; look = where they all look (-1..1, 0 = around); kick = how high they hop. For the curtain. Crowd, comedy, theatre, faces, applause.",
+  "inputs": [
+    {
+      "default": 6,
+      "max": 30,
+      "min": 2,
+      "name": "every",
+      "step": 0.1,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "laugh",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 38,
+      "max": 60,
+      "min": 20,
+      "name": "heads",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": -1,
+      "name": "look",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

@@ -1,0 +1,88 @@
+{
+  "audio": "swap",
+  "brief": "The look's mouth opens in its eyes, its eye in its mouth",
+  "description": "Cuts the mouth out of whatever plays and opens it in every eye, and puts a big rolling eye in the mouth. swap = open it by hand; life = it happens by itself every four bars, head after head (0 = off); from = whose organs: its own or another head's. Made for the three heads of the pannenhuis-masks show (canvas positions); on a Face row it plays on that head alone.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "swap",
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "from",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Itself",
+          "Next head",
+          "Other head"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "life",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1.35,
+      "min": 0.7,
+      "name": "size",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

@@ -1,0 +1,103 @@
+{
+  "audio": "built in: a kick pops every dot",
+  "bounds": "region",
+  "brief": "Only flat dots where eyes and mouths are; they hop and trade places",
+  "description": "Dots: everything black except one flat dot on each eye and each mouth; they shrink to pinpoints, hop to another head, land like jelly, and the brain keeps seeing faces. Positions hard-coded on the pannenhuis-masks canvas (28 Dec alignment). speed = hops a bar (integrated); size; bounce = height of the hop and jelly of the landing; kick pops the dots. Three colours. Minimal, Bauhaus, flat, dots, eyes.",
+  "inputs": [
+    {
+      "default": 0.5,
+      "integrate": {
+        "clock": "bars"
+      },
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 1.8,
+      "min": 0.3,
+      "name": "size",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "bounce",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "eyes_a",
+      "type": "color"
+    },
+    {
+      "default": "#ffffff",
+      "name": "eyes_b",
+      "type": "color"
+    },
+    {
+      "default": "#ff2a1a",
+      "name": "mouths",
+      "type": "color"
+    }
+  ]
+}

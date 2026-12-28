@@ -1,0 +1,88 @@
+{
+  "audio": "rude",
+  "brief": "Wet tongues roll out, flap, and lick their own eyeballs (alpha)",
+  "description": "rude unrolls the tongues by hand (the Bull's is absurdly small); lick curls them up past the nose to the eye; flap is the raspberry, stronger on kicks; life makes them pop out by themselves (0 = off). Set the row's blend to alpha: the dark parts then really cover. Made for the three heads of the pannenhuis-masks show (canvas positions); on a Face row it plays on that head alone.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "rude",
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "lick",
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "flap",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "life",
+      "type": "float"
+    },
+    {
+      "default": 1.1,
+      "max": 1.6,
+      "min": 0.6,
+      "name": "size",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#f0567a",
+      "name": "tongue",
+      "type": "color"
+    }
+  ]
+}

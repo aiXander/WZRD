@@ -70,6 +70,21 @@
         "pannen_ramen",
         "pannen_stil"
       ]
+    },
+    {
+      "name": "Oude Jaar primitives",
+      "effects": [
+        "coj_side_eye",
+        "coj_side_eye_fx",
+        "coj_wink",
+        "coj_talk",
+        "coj_proud_tear",
+        "coj_wrong_organs",
+        "coj_tongue",
+        "coj_shades",
+        "coj_horn_stripes",
+        "coj_mirror_shades"
+      ]
     }
   ]
 }
