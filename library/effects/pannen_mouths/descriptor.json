@@ -1,0 +1,140 @@
+{
+  "audio": "built in: kicks step the words and spring them, bass swells the ink glow, mids make letters hop",
+  "brief": "Mask mouths say IT IS WHAT IT IS in bouncing white brush letters",
+  "description": "Text generator made for the three Pannenhuis mask heads (mouth positions hard-coded on that 1376x768 canvas): hand-brushed white words IT, IS, WHAT, one per mouth, at most three at once, each opening like a mouth and bouncing on the kick. order: Phrase = IT, IS, WHAT build left to right, then IT IS; Relay = the line walks mask to mask; Chorus = all three say the same word. follow: next word on each kick (keeps talking in silence) or each beat of the tempo. every = hits per word. lift moves all words up (+) or down. Text, words, typography, lettering, mouths, masks, pannenhuis.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "order",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Phrase",
+          "Relay",
+          "Chorus"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "follow",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Kick",
+          "Beat"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 8,
+      "min": 1,
+      "name": "every",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1.6,
+      "min": 0.6,
+      "name": "size",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 1.5
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "bounce",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1.8,
+      "min": 0.5,
+      "name": "brush",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.45,
+      "max": 2,
+      "min": 0,
+      "name": "boil",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0,
+      "max": 30,
+      "min": -30,
+      "name": "lift",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0.55,
+      "max": 1.5,
+      "min": 0,
+      "name": "ink_glow",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}
