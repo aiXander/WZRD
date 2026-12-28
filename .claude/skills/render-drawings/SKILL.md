@@ -59,5 +59,5 @@ Done when every drawing is approved, fallback, left out by him, or waiting on hi
   for Het Pannenhuis; for another show, `h3-local` *Licence* first.
 - The box off (`ssh` fails): make the keyframes anyway and tell him; `queue` sends them later. It renders one film at a time and
   goes on while this Mac sleeps.
-- The parents were promised that everything is deleted 30 days after the show: `DIR`, the deck's films, and on the box
+- The parents were promised that everything is deleted 30 days after the show: `DIR`, `projects/pannenhuis/drawings_dec30`, the deck's films, and on the box
   `input/h3_lab` and `output/h3_lab/<prefix>*` under ComfyUI.

@@ -967,7 +967,8 @@ def test_sheets():
     stroke lands within 3 px of where it was drawn, the printed lines drop out of the strokes while a black stroke
     over them turns to white light, and a photo with no sheet in it is refused. Also shot 45 degrees askew with a corner
     covered (came out turned a quarter, or refused), and a pencil line far too pale for the plain threshold. A soft
-    brown patch on the paper (damp, or lamplight in a shadow) gives no light; a pale felt-tip fill does."""
+    brown patch on the paper (damp, or lamplight in a shadow) gives no light; a pale felt-tip fill does. And in bluish
+    light, where the black print is photographed dark blue (came out as a blue outline of the house)."""
     import json
     import tempfile
     from dataclasses import asdict
@@ -1000,7 +1001,7 @@ def test_sheets():
     patch = cv2.GaussianBlur(cv2.ellipse(np.zeros(drawn.shape[:2], np.float32), (to_page(330, 215), (round(170 * S), round(70 * S)), 20), 1, -1), (0, 0), 6 * S)
     drawn = (drawn * (1 - patch[..., None] * np.float32([0.2, 0.31, 0.42]))).astype(np.uint8)
 
-    def shoot(bend_mm, name, askew=False):
+    def shoot(bend_mm, name, askew=False, cast=0.0):
         h, w = drawn.shape[:2]
         yy, xx = np.mgrid[:h, :w].astype(np.float32)
         bent = cv2.remap(drawn, xx + 0.5 * bend_mm * sheets._MM * np.sin(np.pi * yy / h),
@@ -1011,6 +1012,7 @@ def test_sheets():
         shot = cv2.warpPerspective(bent, M, (W, H), dst=np.full((H, W, 3), (120, 95, 70), np.uint8), borderMode=cv2.BORDER_TRANSPARENT)
         yy, xx = np.mgrid[:H, :W]
         shot = shot * (0.55 + 0.45 * xx / W)[..., None] * np.float32([1, 0.93, 0.8])
+        shot = shot + (255 - shot) * np.float32([0, 0.55, 1]) * cast  # bluish light: black print comes out dark blue
         shot = cv2.GaussianBlur(shot.astype(np.float32), (0, 0), 1.6) + np.random.default_rng(0).normal(0, 6, shot.shape)
         shot = np.clip(shot, 0, 255).astype(np.uint8)[::-1, ::-1]  # upside down
         if askew:
@@ -1026,8 +1028,8 @@ def test_sheets():
     printed = np.zeros(canvas[::-1], np.uint8)
     cv2.rectangle(printed, (200, 100), (440, 260), 1, 2)
     away = cv2.dilate(cv2.line(np.zeros_like(printed), (150, 180), (520, 200), 1, 5), np.ones((15, 15), np.uint8)) == 0
-    for bend, askew in ((0, False), (5, False), (0, True)):
-        res = shoot(bend, f"bend{bend}{askew}", askew)
+    for bend, askew, cast in ((0, False, 0), (5, False, 0), (0, True, 0), (0, False, 0.35)):
+        res = shoot(bend, f"bend{bend}{askew}{cast}", askew, cast)
         assert res["page"] == "1_test" and res["fit"] > 0.75 and not res["warnings"], res
         rgba = np.array(Image.open(res["strokes"]))
         alpha = rgba[..., 3] / 255.0

@@ -108,7 +108,8 @@ def _keep_strokes(alpha: np.ndarray, printed: np.ndarray, chroma: np.ndarray) ->
     near = cv2.dilate((printed > 0.3).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
     on_print = np.bincount(lab.ravel(), near.ravel().astype(np.float64), n) / area
     grey = np.bincount(lab.ravel(), (chroma < 0.18).ravel(), n) / area
-    keep = (area >= 6) & ~((on_print > 0.8) & (grey > 0.5))
+    dash = (np.minimum(st[:, cv2.CC_STAT_WIDTH], st[:, cv2.CC_STAT_HEIGHT]) <= 4) & (area < 150)  # tinted by the lens or the light
+    keep = (area >= 6) & ~((on_print > 0.8) & ((grey > 0.5) | dash))
     keep[0] = False
     return cv2.dilate(keep[lab].astype(np.uint8), np.ones((3, 3), np.uint8)).astype(np.float32)  # with each stroke's soft edge
 
@@ -653,6 +654,33 @@ def _template(pages: list[Path], layout: Layout, canvas: tuple[int, int], observ
     return best, best_name
 
 
+def _neutral_black(flat: np.ndarray, printed: np.ndarray) -> np.ndarray:
+    """Takes the colour out of the photo's blacks. Under bluish light a phone records black print as dark blue (up to 40%
+    blue on real sheets), which then counts as a coloured stroke. The printed lines are known to be black: what
+    they show above their darkest channel is that cast."""
+    line = printed > 0.6
+    line[:12] = line[-12:] = line[:, :12] = line[:, -12:] = False  # the frame can lie just off the paper
+    if line.sum() < 200:
+        return flat
+    cast = np.median(flat[line], 0)
+    cast = np.minimum(cast - cast.min(), 0.6)
+    return np.clip((flat - cast) / (1 - cast), 0, 1).astype(np.float32)
+
+
+def _pale_fill(flat: np.ndarray, band: np.ndarray) -> np.ndarray:
+    """Light (0..1) for areas coloured in with a pen too pale for the plain threshold. Paper grain has no colour once it
+    is averaged over a few pixels (under 0.02 on real sheets), a pale pink has 0.08."""
+    colour = np.full(band.shape, np.inf, np.float32)
+    for sigma in (2.5, 1):  # the small one too: a thin line spreads its colour over the paper beside it
+        weight = cv2.GaussianBlur((~band).astype(np.float32), (0, 0), sigma)
+        soft = cv2.GaussianBlur(flat * ~band[..., None], (0, 0), sigma) / np.maximum(weight, 1e-3)[..., None]
+        colour = np.minimum(colour, np.where(weight > 0.05, np.ptp(soft, -1), 0))
+    n, lab, st, _ = cv2.connectedComponentsWithStats((colour > 0.045).astype(np.uint8), 8)
+    keep = (np.bincount(lab.ravel(), (colour > 0.08).ravel(), n) >= 100) & (st[:, cv2.CC_STAT_AREA] >= 400)
+    keep[0] = False
+    return np.where(band, 0, keep[lab] * np.clip((colour - 0.045) / 0.03, 0, 1)).astype(np.float32)
+
+
 def _line_strength(darkness: np.ndarray) -> np.ndarray:
     """How dark each pixel is as part of a thin line, 0..1: averaged ~9 px along the line's own direction, so a pencil
     line adds up while paper grain cancels out. It must be darker than the paper on both sides, so a crease's shade
@@ -789,12 +817,14 @@ def rectify_drawing(photo: str | Path, show: str | Path | None, canvas: tuple[in
     bend = float(np.abs(found.shift(np.stack([xx, yy], -1)[inside][::8, ::8])).max()) / s
 
     flat = _flatten(wide, m)[inside]
-    darkness = 1 - flat.min(-1)
-    darkness[cut] = 0
-    chroma = flat.max(-1) - flat.min(-1)
-    printed, page = _template(pages, layout, canvas, darkness)
+    printed, page = _template(pages, layout, canvas, np.where(cut, 0, 1 - flat.min(-1)))
     if printed is None:
         printed = np.zeros(canvas[::-1], np.float32)
+    # Corrected to tell ink from print; the strokes' colours stay as photographed (a dark blue would turn grey).
+    level = _neutral_black(flat, printed)
+    darkness = 1 - level.min(-1)
+    darkness[cut] = 0
+    chroma = np.minimum(np.ptp(level, -1), np.ptp(flat, -1))  # the cast varies over a photo: neutral in either is neutral
     # The frame sits just outside the box, but a pixel of misfit or blur brings it in along the edges.
     edge = max(2, round(0.6 * s))
     printed[:edge], printed[-edge:], printed[:, :edge], printed[:, -edge:] = 1, 1, 1, 1
@@ -807,7 +837,9 @@ def rectify_drawing(photo: str | Path, show: str | Path | None, canvas: tuple[in
     fill = cv2.medianBlur((np.where(band, 0, darkness) * 255).astype(np.uint8), 7).astype(np.float32) / 255
     alpha = np.clip((np.maximum(darkness, fill) - floor) / 0.15, 0, 1).astype(np.float32)  # a ballpoint line reaches full light
     alpha *= _keep_strokes(alpha, printed, chroma)
-    alpha = np.maximum(alpha, _faint_strokes(darkness, band)).astype(np.float32)
+    pale = _pale_fill(flat, band)
+    pale[cut] = 0
+    alpha = np.maximum(np.maximum(alpha, pale), _faint_strokes(darkness, band)).astype(np.float32)
     n, lab, st, _ = cv2.connectedComponentsWithStats((alpha > 0.2).astype(np.uint8), 8)
     # Specks that are pale too: grain of a dark photo, bits beside a stroke. A pen's dot is small but dark.
     peak = np.zeros(n)
