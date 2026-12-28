@@ -1,0 +1,54 @@
+{
+  "audio": "none",
+  "brief": "One flat colour over the whole layer, for testing",
+  "description": "Fills the layer with one even colour, no movement. For testing which region a layer lights, checking alignment, brightness and colour, or washing a surface. color: the colour; gain: brightness. Solid, plain, fill, test, white, flat color, colour.",
+  "inputs": [
+    {
+      "default": "#ffffff",
+      "name": "color",
+      "type": "color"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}
