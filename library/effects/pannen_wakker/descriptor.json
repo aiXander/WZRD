@@ -1,0 +1,117 @@
+{
+  "audio": "built in: bass dilates the pupils, mids and kicks open the mouths",
+  "brief": "Pannenhuis heads come alive: eyes look, blink, mouths talk",
+  "description": "Generator made for the three mask heads of the Pannenhuis bay window (positions are hard-coded on that 1376x768 canvas). Eyes open, look around, blink and now and then all look the same way; mouths with teeth move with the music; a breathing skin glow. awake = eyelids (ride from 0 to wake them up); eye_size; wander = how far they look; blink = how often; talk = mouth; skin = glow on the rest of the head; speed; hue. Eyes, faces, monsters, animals, carnival, pannenhuis, masks.",
+  "inputs": [
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "awake",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.15,
+      "max": 1.8,
+      "min": 0.6,
+      "name": "eye_size",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.85,
+      "max": 1,
+      "min": 0,
+      "name": "wander",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.45,
+      "max": 1,
+      "min": 0,
+      "name": "blink",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9,
+      "max": 1,
+      "min": 0,
+      "name": "talk",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.45,
+      "max": 1,
+      "min": 0,
+      "name": "skin",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0,
+      "max": 6.28,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

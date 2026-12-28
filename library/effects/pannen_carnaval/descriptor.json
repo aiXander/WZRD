@@ -1,0 +1,117 @@
+{
+  "audio": "built in: a kick sends a bright wave from each nose (kick dial)",
+  "brief": "Pannenhuis heads: white drawing, then folk paint breaks out",
+  "description": "Generator made for the three mask heads of the Pannenhuis bay window (positions hard-coded on that canvas). Folk face paint that follows each head: petals round the eyes, marching bands along horns, crossbar and ears, chevrons down the snout. paint = 0 white line drawing, 1 fully painted, colour breaking out from the nose; cycle = let it paint and unpaint by itself; petals; bands = rings on the horns; march = how fast the paint moves; hue; kick; grain = brush streaks. Carnival, face paint, folk art, masks, pannenhuis.",
+  "inputs": [
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "paint",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "cycle",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 9,
+      "max": 16,
+      "min": 3,
+      "name": "petals",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 10,
+      "min": 2,
+      "name": "bands",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.8,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "march",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0,
+      "max": 6.28,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

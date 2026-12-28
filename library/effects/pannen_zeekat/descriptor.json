@@ -1,0 +1,117 @@
+{
+  "audio": "built in: a kick sends a passing cloud over each face",
+  "brief": "Pannenhuis heads as cuttlefish: split faces, still eyespots",
+  "description": "Generator made for the three mask heads of the Pannenhuis bay window (positions hard-coded on that canvas). Cuttlefish skin: each face split into two flanks with their own travelling bands (V bands against rings), iridescent shimmer, and concentric eyespots on eyes, horns, bar and ears that hold still while the skin moves. bands; speed; split = one animal to two; shimmer; spots = eyespot size (0 off); contrast = soft glow to hard stripes; hue; kick. Octopus, squid, camouflage, eyespot, psychedelic, stripes, pannenhuis, masks.",
+  "inputs": [
+    {
+      "default": 2.2,
+      "max": 6,
+      "min": 0.8,
+      "name": "bands",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "split",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "shimmer",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.75,
+      "max": 1,
+      "min": 0,
+      "name": "spots",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.75,
+      "max": 1,
+      "min": 0,
+      "name": "contrast",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 6.28,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.8,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}
