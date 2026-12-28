@@ -61,10 +61,11 @@ Images fix what is seen at each junction, prompts say how one becomes the next, 
   | outline 0.7 / 0.7 | 87 % | 9: calmest |
 
   All with `map_grow: 3`; one seed, one transition: a ranking, not a law. Sweep 0.4-0.7 on a new surface.
+- **No `song`** = a silent film, about 40 % faster, where nothing follows a beat (the motion LoRA holds at `base`).
 - **Beat:** bass onsets and loudness drive the motion LoRA's strength per 4 frames, from `base` to `peak`. Kicks land,
   hi-hats don't. `song_start` picks the passage (loops run 18 s, so choose the drop). Harder hits: `peak` 3.5; calmer between: `base` 0.3; clear kicks: `feature: onset_bass`.
 - **Anime people:** the default motion LoRA turns "creature", "head" or "figure" into cartoon characters. Avoid those
-  words, or use `motion: animatediff` (crisper, further from the images, less beat).
+  words, or use `motion: animatediff` (crisper, further from the images, less beat; a `story` takes it too, with `motion_lora`).
 - Keyframes come back loose (composition and palette yes, fine lines no), which is why joins don't show. Closer:
   `references/settings.md`.
 

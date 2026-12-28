@@ -17,14 +17,14 @@
 JOBS.json is a list. Every job has `id` (unique for good, so start it with the show and batch: pan1_lava) and `type`:
   keyframe  prompt, map, [strength 1.0, end 1.0, size 1344x768, seed]        H3 still, shaped by the map (~1 min)
   krea      prompt, [size 1376x768, seed, lora, lora_strength .7]            Krea 2 still, ignores the surface (~15 s)
-  clip      images [a,b], prompts [a->b], song, [map, strength .7, end .7]   one 5 s morph (~3 min at 800x448)
-  loop      images [2..n], prompts [n, the last returns to image 1], song, … seamless loop (n=4: 18 s, ~11 min)
+  clip      images [a,b], prompts [a->b], [song, map, strength .7, end .7]   one 5 s morph (~3 min at 800x448)
+  loop      images [2..n], prompts [n, the last returns to image 1], [song], … seamless loop (n=4: 18 s, ~11 min)
   story     images [2..n], prompts [n-1; n with "loop": true], seconds [one per prompt], sound "what is heard", [style, map, strength .4,
-            end .7, size 1376x768, seed, motion_lora 0]                      6-28 s, no song: H3 makes the sound itself
+            end .7, size 1376x768, seed, motion_lora 0, motion]                    6-28 s, no song: H3 makes the sound itself
   seedvr2   video, [size 1920x1088]                                          upscale to that size
   relayvsr  video                                                            upscale x2 (input at most 960 px wide)
 clip/loop also take: song_start (seconds, 0), style (added to every prompt), size 800x448, seed, length 124, motion anim2d|animatediff,
-  base 1.0, peak 2.5 (beat LoRA strength), feature hybrid, set {"node.input": value} for anything else.
+  base 1.0, peak 2.5 (beat LoRA strength), feature hybrid. No song: silent, nothing follows a beat, the motion LoRA holds at base, set {"node.input": value} for anything else.
 map: a png from projects/<show>/conditioning/, plus map_grow (px, thickens thin lines), map_erase [[x0,y0,x1,y1]] in the
 map's own pixels (e.g. a sign's lettering).
 Paths are local; relative ones resolve from the jobs file's folder. Runs on the box itself too (all but pull).
@@ -59,6 +59,7 @@ class Uploads:
     def song(self, p, start):
         if not start: return self.raw(p)
         return self._add(subprocess.run(["ffmpeg", "-v", "error", "-ss", str(start), "-t", "120", "-i", str(self.path(p)), "-vn", "-f", "flac", "-"], capture_output=True, check=True).stdout, ".flac")
+    def silence(self): return self._add(subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "120", "-f", "flac", "-"], capture_output=True, check=True).stdout, ".flac")
     def image(self, p, w, h):
         from PIL import ImageOps
         b = io.BytesIO(); ImageOps.fit(Image.open(self.path(p)).convert("RGB"), (w, h), Image.LANCZOS).save(b, "PNG"); return self._add(b.getvalue(), ".png")
@@ -105,8 +106,9 @@ def build(j, up):
         lora, trigger = MOTION[j.get("motion", "anim2d")]; tail = ", " + j["style"] if j.get("style") else ""
         out["dropin"] = [f"233.image_count.{x}" for i in range(1, 5) for x in (f"prompt_{i}", f"images.image_{i}")]
         s |= {"233.width": w, "233.height": h, "233.length": j.get("length", 124), "233.loop_all": loop, "343:391.loop_all": loop, "233.trigger_word": trigger,
-              "233.image_count": str(n), "233.loop_prompt": (j["prompts"][-1] + tail) if loop else "", "343:15.noise_seed": j.get("seed", 1), "390.audio": up.song(j["song"], j.get("song_start", 0)),
-              "397.lora_name": lora, "397.base_strength": j.get("base", 1.0), "397.peak_strength": j.get("peak", 2.5), "397.feature": j.get("feature", "hybrid"), "398.max_duration_seconds": 120.0}
+              "233.image_count": str(n), "233.loop_prompt": (j["prompts"][-1] + tail) if loop else "", "343:15.noise_seed": j.get("seed", 1), "390.audio": up.song(j["song"], j.get("song_start", 0)) if j.get("song") else up.silence(),
+              "397.lora_name": lora, "397.base_strength": j.get("base", 1.0), "397.peak_strength": j.get("peak", 2.5) if j.get("song") else j.get("base", 1.0), "397.feature": j.get("feature", "hybrid"), "398.max_duration_seconds": 120.0}
+        if not j.get("song"): s["398.audio_cfg"] = 1.0
         for i, p in enumerate(j["images"], 1):
             add[f"img{i}"] = node("LoadImage", image=up.image(p, w, h)); s[f"233.image_count.images.image_{i}"] = [f"img{i}", 0]
             if i < n: s[f"233.image_count.prompt_{i}"] = j["prompts"][i - 1] + tail
@@ -126,6 +128,7 @@ def build(j, up):
               "233.custom_lengths_json": json.dumps({("loop" if loop and i == m - 1 else str(i + 1)): x for i, x in enumerate(win)}),
               "233.loop_prompt": j["prompts"][-1] + tail if loop else "", "233.shared_audio_prompt": j["sound"], "343:15.noise_seed": j.get("seed", 1),
               "343:217.context_frames": 22, "343:220.model": ["371", 0], "343:31.strength_model": j.get("motion_lora", 0.0)}
+        if j.get("motion"): s["343:31.lora_name"], s["233.trigger_word"] = MOTION[j["motion"]]
         for i, p in enumerate(j["images"], 1):
             add[f"img{i}"] = node("LoadImage", image=up.image(p, w, h)); s[f"233.image_count.images.image_{i}"] = [f"img{i}", 0]
             if i < n: s[f"233.image_count.prompt_{i}"] = j["prompts"][i - 1] + tail
