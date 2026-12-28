@@ -7,7 +7,7 @@
 const CANVAS: vec2<f32> = vec2<f32>(1376.0, 768.0);
 const TAU: f32 = 6.2831853;
 // Where the ceiling meets the curtain, every 86 px.
-const CEIL_Y = array<f32, 17>(80.0, 93.0, 107.0, 114.0, 119.0, 124.0, 128.0, 128.0, 126.0, 124.0, 121.0, 114.0, 107.0, 100.0, 90.0, 74.0, 58.0);
+const CEIL_Y = array<f32, 17>(34.0, 46.0, 55.0, 60.0, 65.0, 69.0, 73.0, 73.0, 73.0, 73.0, 73.0, 70.0, 65.0, 60.0, 56.0, 49.0, 37.0);
 fn ceil_y(x: f32) -> f32 {
     let k = clamp(x / 86.0, 0.0, 15.999);
     let i = u32(k);
@@ -25,16 +25,16 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
     let p = uv * CANVAS;
     let width = f_param(0u);
-    // The posts stand at 138, 506, 868 and 1245; everything else is a beam.
-    var c = 138.0; var side = 1.0;
-    if (p.x > 322.0) { c = 506.0; side = -1.0; }
-    if (p.x > 687.0) { c = 868.0; side = 1.0; }
-    if (p.x > 1056.0) { c = 1245.0; side = -1.0; }
-    var along = p.y; var across = (p.x - c) / 51.0; var seed = c;
+    // The posts stand at 51, 477, 897 and 1327; everything else is a beam.
+    var c = 51.0; var side = 1.0;
+    if (p.x > 265.0) { c = 477.0; side = -1.0; }
+    if (p.x > 687.0) { c = 897.0; side = 1.0; }
+    if (p.x > 1115.0) { c = 1327.0; side = -1.0; }
+    var along = p.y; var across = (p.x - c) / 53.0; var seed = c;
     if (abs(across) > 1.0) {
         along = p.x;
-        let y = select(455.0 + 0.045 * abs(p.x - 688.0) * step(300.0, abs(p.x - 688.0)) * 0.4, 742.0, p.y > 600.0);
-        across = clamp((p.y - y) / 22.0, -1.0, 1.0);
+        let y = select(457.0, 796.0, p.y > 620.0);
+        across = clamp((p.y - y) / 26.0, -1.0, 1.0);
         side = select(1.0, -1.0, p.x > 688.0);
         seed = y;
     }

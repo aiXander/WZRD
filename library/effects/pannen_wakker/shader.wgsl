@@ -12,34 +12,34 @@ const CANVAS: vec2<f32> = vec2<f32>(1376.0, 768.0);
 const TAU: f32 = 6.2831853;
 
 fn head_of(p: vec2<f32>) -> u32 {
-    if (p.x < 500.0) { return 0u; }          // one-eyed head with the crossbar
-    if (p.x < 880.0) { return 1u; }          // striped-horn bull
+    if (p.x < 470.0) { return 0u; }          // one-eyed head with the crossbar
+    if (p.x < 924.0) { return 1u; }          // striped-horn bull
     return 2u;                               // long ears, open mouth
 }
 // Eye i of a head: centre.xy, radius; radius 0 = no such eye.
 fn eye_of(h: u32, i: u32) -> vec3<f32> {
-    if (h == 0u) { if (i == 0u) { return vec3<f32>(362.0, 311.0, 19.0); } return vec3<f32>(0.0); }
-    if (h == 1u) { if (i == 0u) { return vec3<f32>(640.0, 339.0, 16.0); } return vec3<f32>(697.0, 340.0, 16.0); }
-    if (i == 0u) { return vec3<f32>(973.0, 288.0, 12.0); }
-    return vec3<f32>(1006.0, 286.0, 15.0);
+    if (h == 0u) { if (i == 0u) { return vec3<f32>(302.0, 282.0, 23.0); } return vec3<f32>(0.0); }
+    if (h == 1u) { if (i == 0u) { return vec3<f32>(636.0, 319.0, 19.0); } return vec3<f32>(716.0, 319.0, 19.0); }
+    if (i == 0u) { return vec3<f32>(1025.0, 265.0, 14.0); }
+    return vec3<f32>(1074.0, 264.0, 17.0);
 }
 fn nose_of(h: u32) -> vec2<f32> {
-    if (h == 0u) { return vec2<f32>(360.0, 372.0); }
-    if (h == 1u) { return vec2<f32>(668.0, 385.0); }
-    return vec2<f32>(1002.0, 325.0);
+    if (h == 0u) { return vec2<f32>(299.0, 354.0); }
+    if (h == 1u) { return vec2<f32>(678.0, 379.0); }
+    return vec2<f32>(1066.0, 309.0);
 }
 // Mouth: centre.xy, half width, half height when fully open.
 fn mouth_of(h: u32) -> vec4<f32> {
-    if (h == 0u) { return vec4<f32>(360.0, 430.0, 34.0, 15.0); }
-    if (h == 1u) { return vec4<f32>(672.0, 462.0, 23.0, 14.0); }
-    return vec4<f32>(1004.0, 396.0, 31.0, 42.0);
+    if (h == 0u) { return vec4<f32>(296.0, 423.0, 40.0, 18.0); }
+    if (h == 1u) { return vec4<f32>(696.0, 468.0, 27.0, 16.0); }
+    return vec4<f32>(1059.0, 389.0, 36.0, 48.0);
 }
 // Horn / bar / ear i of a head, base then tip.
 fn limb_of(h: u32, i: u32) -> vec4<f32> {
-    if (h == 0u) { if (i == 0u) { return vec4<f32>(326.0, 282.0, 254.0, 282.0); } return vec4<f32>(391.0, 281.0, 460.0, 282.0); }
-    if (h == 1u) { if (i == 0u) { return vec4<f32>(624.0, 282.0, 531.0, 193.0); } return vec4<f32>(699.0, 288.0, 815.0, 235.0); }
-    if (i == 0u) { return vec4<f32>(980.0, 256.0, 976.0, 195.0); }
-    return vec4<f32>(1029.0, 256.0, 1033.0, 195.0);
+    if (h == 0u) { if (i == 0u) { return vec4<f32>(261.0, 245.0, 183.0, 246.0); } return vec4<f32>(341.0, 247.0, 428.0, 249.0); }
+    if (h == 1u) { if (i == 0u) { return vec4<f32>(623.0, 248.0, 514.0, 153.0); } return vec4<f32>(708.0, 260.0, 842.0, 194.0); }
+    if (i == 0u) { return vec4<f32>(1029.0, 229.0, 1028.0, 164.0); }
+    return vec4<f32>(1095.0, 228.0, 1096.0, 160.0);
 }
 // Nearest limb: (0 base .. 1 tip, distance from its axis in px, which limb).
 fn limb_at(h: u32, p: vec2<f32>) -> vec3<f32> {
@@ -111,7 +111,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
     // Horns, bar and ears: slow rings running out to the tips.
     let lb = limb_at(h, p);
-    if (lb.y < 20.0 && !(h == 2u && p.y > 252.0) && lb.x > 0.04) {
+    if (lb.y < 23.0 && !(h == 2u && p.y > 225.0) && lb.x > 0.04) {
         let ring = pow(0.5 + 0.5 * cos((lb.x * 3.5 - t * 0.8 - state.onset_low * 0.3) * TAU), 6.0);
         col += iris_a * ring * skin * (0.35 + 0.6 * state.audio_low);
     }

@@ -12,34 +12,34 @@ const CANVAS: vec2<f32> = vec2<f32>(1376.0, 768.0);
 const TAU: f32 = 6.2831853;
 
 fn head_of(p: vec2<f32>) -> u32 {
-    if (p.x < 500.0) { return 0u; }          // one-eyed head with the crossbar
-    if (p.x < 880.0) { return 1u; }          // striped-horn bull
+    if (p.x < 470.0) { return 0u; }          // one-eyed head with the crossbar
+    if (p.x < 924.0) { return 1u; }          // striped-horn bull
     return 2u;                               // long ears, open mouth
 }
 // Eye i of a head: centre.xy, radius; radius 0 = no such eye.
 fn eye_of(h: u32, i: u32) -> vec3<f32> {
-    if (h == 0u) { if (i == 0u) { return vec3<f32>(362.0, 311.0, 19.0); } return vec3<f32>(0.0); }
-    if (h == 1u) { if (i == 0u) { return vec3<f32>(640.0, 339.0, 16.0); } return vec3<f32>(697.0, 340.0, 16.0); }
-    if (i == 0u) { return vec3<f32>(973.0, 288.0, 12.0); }
-    return vec3<f32>(1006.0, 286.0, 15.0);
+    if (h == 0u) { if (i == 0u) { return vec3<f32>(302.0, 282.0, 23.0); } return vec3<f32>(0.0); }
+    if (h == 1u) { if (i == 0u) { return vec3<f32>(636.0, 319.0, 19.0); } return vec3<f32>(716.0, 319.0, 19.0); }
+    if (i == 0u) { return vec3<f32>(1025.0, 265.0, 14.0); }
+    return vec3<f32>(1074.0, 264.0, 17.0);
 }
 fn nose_of(h: u32) -> vec2<f32> {
-    if (h == 0u) { return vec2<f32>(360.0, 372.0); }
-    if (h == 1u) { return vec2<f32>(668.0, 385.0); }
-    return vec2<f32>(1002.0, 325.0);
+    if (h == 0u) { return vec2<f32>(299.0, 354.0); }
+    if (h == 1u) { return vec2<f32>(678.0, 379.0); }
+    return vec2<f32>(1066.0, 309.0);
 }
 // Mouth: centre.xy, half width, half height when fully open.
 fn mouth_of(h: u32) -> vec4<f32> {
-    if (h == 0u) { return vec4<f32>(360.0, 430.0, 34.0, 15.0); }
-    if (h == 1u) { return vec4<f32>(672.0, 462.0, 23.0, 14.0); }
-    return vec4<f32>(1004.0, 396.0, 31.0, 42.0);
+    if (h == 0u) { return vec4<f32>(296.0, 423.0, 40.0, 18.0); }
+    if (h == 1u) { return vec4<f32>(696.0, 468.0, 27.0, 16.0); }
+    return vec4<f32>(1059.0, 389.0, 36.0, 48.0);
 }
 // Horn / bar / ear i of a head, base then tip.
 fn limb_of(h: u32, i: u32) -> vec4<f32> {
-    if (h == 0u) { if (i == 0u) { return vec4<f32>(326.0, 282.0, 254.0, 282.0); } return vec4<f32>(391.0, 281.0, 460.0, 282.0); }
-    if (h == 1u) { if (i == 0u) { return vec4<f32>(624.0, 282.0, 531.0, 193.0); } return vec4<f32>(699.0, 288.0, 815.0, 235.0); }
-    if (i == 0u) { return vec4<f32>(980.0, 256.0, 976.0, 195.0); }
-    return vec4<f32>(1029.0, 256.0, 1033.0, 195.0);
+    if (h == 0u) { if (i == 0u) { return vec4<f32>(261.0, 245.0, 183.0, 246.0); } return vec4<f32>(341.0, 247.0, 428.0, 249.0); }
+    if (h == 1u) { if (i == 0u) { return vec4<f32>(623.0, 248.0, 514.0, 153.0); } return vec4<f32>(708.0, 260.0, 842.0, 194.0); }
+    if (i == 0u) { return vec4<f32>(1029.0, 229.0, 1028.0, 164.0); }
+    return vec4<f32>(1095.0, 228.0, 1096.0, 160.0);
 }
 // Nearest limb: (0 base .. 1 tip, distance from its axis in px, which limb).
 fn limb_at(h: u32, p: vec2<f32>) -> vec3<f32> {
@@ -79,12 +79,12 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let swap = smoothstep(-0.08, 0.08, sin(t * 0.21 + fh * 2.3));
 
     // Four regions of travel per flank, all on one clock, one band visible in each.
-    let qy = c.y / 130.0 + (vnoise(p * 0.03 + vec2<f32>(0.0, t * 0.2)) - 0.5) * 0.22;
-    let qx = abs(c.x) / 80.0;
+    let qy = c.y / 152.0 + (vnoise(p * 0.03 + vec2<f32>(0.0, t * 0.2)) - 0.5) * 0.22;
+    let qx = abs(c.x) / 94.0;
     let warp = vnoise(p * 0.055 + vec2<f32>(t * 0.15, fh * 11.0)) - 0.5;
     // Flank A: V bands running down the face. Flank B: rings running out from the nose.
     let va = qy * bands - qx * 0.9 - t * 0.55 + warp * 0.8;
-    let vb = length(vec2<f32>(c.x / 70.0, c.y / 105.0)) * bands * 1.25 - t * 0.42 + warp * 1.1;
+    let vb = length(vec2<f32>(c.x / 82.0, c.y / 123.0)) * bands * 1.25 - t * 0.42 + warp * 1.1;
     let wa = pow(0.5 + 0.5 * cos(va * TAU), mix(1.0, 5.0, contrast));
     let wb = pow(0.5 + 0.5 * cos(vb * TAU), mix(1.0, 5.0, contrast));
     let w = mix(mix(wa, wb, swap), mix(wb, wa, swap), side);
@@ -98,7 +98,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     var col = ground * mix(0.5, 0.08, contrast) * (0.3 + 1.6 * fine * fine) + band * w * (0.55 + 0.45 * cell);
 
     // A kick: a passing cloud runs over the whole face, darkening then flashing its rim.
-    let cp = c.y / 150.0 + c.x / 320.0;
+    let cp = c.y / 176.0 + c.x / 374.0;
     let front = (1.0 - state.onset_low) * 2.0 - 1.0;
     let cloud = exp(-pow((cp - front) / 0.16, 2.0)) * state.onset_low * kick;
     col = col * (1.0 - 0.7 * cloud) + vec3<f32>(0.7, 0.95, 1.0) * exp(-pow((cp - front - 0.22) / 0.06, 2.0)) * state.onset_low * kick;
@@ -113,7 +113,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
             centre = e.xy; r = e.z * 1.45;
         } else {
             let s = limb_of(h, i - 2u);
-            centre = mix(s.xy, s.zw, select(0.6, 0.42, h == 1u)); r = select(12.5, 15.0, h == 1u);
+            centre = mix(s.xy, s.zw, select(0.6, 0.42, h == 1u)); r = select(14.5, 17.5, h == 1u);
         }
         let d = length(p - centre) / (r * mix(0.55, 1.15, spots));
         if (d < 1.25 && spots > 0.0) {

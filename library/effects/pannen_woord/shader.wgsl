@@ -8,7 +8,7 @@
 const CANVAS: vec2<f32> = vec2<f32>(1376.0, 768.0);
 const TAU: f32 = 6.2831853;
 // Where the ceiling meets the curtain, every 86 px.
-const CEIL_Y = array<f32, 17>(80.0, 93.0, 107.0, 114.0, 119.0, 124.0, 128.0, 128.0, 126.0, 124.0, 121.0, 114.0, 107.0, 100.0, 90.0, 74.0, 58.0);
+const CEIL_Y = array<f32, 17>(34.0, 46.0, 55.0, 60.0, 65.0, 69.0, 73.0, 73.0, 73.0, 73.0, 73.0, 70.0, 65.0, 60.0, 56.0, 49.0, 37.0);
 fn ceil_y(x: f32) -> f32 {
     let k = clamp(x / 86.0, 0.0, 15.999);
     let i = u32(k);
@@ -507,8 +507,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let kick = f_param(8u) * state.onset_low;
     let p = uv * CANVAS;
     // The band the type fills, top to bottom.
-    var top = 5.0; var bot = ceil_y(p.x) - 5.0; var tall = 112.0;
-    if (band == 1u) { top = ceil_y(p.x) + 8.0; bot = 250.0; tall = 135.0; }
+    var top = 5.0; var bot = ceil_y(p.x) - 5.0; var tall = 62.0;
+    if (band == 1u) { top = ceil_y(p.x) + 8.0; bot = 222.0; tall = 141.0; }
     if (band == 2u) { top = 6.0; bot = 762.0; tall = 756.0; }
     let v = (p.y - top) / (bot - top);
     if (v <= 0.0 || v >= 1.0) { return vec4<f32>(0.0); }

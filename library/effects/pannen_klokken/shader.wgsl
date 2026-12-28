@@ -7,7 +7,7 @@
 const CANVAS: vec2<f32> = vec2<f32>(1376.0, 768.0);
 const TAU: f32 = 6.2831853;
 // Where the ceiling meets the curtain, every 86 px.
-const CEIL_Y = array<f32, 17>(80.0, 93.0, 107.0, 114.0, 119.0, 124.0, 128.0, 128.0, 126.0, 124.0, 121.0, 114.0, 107.0, 100.0, 90.0, 74.0, 58.0);
+const CEIL_Y = array<f32, 17>(34.0, 46.0, 55.0, 60.0, 65.0, 69.0, 73.0, 73.0, 73.0, 73.0, 73.0, 70.0, 65.0, 60.0, 56.0, 49.0, 37.0);
 fn ceil_y(x: f32) -> f32 {
     let k = clamp(x / 86.0, 0.0, 15.999);
     let i = u32(k);
@@ -15,7 +15,7 @@ fn ceil_y(x: f32) -> f32 {
 }
 // Eight rows, each a neighbour swap from the one before; the ninth would be the first again.
 const HUNT = array<u32, 32>(0u,1u,2u,3u, 1u,0u,3u,2u, 1u,3u,0u,2u, 3u,1u,2u,0u, 3u,2u,1u,0u, 2u,3u,0u,1u, 2u,0u,3u,1u, 0u,2u,1u,3u);
-const POST = array<f32, 4>(138.0, 506.0, 868.0, 1245.0);
+const POST = array<f32, 4>(51.0, 477.0, 897.0, 1327.0);
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
     let p = uv * CANVAS;
@@ -50,7 +50,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         let deep = max(oklch(0.52, 0.26, hue - 0.35), vec3<f32>(0.0));
         col += mix(deep, hot, tail * env) * post * below * env * (0.25 + 1.3 * tail);
         // The bell: a wide soft halo with a dark heart, opening above the post.
-        let o = vec2<f32>(p.x - c, (p.y - 90.0) * 1.35);
+        let o = vec2<f32>(p.x - c, (p.y - 60.0) * 1.35);
         let r = length(o) + wob;
         let w = reach * (0.35 + 0.65 * (1.0 - exp(-age * 2.2)));
         let halo = exp(-pow((r - w * 0.62) / (w * 0.42), 2.0)) * (1.0 - smoothstep(380.0, 470.0, p.y));

@@ -9,9 +9,9 @@
 const CANVAS: vec2<f32> = vec2<f32>(1376.0, 768.0);
 // Mouth: centre.xy, widest a word may be, tallest a letter may be.
 const MOUTH = array<vec4<f32>, 3>(
-    vec4<f32>(358.0, 436.0, 68.0, 44.0),     // one-eyed head with the crossbar
-    vec4<f32>(685.0, 458.0, 53.0, 40.0),     // striped-horn bull: on the chin
-    vec4<f32>(1008.0, 397.0, 72.0, 58.0));   // long ears, open muzzle
+    vec4<f32>(296.0, 429.0, 80.0, 52.0),     // one-eyed head with the crossbar
+    vec4<f32>(699.0, 463.0, 62.0, 47.0),     // striped-horn bull: on the chin
+    vec4<f32>(1062.0, 390.0, 84.0, 68.0));   // long ears, open muzzle
 // Per mouth: tilt (radians), how much the baseline curves (+ = smile).
 const POSE = array<vec2<f32>, 3>(vec2<f32>(-0.05, 0.10), vec2<f32>(0.09, -0.07), vec2<f32>(0.07, 0.13));
 
@@ -155,11 +155,11 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
     var p = uv * CANVAS;
     var h = 0u;
-    if (p.x >= 500.0) { h = 1u; }
-    if (p.x >= 880.0) { h = 2u; }
+    if (p.x >= 470.0) { h = 1u; }
+    if (p.x >= 924.0) { h = 2u; }
     let m = MOUTH[h];
     var q = p - m.xy + vec2<f32>(0.0, f_param(7u));
-    if (abs(q.x) > 100.0 || abs(q.y) > 90.0) { return vec4<f32>(0.0); }
+    if (abs(q.x) > 117.0 || abs(q.y) > 105.0) { return vec4<f32>(0.0); }
 
     let step = u32(slot(0u).x);
     let w = said(h, step);

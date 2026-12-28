@@ -7,13 +7,13 @@
 const CANVAS: vec2<f32> = vec2<f32>(1376.0, 768.0);
 const TAU: f32 = 6.2831853;
 // Where the ceiling meets the curtain, every 86 px.
-const CEIL_Y = array<f32, 17>(80.0, 93.0, 107.0, 114.0, 119.0, 124.0, 128.0, 128.0, 126.0, 124.0, 121.0, 114.0, 107.0, 100.0, 90.0, 74.0, 58.0);
+const CEIL_Y = array<f32, 17>(34.0, 46.0, 55.0, 60.0, 65.0, 69.0, 73.0, 73.0, 73.0, 73.0, 73.0, 70.0, 65.0, 60.0, 56.0, 49.0, 37.0);
 fn ceil_y(x: f32) -> f32 {
     let k = clamp(x / 86.0, 0.0, 15.999);
     let i = u32(k);
     return mix(CEIL_Y[i], CEIL_Y[i + 1u], fract(k));
 }
-const HEAD = array<vec3<f32>, 3>(vec3<f32>(358.0, 355.0, 0.0), vec3<f32>(676.0, 370.0, 1.0), vec3<f32>(1006.0, 330.0, 2.0));
+const HEAD = array<vec3<f32>, 3>(vec3<f32>(305.0, 338.0, 0.0), vec3<f32>(677.0, 350.0, 1.0), vec3<f32>(1060.0, 312.0, 2.0));
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
     let p = uv * CANVAS;
