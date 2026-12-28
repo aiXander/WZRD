@@ -1,0 +1,93 @@
+{
+  "audio": "built in: kicks flash the freshly written part",
+  "brief": "The scribbles on the glass and the leaded panes light up as if being written",
+  "description": "Light runs through the white marker lettering on the windows and through the lead of the small panes, with a soft colour halo round each stroke. write: share of the lettering lit behind the moving pen. halo: glow round the strokes. Windows, graffiti, lettering, leaded glass.",
+  "inputs": [
+    {
+      "default": 0.7,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "write",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "halo",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 6.28,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

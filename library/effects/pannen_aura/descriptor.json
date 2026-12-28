@@ -1,0 +1,109 @@
+{
+  "audio": "built in: bass pushes the halos out, kicks launch a ring",
+  "brief": "Wide grainy halos breathe out of the three heads, ember to pink to deep blue",
+  "description": "Each mask burns a broad, grainy aura into the room around it: a dark core, ember red, pink, lilac and deep blue rolling outward, merging where two auras meet. reach: how far. warp: how ragged. order: 0 all together, 1 the heads take turns. Halo, thermal, heat, glow, ambient.",
+  "inputs": [
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "reach",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.8,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "warp",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "order",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 6.28,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

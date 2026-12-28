@@ -55,6 +55,21 @@
         "satinDrape",
         "filmGrain"
       ]
+    },
+    {
+      "name": "Club Oude Jaar",
+      "effects": [
+        "pannen_woord",
+        "pannen_dakpan",
+        "pannen_spiraal",
+        "pannen_klokken",
+        "pannen_aura",
+        "pannen_spiegelbol",
+        "pannen_vuurwerk",
+        "pannen_bloemen",
+        "pannen_ramen",
+        "pannen_stil"
+      ]
     }
   ]
 }

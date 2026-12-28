@@ -1,0 +1,97 @@
+{
+  "audio": "runs on the tempo; bass widens the halos",
+  "brief": "Four window posts ring like tower bells, light pulled up the rope into the ceiling",
+  "description": "Change ringing for the old year: the bay window's four posts are bell ropes. One is pulled per beat, in plain hunt (every round two neighbours swap places, eight rounds before the order returns) with the ringers' one-beat breath after every second round. Light climbs the post and opens as a wide halo on curtain and ceiling. reach: halo size. ring: how long a bell sounds. Best on woodwork, curtain and ceiling as one surface.",
+  "inputs": [
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0.25,
+      "name": "pace",
+      "step": 0.25,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "ring",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "reach",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 6.28,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "spread",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

@@ -1,0 +1,101 @@
+{
+  "audio": "built in: kicks flare a third of the facets, highs glitter",
+  "brief": "A mirror ball turns: soft patches of light sail over ceiling, masks and frames",
+  "description": "A mirror ball hung in front of the bay window. Its facets throw soft patches that sail in curves across the whole room, bigger and slower toward the edges; the masks catch them out of step because they hang nearer. facets: how many. soft: patch edge. colours: white to coloured gels. Disco ball, mirror ball, party.",
+  "inputs": [
+    {
+      "default": 11,
+      "max": 30,
+      "min": 5,
+      "name": "facets",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "soft",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.85,
+      "max": 1,
+      "min": 0,
+      "name": "colours",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 6.28,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

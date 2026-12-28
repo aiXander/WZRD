@@ -1,0 +1,119 @@
+{
+  "audio": "built in: each kick sends a bright wave across the tiles",
+  "brief": "The Pannenhuis logo as an endless roof of glazed tiles, light rolling over them",
+  "description": "The logo's own tile shape (18 roof tiles) as a roof that never ends, each tile a rounded glazed half pipe. mode: Glaze = light and colour roll over the roof in waves; Lay = tiles slide into place row by row, then leave; Logo = the 6 x 3 emblem repeated along the ceiling, tiles taking turns. size: tile size. glaze: how much colour. Roof tiles, scales, logo, pannen, dakpannen.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Glaze",
+          "Lay",
+          "Logo"
+        ]
+      }
+    },
+    {
+      "default": 0.3,
+      "max": 1,
+      "min": 0.08,
+      "name": "size",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.8,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.8,
+      "max": 1,
+      "min": 0,
+      "name": "glaze",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 6.28,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.8,
+      "max": 1,
+      "min": 0,
+      "name": "round",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

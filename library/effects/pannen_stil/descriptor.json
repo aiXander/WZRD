@@ -1,0 +1,15 @@
+{
+  "audio": "none",
+  "brief": "A rest: no light, so a row on auto-play sits this scene out",
+  "description": "Deliberately black. A tile for rows on auto-play: the row stays silent for one turn and keeps in step with the other rows. Rest, pause, silence, black, empty.",
+  "inputs": [
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}
