@@ -31,7 +31,7 @@ import {
   toggleBlackout,
 } from './actions';
 import { clipsByLayer } from './clips';
-import { clearSlotSelection, cursorTile, cutCursorTile, deckShortcut, gridFocused, layerRow, nthTile, rowLayer, stepCursor, stepCursorRow, trackGridFocus, type CursorTile } from './decks';
+import { clearSlotSelection, cursorTile, cutCursorTile, deckShortcut, gridFocused, layerRow, nthTile, rowLayer, stepCursor, stepCursorRow, trackGridFocus, undoRemoveSlots, type CursorTile } from './decks';
 import { redo, undo } from './history';
 import { flushScene } from './sceneCommit';
 import { useStore, type Route } from './store';
@@ -113,6 +113,8 @@ export function useShortcuts() {
           // ⌘Z / ⇧⌘Z = undo / redo the last draft edit (history.ts). Draft only:
           // the wall changes on TAKE or a fire, never here. Typing fields keep their own.
           e.preventDefault();
+          // A tile removed from the deck since comes back first (decks.ts).
+          if (!e.shiftKey && undoRemoveSlots()) return;
           const done = e.shiftKey ? redo() : undo();
           if (!done) st.toast(e.shiftKey ? 'Nothing to redo' : 'Nothing to undo in the draft', 'info', { ms: 1500 });
           else if (st.aim === 'wall') st.toast('Undo changed the draft (your cues), not the wall', 'info', { ms: 2500 });

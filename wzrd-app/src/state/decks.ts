@@ -64,6 +64,7 @@ import {
 } from './clips';
 import { UNASSIGNED, fileRow, knownRows, layerRow, normalizeRows, rowLayer, type Autopilot, type Hold, type RowInfo } from './deckRows';
 import { CANVAS_TARGET, PLAIN_CLIP, findLayerOrStage, groupTarget, layersAndStages, needsClip, parseScene, prettify, sceneIds, targetOfSelect, type Layer } from './scene';
+import { newestEntryId } from './history';
 import { reshare } from './reshare';
 import { commitOnLeg, commitSceneMutation, settleCommits } from './sceneCommit';
 import { legOf, useStore } from './store';
@@ -458,7 +459,7 @@ let prunedFor: string | null = null;
  *  holds any more. A removed tile, layer or deck leaves its own behind and nothing else
  *  clears them. Held: an id in either leg (layer, chain stage, master effect), a generator
  *  slot in any deck (`gen_<id>` keeps a slot's knobs between plays), a dormant row. Only
- *  at open, when no Undo toast or ⌘Z can still want one back. */
+ *  at open, when no ⌘Z can still want one back. */
 async function pruneOverrides() {
   const st = useStore.getState();
   const { doc, project } = useDecks.getState();
@@ -1511,25 +1512,37 @@ export function removeSlot(path: string) {
   return removeSlots([path]);
 }
 
-/** Take slots off the active deck (✕, ⌘⌫, ⌘X), with an Undo toast that puts
- *  them back where they were. Undo restores the deck only: what was playing on
- *  DESIGN stays stopped (⌘Z brings that back). */
-async function removeSlots(paths: string[], verb = 'Removed') {
-  const st = useStore.getState();
+type Gone = { row: string; at: number; slot: NonNullable<Slot> }[];
+
+/** What ✕, ⌫, ⌘⌫ and ⌘X took off a deck, newest last, for ⌘Z. `entry` = the draft
+ *  history's newest entry then, so ⌘Z takes tiles and draft edits back in order. */
+let removed: { project: string | null; deck: string; gone: Gone; entry: number }[] = [];
+const MAX_REMOVED = 40;
+
+/** Take slots off the active deck (✕, ⌫, ⌘⌫, ⌘X). Silent (a popup per removed tile
+ *  covered the grid): ⌘Z puts them back. */
+async function removeSlots(paths: string[]) {
   const taken = await takeSlots(paths);
   if (!taken?.ok) return false;
-  const { name, gone, onWall } = taken;
-  const what = gone.length === 1 ? (gone[0].slot.generator ? 'generator' : 'clip') : `${gone.length} clips`;
-  const wall = onWall
-    ? ` ${onWall === 1 && gone.length === 1 ? 'It is' : onWall === 1 ? 'One is' : `${onWall} are`} still on the wall: an OFF DECK tile to stop it from.`
-    : '';
-  st.toast(`${verb} ${what} from ${name}.${wall}`, 'info', {
-    action: { label: 'Undo', run: () => void restoreSlots(name, gone) },
-  });
+  removed.push({ project: useDecks.getState().project, deck: taken.name, gone: taken.gone, entry: newestEntryId() });
+  removed = removed.slice(-MAX_REMOVED);
   return true;
 }
 
-/** Take slots off the active deck with no toast, for a caller that offers its own
+/** ⌘Z: the last removed tiles back where they were, if no draft edit still applied is
+ *  newer and their deck is on show. The deck only: a cue the removal stopped is the
+ *  draft's next ⌘Z. False = nothing here to undo. */
+export function undoRemoveSlots(): boolean {
+  const { project, doc } = useDecks.getState();
+  removed = removed.filter((r) => r.project === project);
+  const last = removed.at(-1);
+  if (!last || newestEntryId() > last.entry || activeDeck(doc)?.name !== last.deck) return false;
+  removed.pop();
+  void restoreSlots(last.deck, last.gone);
+  return true;
+}
+
+/** Take slots off the active deck outside ⌘Z, for a caller that offers its own
  *  undo (Delete from disk): resolves to the function that puts them back, or null. */
 export async function dropSlots(paths: string[]): Promise<(() => Promise<unknown>) | null> {
   const taken = await takeSlots(paths);
@@ -1539,11 +1552,10 @@ export async function dropSlots(paths: string[]): Promise<(() => Promise<unknown
 /** The shared half of `removeSlots` / `dropSlots`: stop what DESIGN plays from
  *  these slots and take them off the active deck. */
 async function takeSlots(paths: string[]) {
-  const st = useStore.getState();
   const deck = activeDeck(useDecks.getState().doc);
   if (!deck) return null;
   const want = new Set(paths);
-  const gone: { row: string; at: number; slot: NonNullable<Slot> }[] = [];
+  const gone: Gone = [];
   for (const [row, slots] of Object.entries(deck.rows)) {
     slots.forEach((s, at) => s && want.has(s.path) && gone.push({ row, at, slot: structuredClone(s) }));
   }
@@ -1552,8 +1564,6 @@ async function takeSlots(paths: string[]) {
     const layer = rowLayer(g.row);
     if (layer) stopSlot(layer, g.slot.path, true);
   }
-  const live = playedPaths(st.liveSceneJson);
-  const onWall = gone.filter((g) => live.has(g.slot.path)).length;
   const name = deck.name;
   const ok = await editDecks((d) => {
     const k = d.decks.find((x) => x.name === name);
@@ -1562,12 +1572,12 @@ async function takeSlots(paths: string[]) {
     trimRows(k);
   });
   useDecks.setState((s) => ({ selected: s.selected.filter((p) => !want.has(p)) }));
-  return { ok, name, gone, onWall };
+  return { ok, name, gone };
 }
 
 /** Undo of `removeSlots`: each slot back in its row and column, unless the
  *  deck holds it again by now. */
-function restoreSlots(deckName: string, gone: { row: string; at: number; slot: NonNullable<Slot> }[]) {
+function restoreSlots(deckName: string, gone: Gone) {
   return editDecks((d) => {
     const deck = d.decks.find((x) => x.name === deckName);
     if (!deck) return;
@@ -1780,7 +1790,7 @@ function firstTile(deck: Deck): { row: string; at: number } | null {
   return null;
 }
 
-/** ⌫ on the grid: the cursor's tile off the deck (Undo toast), the cursor moving on
+/** ⌫ on the grid: the cursor's tile off the deck (⌘Z restores it), the cursor moving on
  *  to the next tile of its row (or the one before, at its end). */
 export async function cutCursorTile(): Promise<boolean> {
   const t = cursorTile();
@@ -1809,7 +1819,7 @@ function copySelected(cut: boolean) {
   const clips = deckClips(useDecks.getState().selected);
   if (!clips.length) return;
   clipboard = clips.map((c) => ({ row: c.row, slot: structuredClone(c.slot), cut }));
-  if (cut) void removeSlots(clips.map((c) => c.slot.path), 'Cut');
+  if (cut) void removeSlots(clips.map((c) => c.slot.path));
   else toast(`Copied ${clipsWord(clips.length)} — ⌘V pastes into any deck`, 'info');
 }
 

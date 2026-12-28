@@ -111,7 +111,7 @@ A stored `wzrd.route` of `design` / `live` (the two rooms Show replaced) or `ali
 
 **A tile has two click zones** (`ClipGrid.tsx::cueZone`, `Zones`): top ~72 % = FIRE (on a tile the wall plays already: **RETRIGGER**, a `clip.transport` seek back to its in point on the wall, never a stop; a generator only takes the aim), bottom ~28 % (`CUE_SHARE`) or ⌥ anywhere = CUE. **Stopping lives only on the row header's ■ / M, on the aimed leg** (on the cue: a stop cued, TAKE fades it out): a tile stop that always hit the wall stopped live clips while the operator was building a cue, and an aim-aware one would make the same zone fire the wall on one tile and edit the draft on the next. A retrigger tells the row auto-pilot (`rowAutopilot.ts::autopilotRetriggered`), or the jump back reads as a finished loop and it steps on. **The cue strip never removes:** on a tile the draft doesn't play it plays it there (in place of the row's last cue); on one it plays already (a cue, or the LIVE tile the draft mirrors) it only aims the cue at that row's layer, so you edit it on PREVIEW and TAKE it (`actions.ts::cueSlot`). A cue goes with the row header's ■ while aimed at the cue, or CLEAR. Hover paints the zones (red edge + FIRE, only the edge on a tile the wall plays already; cyan CUE / EDIT CUE strip). Marks: **cyan ring + CUED** = the draft plays it and the wall doesn't (a fire lands on both legs, so a fired tile is not "cued"); **red top bar + LIVE** = on the wall; **white outline** = the tile cursor. An OFF DECK tile has the same two zones (its strip, too, only aims). Firing one row while others are cued fires only that row; its mirror keeps the draft "the wall + your cues".
 
-**Triage by keys** (show-room D11): ←/→ walk the cursor's row and cue each tile (one cue replaces the last, same row; a tile the draft plays already only takes the aim, as the strip does), ⏎ fires it, ⌫ cuts it from the deck (Undo toast) and the cursor moves on, ↑/↓ change row and aim its layer, 1–9 / ⌥1–9 fire / cue slot N of the row, ⇧T clears what's left. The cursor is `useDecks.cursor` (`decks.ts` "the tile cursor": `stepCursor`, `stepCursorRow`, `nthTile`, `cutCursorTile`), the same one agents read as "this one". **Plain ⌫ acts on the deck only while the last press landed in the grid** (`gridFocused`), so it never deletes from a text field or the FX stack; **⏎ fires the cursor tile from anywhere but a focused button / link / switch** (eyes on the stage: ←/→ then ⏎). **Aiming a layer moves the cursor to its row** (header click, the stage, "lit by"; same column, `decks.ts::cursorFollowsAim`), so 1–9 / ←→ / ⏎ act on the row that's highlighted. Cutting a cued tile stops it on the draft, which can leave a stop cued for that row (CLEAR drops it).
+**Triage by keys** (show-room D11): ←/→ walk the cursor's row and cue each tile (one cue replaces the last, same row; a tile the draft plays already only takes the aim, as the strip does), ⏎ fires it, ⌫ cuts it from the deck (⌘Z restores it) and the cursor moves on, ↑/↓ change row and aim its layer, 1–9 / ⌥1–9 fire / cue slot N of the row, ⇧T clears what's left. The cursor is `useDecks.cursor` (`decks.ts` "the tile cursor": `stepCursor`, `stepCursorRow`, `nthTile`, `cutCursorTile`), the same one agents read as "this one". **Plain ⌫ acts on the deck only while the last press landed in the grid** (`gridFocused`), so it never deletes from a text field or the FX stack; **⏎ fires the cursor tile from anywhere but a focused button / link / switch** (eyes on the stage: ←/→ then ⏎). **Aiming a layer moves the cursor to its row** (header click, the stage, "lit by"; same column, `decks.ts::cursorFollowsAim`), so 1–9 / ←→ / ⏎ act on the row that's highlighted. Cutting a cued tile stops it on the draft, which can leave a stop cued for that row (CLEAR drops it).
 
 **Wall dial tweaks are saved** (decision 10, `actions.ts::pin` → `saveWallDial`): a scalar on the wall plays as a pin (zero rebuild) and its value is written into the draft's scene (throttled `commitDraftMutation`), so it reaches `scene.json`; releasing it puts the draft back to the wall's scene value. A modulated dial stays a pin (writing a number would drop its driver); mixer `@` keys keep the design-pin mirror. **TAKE arming folds pins into values** (`legKey`: each leg's scene with its dial pins applied, plus its non-neutral `@` overrides, numbers rounded to 5 decimals because the engine echoes pins as f32): a wall pin and the same value saved in the draft are equal, so riding a wall fader never arms TAKE. At TAKE the live scene takes the value and the pin clears (design has no pin).
 
@@ -479,7 +479,7 @@ another show's folder plays without a copy. One deck is shown at a time;
   `decks.ts::tidy`; the engine's knob overrides in `session.json` for an id nothing holds
   (in neither leg, no generator slot `gen_<id>`, no dormant row) are cleared once per show
   open (`decks.ts::pruneOverrides`). Trap: prune overrides only at open and only with both
-  legs' scenes read; mid-session an Undo toast or ⌘Z can still bring the tile or layer back,
+  legs' scenes read; mid-session ⌘Z can still bring the tile or layer back,
   and a leg not read yet makes the wall's layers look gone.
 - **Selection + clipboard, Finder-style** (`decks.ts`, "selection + clipboard"):
   ⌘/ctrl-click toggles a tile into the selection, ⇧-click selects from the cursor tile to
@@ -496,8 +496,10 @@ another show's folder plays without a copy. One deck is shown at a time;
   skipped with a toast (cut + paste moves it); a copied generator gets a fresh
   `generator:<id>` (sharing the path would link both slots' dials through
   `mirrorGenerators`), a cut one keeps its own. ✕, ⌘X and ⌘⌫ all go through
-  `removeSlots`, whose toast Undo puts the slots back in their columns (deck only:
-  a clip it stopped stays stopped until ⌘Z). Decks are still outside `history.ts`.
+  `removeSlots`, silent on purpose (Xander, 2026-12-28: no popup per removed tile). **⌘Z**
+  puts the slots back in their columns (`undoRemoveSlots`, only while their deck is on show),
+  in order with the draft's edits; a cue the removal stopped is the next ⌘Z. No redo; other
+  deck edits have no undo, decks are outside `history.ts`.
 - **Tile kinds at a glance** (`components/tileKind.ts`, shared with the FX stack's source line;
   every kind has a mark since 2026-11-20, when Xander couldn't tell an effect tile from a clip): a
   clip has a grey **CLIP** chip and ▶ in its caption; a
@@ -596,7 +598,7 @@ another show's folder plays without a copy. One deck is shown at a time;
   preselected whenever the .mp4 exists; a .mov already gone drops its ".mov only" choice for a
   note. One click, no second confirm, because it's
   the 30-min soft delete with an Undo that restores the files *and* the tile (`dropSlots` =
-  `removeSlots` without its toast). **Trap:** `/api/library/delete` expands to the render's
+  `removeSlots` outside ⌘Z). **Trap:** `/api/library/delete` expands to the render's
   same-stem siblings by default (a .mov takes its .mp4 along), so anything that must delete
   exactly what it showed passes `siblings: false` (`softDelete(..., { siblings: false })`).
   Studio opens the same dialog on its selection (⇧⌫, or **Delete from disk…** in the
@@ -1441,7 +1443,7 @@ F (hold) flash · Z freeze · Tab tap · `` ` `` bar line · ←/→ walk the ro
 grid; ⌫ elsewhere deletes the aimed layer, on a cue only) · ↑/↓ previous / next row (aims its layer) · ⌘N + New layer ·
 1–9 fire / ⌥1–9 cue slot N of the row · P update the cursor tile's thumbnail · M ■ stop the aimed row (its leg, faded over CLIP) · [ ]
 its opacity · ⌘S save the draft (inside the Code window: save the open file) · ⌘Z /
-⇧⌘Z undo / redo a draft edit · Esc: help, deck selection, then the
+⇧⌘Z undo / redo a draft edit (⌘Z also restores removed deck tiles) · Esc: help, deck selection, then the
 selection (with a popover open, Esc only closes it) · ⌘0 Studio · ⌘1 Show (⌘2 too) · ⌘3 Align · ⌘4 Debug · ? help. **Held keys don't repeat** except ←→↑↓ and [ ] (a held B flickered blackout, a held ⌫ deleted layer after layer). Window key handlers check `ui/typingTarget.ts::isTypingTarget` + `modalOpen()`; Align's arrow nudges also stand down under a popover or with ⌘/⌃/⌥ held. Studio has its own
 single keys (see "Studio + the hub"); none of the above fire there.
 **While a modal or lightbox is open nothing here fires** (not even ⌘0–4;

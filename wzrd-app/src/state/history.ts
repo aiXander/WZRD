@@ -402,6 +402,6 @@ function same(x: unknown, y: unknown): boolean {
   return JSON.stringify(x) === JSON.stringify(y);
 }
 
-/** Id of the newest applied entry (0 = none): lets a toast's Undo check that its
- *  edit is still the one ⌘Z would take back. */
+/** Id of the newest applied entry (0 = none): lets another undo (a toast's, the deck's
+ *  removed tiles) check whether its edit is still the one ⌘Z would take back. */
 export const newestEntryId = (): number => past.at(-1)?.id ?? 0;

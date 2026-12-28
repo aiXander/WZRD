@@ -551,7 +551,7 @@ export function HelpOverlay() {
     ['Enter', 'Fire the tile under the cursor on the wall'],
     ['P', 'Update the cursor tile’s thumbnail: this frame of its layer, alone (also on its right-click)'],
     ['U', 'Update the thumbnail of the tile the aimed row plays now (wall first, else the draft)'],
-    ['⌫', 'Cut the cursor’s tile from the deck (after a click on the deck; Undo in the toast)'],
+    ['⌫', 'Cut the cursor’s tile from the deck (after a click on the deck; ⌘Z restores it)'],
     ['↑ ↓', 'Previous / next row (aims its layer)'],
     ['1 – 9', 'Fire slot N of the row'],
     ['⌥1 – ⌥9', 'Cue slot N of the row'],
@@ -564,7 +564,7 @@ export function HelpOverlay() {
     ['⇧/⌘-click', 'Deck clips: add to / remove from the selection'],
     ['⌘A', 'Select every clip in the deck (after a click on the deck)'],
     ['⌘C ⌘X ⌘V', 'Copy / cut / paste clips (into any deck, after the last clicked one)'],
-    ['⌘⌫', 'Remove the selected clips from the deck (Undo in the toast)'],
+    ['⌘⌫', 'Remove the selected clips from the deck (⌘Z restores them)'],
   ];
   return (
     <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center animate-in" onClick={() => setShow(false)}>
