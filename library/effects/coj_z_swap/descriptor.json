@@ -1,0 +1,79 @@
+{
+  "audio": "line (any slow driver)",
+  "brief": "One level line: above it the heads are lit, below it the posts",
+  "description": "A single height across the bay decides what is lit: heads above the line, the four posts below it, never both. line = by hand, 0 only posts, 1 only heads; auto = the line moves to another height every two beats, in one eased move (0 = only the hand); slope tilts it. No kick reaction: the line is the instrument. Two flat colours. Minimal, figure and ground, level. Made for the pannenhuis-masks show, for the whole room.",
+  "inputs": [
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "line",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "auto",
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 0.4,
+      "min": -0.4,
+      "name": "slope",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ff3d94",
+      "name": "heads",
+      "type": "color"
+    },
+    {
+      "default": "#ffc21a",
+      "name": "posts",
+      "type": "color"
+    }
+  ]
+}
