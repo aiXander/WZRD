@@ -1,0 +1,80 @@
+{
+  "audio": "level (audio.band low: the horns become a level meter)",
+  "brief": "The horns count: white rings light one by one, the tips turn red",
+  "description": "Counts on the real white rings between the black tape of the bull's horns, six left and four right. level = by hand, 0 empty to 1 full; auto = counts one ring a beat for two bars, flashes and drops (0 = only the hand). tips = how much of the end takes the second colour. Minimal, counter, level meter, VU. Made for the pannenhuis-masks show (canvas positions), on the Face 2 row.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "level",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "auto",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0.34,
+      "max": 1,
+      "min": 0,
+      "name": "tips",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "ring",
+      "type": "color"
+    },
+    {
+      "default": "#ff2a1c",
+      "name": "tip",
+      "type": "color"
+    }
+  ]
+}

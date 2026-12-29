@@ -1,0 +1,85 @@
+{
+  "audio": "open (audio.band or onset low)",
+  "brief": "A slit of light on each of the four posts opens like a door, then slams",
+  "description": "Each white post holds one upright slit of light. open = by hand, slit to full post; auto = they swing open slowly one after the other and slam shut on the beat (0 = only the hand); slit = how thin they rest; hinge = opens from the middle (0) or from one side like a real door (1). Minimal, light art, lit plane. Made for the pannenhuis-masks show, on the Woodwork row.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "open",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "auto",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 9,
+      "max": 40,
+      "min": 0,
+      "name": "slit",
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "hinge",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "light",
+      "type": "color"
+    }
+  ]
+}

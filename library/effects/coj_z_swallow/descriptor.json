@@ -1,0 +1,90 @@
+{
+  "audio": "open (audio.band low), or pull on a slow driver",
+  "brief": "Thick rings fall into the big open mouth, or come out of it",
+  "description": "The real edge of the right head's mouth, repeated smaller and smaller into the throat. pull = speed and direction, positive swallows, negative shouts (integrated, no jumps); rings = how many; thick = light against dark; open = how wide the mouth is. Two flat colours, one in every three rings takes the second. Minimal, tunnel, op art. Made for the pannenhuis-masks show, on the Face 3 row.",
+  "inputs": [
+    {
+      "default": 0.6,
+      "integrate": true,
+      "max": 3,
+      "min": -3,
+      "name": "pull",
+      "type": "float"
+    },
+    {
+      "default": 3,
+      "max": 7,
+      "min": 1,
+      "name": "rings",
+      "type": "float",
+      "ui": {
+        "curve": 1.5
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 0.9,
+      "min": 0.1,
+      "name": "thick",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "open",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "ring",
+      "type": "color"
+    },
+    {
+      "default": "#ff2a1c",
+      "name": "third",
+      "type": "color"
+    }
+  ]
+}

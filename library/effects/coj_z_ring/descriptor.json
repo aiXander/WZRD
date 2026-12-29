@@ -1,0 +1,110 @@
+{
+  "audio": "reach (audio.onset with range 0 to 1), gain",
+  "brief": "One thick ring leaves a mouth and crosses the whole room",
+  "description": "A single hard ring of light grows out of one mouth over heads, posts, curtain and ceiling. reach = by hand, 0 in the mouth to 1 past the corners; auto = one ring every bar, the three heads take turns (0 = only the hand); from = which mouth in hand mode; thick = its width, thinner as it travels. Left yellow, middle red, right white when mix is up, else all in the first colour. Minimal, sonar, shout, shockwave. For the whole room.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "reach",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "auto",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 2,
+      "min": 0,
+      "name": "from",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Left",
+          "Middle",
+          "Right"
+        ]
+      }
+    },
+    {
+      "default": 26,
+      "max": 80,
+      "min": 8,
+      "name": "thick",
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "mix",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "colour",
+      "type": "color"
+    },
+    {
+      "default": "#ffd400",
+      "name": "left",
+      "type": "color"
+    },
+    {
+      "default": "#ff2a1c",
+      "name": "middle",
+      "type": "color"
+    }
+  ]
+}

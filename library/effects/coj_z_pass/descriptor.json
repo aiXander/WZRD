@@ -1,0 +1,90 @@
+{
+  "audio": "who (a stepped or random clock), gain on a kick",
+  "brief": "One flat colour is handed from head to head, with a slanted cut",
+  "description": "One window of flat light, exactly one head wide, slides over the three heads. who = by hand, 0 left, 0.5 middle, 1 right; auto = passes on every \"every\" beats, left middle right middle, and on the last beat of four bars all three light together; slant = angle of the cut. Eyes and mouth stay black when holes is up. Minimal, colour field, spotlight. Made for the pannenhuis-masks show, on the Faces row.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "who",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "auto",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 8,
+      "min": 1,
+      "name": "every",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0.45,
+      "max": 1.2,
+      "min": -1.2,
+      "name": "slant",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "holes",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ff2a1c",
+      "name": "colour",
+      "type": "color"
+    }
+  ]
+}
