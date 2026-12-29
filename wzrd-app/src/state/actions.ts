@@ -1978,17 +1978,23 @@ export function bakeDesignPins(): string | null {
 // ---------- tempo ----------
 
 const taps: number[] = [];
+/** A tap sets the tempo and where the beat falls: a line through the taps' times
+ *  evens out the hand, its slope is the beat and its end the beat just tapped.
+ *  Beat-synced clips (`ClipSettings.beats`) follow both. */
 export function tapTempo() {
   const now = performance.now();
   if (taps.length && now - taps[taps.length - 1] > 2000) taps.length = 0;
   taps.push(now);
   if (taps.length > 8) taps.shift();
   if (taps.length < 3) return;
-  const iv = (taps[taps.length - 1] - taps[0]) / (taps.length - 1);
-  setBpm(Math.round((60000 / iv) * 10) / 10);
+  const last = taps.length - 1;
+  const mean = taps.reduce((a, t) => a + t, 0) / taps.length;
+  const beatMs = taps.reduce((a, t, i) => a + (i - last / 2) * (t - mean), 0) / taps.reduce((a, _, i) => a + (i - last / 2) ** 2, 0);
+  setBpm(Math.round((60000 / beatMs) * 10) / 10, mean + (beatMs * last) / 2);
 }
 
-export function setBpm(bpm: number) {
+/** `beatAt` (on `performance.now()`'s clock): a moment that was a beat, from the taps. */
+export function setBpm(bpm: number, beatAt?: number) {
   const b = Math.min(400, Math.max(20, bpm));
   const st = useStore.getState();
   if (st.transport) {
@@ -1998,7 +2004,7 @@ export function setBpm(bpm: number) {
     });
   }
   throttled('bpm', 60, () => {
-    transportSet({ bpm: b }).catch(warn('transport.set'));
+    transportSet({ bpm: b, ...(beatAt != null && { beatAgoMs: performance.now() - beatAt }) }).catch(warn('transport.set'));
   });
   // scene.json is what a cold boot reads — persist the tempo there too
   // (design leg; live already has it from transport.set). A draft commit, so a

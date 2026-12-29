@@ -352,16 +352,17 @@ export const sceneGetState = (leg?: 'live' | 'design') =>
   });
 /**
  * Live tempo + downbeat. Tempo changes keep the beat grid continuous;
+ * `beatAgoMs` (a tap) puts the nearest beat that long ago;
  * `resync` puts a bar line at "now"; `sync` snaps design's clock onto live's.
  * Omit `leg` to move both legs together. One lane: tempo moves collapse into
  * the newest, a resync / sync keeps its place between them.
  */
-export const transportSet = (opts: { bpm?: number; resync?: boolean; sync?: boolean; leg?: LegName }) => {
-  const tempoOnly = opts.bpm != null && !opts.resync && !opts.sync;
+export const transportSet = (opts: { bpm?: number; beatAgoMs?: number; resync?: boolean; sync?: boolean; leg?: LegName }) => {
+  const tempoOnly = opts.bpm != null && opts.beatAgoMs == null && !opts.resync && !opts.sync;
   return serial<unknown>(
     'transport',
     'transport_set',
-    { bpm: opts.bpm ?? null, resync: opts.resync ?? false, sync: opts.sync ?? false, leg: opts.leg ?? null },
+    { bpm: opts.bpm ?? null, beatAgoMs: opts.beatAgoMs ?? null, resync: opts.resync ?? false, sync: opts.sync ?? false, leg: opts.leg ?? null },
     tempoOnly ? `bpm:${opts.leg ?? 'both'}` : null
   );
 };

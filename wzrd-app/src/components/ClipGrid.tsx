@@ -812,7 +812,7 @@ const SlotTile = memo(function SlotTile({
   const dialItems = useDialItems(generator, () =>
     void makeSettingsDefault(generator!, { layer: { id: generatorLayerId(slot.path), params: slot.params ?? {} }, leg: controlLeg() }),
   );
-  const speed = slot.settings?.rate;
+  const { rate: speed, beats } = slot.settings ?? {};
   const title = (slot.new ? 'NEW: an agent filed this, not played yet\n' : '') + issues.map((i) => `⚠ ${issueLine(i)}\n`).join('') + tileTitle({ name, generator, effectGone, info, pack, file, conversion, cued, onDraft, onLive, target });
   return (
     <>
@@ -902,9 +902,10 @@ const SlotTile = memo(function SlotTile({
         <span className="absolute bottom-[3px] right-[3px] num text-[8px] font-bold px-1 rounded-sm bg-black/70 text-fg2 animate-pulse">{baking}…</span>
       )}
       <LegMarks cued={cued} onLive={onLive} lead={<AutoToggle slot={slot} />}>
-        {speed != null && speed !== 1 && (
-          <span className="num px-1 rounded-sm bg-black/70 text-fg2 tracking-normal">
-            {speed < 0 ? '◀' : ''}×{Math.abs(speed).toFixed(Math.abs(speed) % 1 ? 2 : 0)}
+        {(beats || (speed != null && speed !== 1)) && (
+          <span className="num px-1 rounded-sm bg-black/70 text-fg2 tracking-normal" title={beats ? `Beat sync: one loop is ${beats} beats` : undefined}>
+            {(speed ?? 1) < 0 ? '◀' : ''}
+            {beats ? `♩${beats}` : `×${Math.abs(speed!).toFixed(Math.abs(speed!) % 1 ? 2 : 0)}`}
           </span>
         )}
       </LegMarks>

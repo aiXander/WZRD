@@ -535,6 +535,11 @@ another show's folder plays without a copy. One deck is shown at a time;
   the tile included, closes it. Without that column it hangs off the tile.
   **Blend** (`mirror_blend`) appears beside Zoom, sharing its row, only while the
   clip mirrors (its own Mirror, or Auto on a Mirror show).
+  **Beat sync** (in the Direction row) swaps the Speed fader for a length in beats
+  (`ClipSettings.beats`): the clip follows TAP, which sets the tempo *and* where the
+  beat falls (`actions.ts::tapTempo` fits a line through the taps). Switched on, it
+  guesses the length at 120 BPM, the tempo beat clips are made at; agents pass it
+  (`add_to_deck`'s `{"clip", "beats"}`). A synced tile shows ♩N.
   **Speed has detents** (`state/cadence.ts`): the engine never blends clip
   frames, so each one holds a whole number of output refreshes, and only clip
   rates that divide the output's refresh (60 Hz: 60, 30, 20, 15, 12…), multiply

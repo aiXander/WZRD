@@ -84,6 +84,11 @@ pub(crate) fn test_gpu() -> Option<GpuContext> {
     gpu.bc_supported.then_some(gpu)
 }
 
+/// A leg's clock `sec` in, at 120 BPM from beat 0.
+fn at(sec: f64) -> ClipClock {
+    ClipClock { sec, beats: sec * 2.0, beats_per_sec: 2.0 }
+}
+
 fn clip_scene(file: &str, rate: f32) -> SceneFile {
     let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(file);
     SceneFile::parse(&format!(
@@ -274,24 +279,24 @@ fn a_restart_clip_starts_at_its_in_point_and_stays_inside_its_trim() {
 
     let trimmed = r#""rate":1,"restart":true,"in":0.5,"out":1.0"#;
     let mut b = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", trimmed), &registry, dir, Carry::Replace(&a)).unwrap();
-    assert!((b.images[0].playhead(7.0) - 1.0).abs() < 1e-6, "in point: {}", b.images[0].playhead(7.0));
+    assert!((b.images[0].playhead(at(7.0)) - 1.0).abs() < 1e-6, "in point: {}", b.images[0].playhead(at(7.0)));
     assert!(b.images[0].current, "opens on a frame inside its window");
     b.tick(&gpu, &ctx(7.0), &overrides, true);
-    assert!((b.images[0].playhead(7.5) - 1.5).abs() < 1e-6);
-    assert!((b.images[0].playhead(8.0) - 1.0).abs() < 1e-6, "wraps at the out point");
+    assert!((b.images[0].playhead(at(7.5)) - 1.5).abs() < 1e-6);
+    assert!((b.images[0].playhead(at(8.0)) - 1.0).abs() < 1e-6, "wraps at the out point");
 
     // Widening the trim on the playing clip: same stream, the picture held (1 s
     // at 7 s on both), then on through the wider window.
     let wider = r#""rate":1,"restart":true,"in":0.25,"out":1.0"#;
     let c = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", wider), &registry, dir, Carry::Replace(&b)).unwrap();
     assert!(Arc::ptr_eq(&b.images[0].source, &c.images[0].source));
-    assert!((c.images[0].playhead(7.0) - 1.0).abs() < 1e-6, "{}", c.images[0].playhead(7.0));
-    assert!((c.images[0].playhead(8.0) - 0.5).abs() < 1e-6, "wraps to the new in point");
+    assert!((c.images[0].playhead(at(7.0)) - 1.0).abs() < 1e-6, "{}", c.images[0].playhead(at(7.0)));
+    assert!((c.images[0].playhead(at(8.0)) - 0.5).abs() < 1e-6, "wraps to the new in point");
 
     // The other leg opens its own stream at the same position.
     let d = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", wider), &registry, dir, Carry::Mirror(&c)).unwrap();
     assert!(!Arc::ptr_eq(&c.images[0].source, &d.images[0].source));
-    assert!((d.images[0].playhead(7.5) - c.images[0].playhead(7.5)).abs() < 1e-6);
+    assert!((d.images[0].playhead(at(7.5)) - c.images[0].playhead(at(7.5))).abs() < 1e-6);
 }
 
 /// A fire's draft copy runs in phase with the wall (video audit #4): the wall
@@ -357,6 +362,64 @@ fn a_fires_draft_copy_runs_in_phase_with_the_wall() {
     assert!(Arc::ptr_eq(&design.images[0].source, &same.images[0].source));
 }
 
+/// Beat sync: a clip of `beats` follows the tempo and the tapped beat, not the
+/// seconds. Whatever moves it (a fire off the beat, a seek, switching sync on), its
+/// own beats sit on the grid's; a tap that moves the grid never blinks it dark.
+#[test]
+fn a_beat_synced_clip_follows_the_tapped_tempo_and_beat() {
+    let Some(mut gpu) = test_gpu() else {
+        eprintln!("no BC-capable adapter — skipping");
+        return;
+    };
+    let pack = test_pack();
+    let registry = EffectRegistry::new(None);
+    let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+    let ctx = |t: f32, bpm: f32, beat_offset: f32| FrameContext { elapsed_sec: t, bpm, beat_offset, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+    let dir = Path::new("/");
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-3, "{a} is not {b}");
+    let raw = |p: &PassPlan| p.images[0].raw_playhead(p.clock);
+
+    let mut old = PassPlan::build(&mut gpu, &pack, &clip_scene("hap_q.mov", 1.0), &registry, dir, Carry::Fresh).unwrap();
+    old.tick(&gpu, &ctx(7.1, 120.0, 0.0), &overrides, true);
+    // Fired 0.2 beat late (beat 14.2). The 2 s clip lasts 8 beats: 0.25 s of clip a beat.
+    let synced = r#""beats":8,"restart":true"#;
+    let mut p = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap.mov", synced), &registry, dir, Carry::Replace(&old)).unwrap();
+    near(raw(&p), 0.2 * 0.25);
+    assert!(p.images[0].current, "on screen at once");
+    // Fired 0.2 beat early (beat 14.8): it waits on its first frame, then starts on the beat.
+    let mut early = PassPlan::build(&mut gpu, &pack, &clip_scene("hap_q.mov", 1.0), &registry, dir, Carry::Fresh).unwrap();
+    early.tick(&gpu, &ctx(7.4, 120.0, 0.0), &overrides, true);
+    let mut early = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap.mov", synced), &registry, dir, Carry::Replace(&early)).unwrap();
+    near(raw(&early), 0.0);
+    near(early.clip_transport("c", None, None).unwrap().rate as f64, 0.0);
+    early.tick(&gpu, &ctx(8.0, 120.0, 0.0), &overrides, true); // beat 16, one after its start
+    near(raw(&early), 0.25);
+    // Two beats on, whatever the seconds: at 60 BPM they take 2 s. `beat_offset` is
+    // what `Transport::set_bpm` leaves so the grid doesn't jump.
+    p.tick(&gpu, &ctx(9.1, 60.0, 14.2 - 7.1), &overrides, true);
+    near(raw(&p), 2.2 * 0.25);
+    near(p.clip_transport("c", None, None).unwrap().rate as f64, 0.25);
+    // A seek lands on the nearest place that is on the beat.
+    p.clip_transport("c", None, Some(1.3));
+    near(raw(&p), 1.3); // beat 16.2 of the grid, 5.2 of the clip
+
+    // A tap pulls the grid back 0.4 beat: the clip goes with it, its frame stays up.
+    p.images[0].current = true;
+    p.tick(&gpu, &ctx(9.1, 60.0, 14.2 - 7.1 - 0.4), &overrides, true);
+    near(raw(&p), 1.3 - 0.4 * 0.25);
+    assert!(p.images[0].current, "a moved grid never blinks the clip dark");
+
+    // Sync switched on while a clip plays (beat 14.2, clip at 7.1 s): on the beat, and
+    // no further than half a beat from where it was.
+    let on = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", r#""beats":8"#), &registry, dir, Carry::Replace(&old)).unwrap();
+    let of_the_beat = (raw(&on) / 0.25).rem_euclid(1.0);
+    near(of_the_beat, 0.2);
+    assert!((raw(&on) - 7.1).abs() <= 0.125 + 1e-3, "{}", raw(&on));
+    // In reverse it still meets every beat.
+    let back = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", r#""beats":8,"rate":-1"#), &registry, dir, Carry::Replace(&old)).unwrap();
+    near((raw(&back) / 0.25).rem_euclid(1.0), 0.8);
+}
+
 /// The clip-continuity rule (`Carry`): a same-leg rebuild hands the very
 /// stream on, a rate edit holds the position, a cross-leg mirror opens
 /// its own stream at the same position.
@@ -386,21 +449,21 @@ fn rebuilds_carry_clips_without_reopening_or_jumping() {
     // Same leg, rate 1 → 2 at t = 1 s: same stream, playhead still 1 s.
     let b = PassPlan::build(&mut gpu, &pack, &clip_scene("hap.mov", 2.0), &registry, dir, Carry::Replace(&a)).unwrap();
     assert!(Arc::ptr_eq(&a.images[0].source, &b.images[0].source));
-    assert!((b.images[0].playhead(1.0) - 1.0).abs() < 1e-9);
-    assert!((b.images[0].playhead(1.5) - 2.0).abs() < 1e-9); // then 2× on
+    assert!((b.images[0].playhead(at(1.0)) - 1.0).abs() < 1e-9);
+    assert!((b.images[0].playhead(at(1.5)) - 2.0).abs() < 1e-9); // then 2× on
     assert!(b.images[0].current, "carried clip binds on the first frame");
 
     // Other leg: own stream, same position, current from the start.
     let c = PassPlan::build(&mut gpu, &pack, &clip_scene("hap.mov", 2.0), &registry, dir, Carry::Mirror(&b)).unwrap();
     assert!(!Arc::ptr_eq(&b.images[0].source, &c.images[0].source));
-    assert!((c.images[0].playhead(1.0) - 1.0).abs() < 1e-9);
+    assert!((c.images[0].playhead(at(1.0)) - 1.0).abs() < 1e-9);
     assert!(c.images[0].current);
 
     // A different file on the layer is a new clip: its own stream on
     // the stateless playhead (clock × rate), still current at once.
     let d = PassPlan::build(&mut gpu, &pack, &clip_scene("hap_q.mov", 2.0), &registry, dir, Carry::Replace(&b)).unwrap();
     assert!(!Arc::ptr_eq(&b.images[0].source, &d.images[0].source));
-    assert!((d.images[0].playhead(1.0) - 2.0).abs() < 1e-9);
+    assert!((d.images[0].playhead(at(1.0)) - 2.0).abs() < 1e-9);
     assert!(d.images[0].current);
 
     // An effect added in front of the clip moves it onto a stage of the same
@@ -414,7 +477,7 @@ fn rebuilds_carry_clips_without_reopening_or_jumping() {
     let h = PassPlan::build(&mut gpu, &pack, &chained, &registry, dir, Carry::Replace(&b)).unwrap();
     let staged = h.images.iter().find(|i| i.layer_id == "c_clip").unwrap();
     assert!(Arc::ptr_eq(&b.images[0].source, &staged.source), "the clip keeps its stream");
-    assert!((staged.playhead(1.0) - 1.0).abs() < 1e-9 && staged.current);
+    assert!((staged.playhead(at(1.0)) - 1.0).abs() < 1e-9 && staged.current);
 
     // Dialing a seamless loop's Fade (or the trim) on the wall: the picture never
     // goes dark and never jumps. A 20 s clip at 2 fps, so a jump is more frames
@@ -448,7 +511,7 @@ fn rebuilds_carry_clips_without_reopening_or_jumping() {
     assert!(e.images[0].current);
     // A longer fade: the same clip time (6 s), whose frame is already up.
     let f = PassPlan::build(&mut gpu, &pack, &seamless(r#","seam":4"#), &registry, dir, Carry::Replace(&e)).unwrap();
-    assert!((f.images[0].playhead(5.0) - 6.0).abs() < 1e-9, "the fade dial doesn't jump the clip");
+    assert!((f.images[0].playhead(at(5.0)) - 6.0).abs() < 1e-9, "the fade dial doesn't jump the clip");
     assert!(f.images[0].current, "nor blinks it dark");
     // A trim past the playhead (in at 10 s) needs a frame the decoder doesn't
     // have yet: the old one stays up until it lands.
@@ -1938,7 +2001,7 @@ fn a_fade_keeps_the_outgoing_clip_playing() {
         frame(&gpu, &mut b, t);
         let fade = b.fades[0].as_ref().unwrap();
         let out = fade.outgoing.as_ref().unwrap();
-        outgoing_current = out.source().is_current(out.playhead(t as f64), 0.0, out.window);
+        outgoing_current = out.source().is_current(out.playhead(at(t as f64)), 0.0, out.window);
         if outgoing_current && fade.started.is_some() {
             break;
         }

@@ -960,6 +960,10 @@ impl<'a> FrameContext<'a> {
     pub fn beat_time(&self) -> f32 {
         self.elapsed_sec * self.bpm / 60.0 + self.beat_offset
     }
+    /// [`Self::beat_time`] without the `f32` rounding, for a clip's playhead.
+    pub fn beats(&self) -> f64 {
+        self.elapsed_sec as f64 * self.bpm as f64 / 60.0 + self.beat_offset as f64
+    }
     pub fn bar_time(&self) -> f32 {
         // 4 beats per bar, the assumption hard-coded in Phase 3. Time-signature
         // overrides land alongside the cue editor in Phase 6+.
@@ -1022,6 +1026,13 @@ impl Transport {
     pub fn resync(&mut self) {
         let beats = self.beats();
         self.beat_offset += (beats / 4.0).round() * 4.0 - beats;
+    }
+
+    /// A tap: `ago_sec` ago was a beat. Shifts the grid onto it by the smallest
+    /// move (at most half a beat), so tapping sets where the beat falls too.
+    pub fn beat_was(&mut self, ago_sec: f64) {
+        let then = self.beats() - ago_sec * self.bpm as f64 / 60.0;
+        self.beat_offset += then.round() - then;
     }
 
     /// Advance the clock by the wall time since the previous step, scaled by
@@ -1205,6 +1216,9 @@ mod tests {
         t.resync(); // 21.5 beats = bar 5.375 → snaps back to bar 5
         assert!((t.beats() - 20.0).abs() < 1e-9);
         assert_eq!(t.elapsed_sec(), 11.0);
+        t.step_by(0.4, 1.0); // 20.6; a tap 0.1 s (0.15 beat) ago, at 20.45, was a beat
+        t.beat_was(0.1);
+        assert!((t.beats() - 20.15).abs() < 1e-9, "the nearest beat moves under the tap");
     }
 
     #[test]

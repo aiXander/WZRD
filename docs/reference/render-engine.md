@@ -444,6 +444,7 @@ effect input of type `image` takes an object, never a driver:
                          "fit": "contain",                 // "contain" (default) | "fill" | "mirror" | "stretch" | "original"
                          "rotate": 0,                      // 0 | 90 | -90 | 180, degrees clockwise, before the fit
                          "rate": 1.0,                      // playhead rate; negative = reverse
+                         "beats": 16,                      // beat sync: one pass lasts this many beats, `rate` gives only the direction
                          "loop": "loop", "in": 0.0, "out": 1.0,   // "loop" | "bounce" | "seamless"; trim, fractions of the clip
                          "seam": 2.0,                      // "seamless" only: seconds the end cross-fades into the start
                          "restart": false,                 // a newly bound clip starts at its in point
@@ -524,6 +525,16 @@ effect input of type `image` takes an object, never a driver:
   behaves like a clip's end. Measure against the whole clip instead and every
   seam reads as stale, which unbinds the clip and blinks it transparent
   (`a_window_seam_does_not_read_as_stale`). A trim or fit edit keeps the stream.
+- **Beat sync** (`"beats": N`): the playhead runs on the leg's beats instead of
+  its seconds (`images.rs::ClipClock`), so a tap, a typed BPM or a downbeat resync
+  moves the clip with the grid and the speed master isn't needed for tempo. Its
+  offset is always a whole number of beats (`LayerImage::play_from`), so a fire,
+  seek, resume or trim lands on the nearest beat, up to half a beat from what was
+  asked (fired early, it waits on its first frame). A grid that jumps holds the
+  frame like a seek. The speed master still scales the beats themselves, so off 1×
+  a tapped 120 doesn't run at 120. **Not blended:** frames
+  still hold whole refreshes, so a 24 fps clip at an odd tempo is uneven; make beat
+  clips at 60 fps where it shows. Pinned by `a_beat_synced_clip_follows_the_tapped_tempo_and_beat`.
 - **Seamless loop** (`"loop": "seamless"`, `ClipWindow::seam`): a clip made
   without a loop in mind loops with no jump, live, at no disk cost. The playhead
   plays `[in + seam, out)`; over its last `seam` seconds a **second stream on the
@@ -849,7 +860,7 @@ Rules an edit must keep:
 | `param.list {leg?}` | inline | `{ sliders, overrides, leg }` — the target leg's knob values + override table (design default). |
 | `layer.clearMemory {layer, leg?}` | queued | §2.4 "Memory": the layer's memory (and its stages') on one leg (`leg` omitted = live) goes to 0 the next frame it draws, `feedback_age()` restarts. Runtime only: no scene write, no rev. Errors when the layer keeps no memory there. The app's Clear button (operator-ui.md). No MCP verb. |
 | `clip.transport {layer, leg?, pause?, seek?}` | queued | Pause / resume / seek the clip one layer plays on one leg (`leg` omitted = live), then report `{position_s, duration_s, fps, frames, rate, paused, in, out, bounce}`; no `pause`/`seek` = just read (the panel polls it at ~12 Hz while showing a clip). `pause` applies before `seek` (clip seconds, clamped into the trim). Runtime only, never in scene.json: `LayerImage::paused` freezes the raw playhead, and a rebuild or TAKE carries it with the position; binding another file drops it. A seek sets `LayerImage::seeking`, which keeps the old frame bound until the decoder lands, so a scrub never blinks the clip transparent. Errors when the layer plays no clip there (a still, a feed, missing). |
-| `transport.set {bpm?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
+| `transport.set {bpm?, beat_ago_ms?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `beat_ago_ms` (what TAP sends) puts the nearest beat that long ago; `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
 | `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `clipFade` / `clipFadeMode` (engine-wide clip-fade master, also the default TAKE fade; `crossfade` is an alias of `clipFade`, seconds 0–30 / mode index 0 alpha, 1 add, 2 luma, 3 black = dip: out over the first 40 %, black 20 %, in over the last 40 %; §2.4) and `wallCorrection` (engine-wide, 0–1: [wall-model.md](wall-model.md) "The inverse") and `clipSound` (engine-wide, 0–1, 0 = off: §2.16) — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
 | `master.list` | inline | Both legs' masters: `{ live: {...}, design: {...} }`. |
 | `session.save` | queued | §5.3 — write the session sidecar now (also happens debounced after master/knob changes and on SIGTERM/SIGINT/window close). |

@@ -363,7 +363,11 @@ export function ImageRow({
         {clip ? clip.split('/').pop() : 'none — pick one in the clip decks'}
       </span>
       {clip && value.placement === 'canvas' && <span className="text-[9px] text-fg4">canvas</span>}
-      {clip && value.rate != null && value.rate !== 1 && <span className="num text-[9px] text-fg4">×{value.rate}</span>}
+      {clip && value.beats ? (
+        <span className="num text-[9px] text-fg4">♩{value.beats}</span>
+      ) : (
+        clip && value.rate != null && value.rate !== 1 && <span className="num text-[9px] text-fg4">×{value.rate}</span>
+      )}
     </div>
   );
 }

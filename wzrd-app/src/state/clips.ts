@@ -58,6 +58,9 @@ export type ClipSettings = {
   placement?: 'region' | 'bounds' | 'canvas';
   /** Playhead rate; negative = reverse, 0 = held on its in point. */
   rate?: number;
+  /** Beat sync: one pass of the trimmed clip lasts this many beats at whatever tempo is tapped,
+   *  on the beat; `rate` then only gives the direction. Unset = plays at `rate`. */
+  beats?: number;
   /** `seamless`: the end cross-fades into the start over `seam`, live in the engine (the loop gets that much shorter). */
   loop?: 'loop' | 'bounce' | 'seamless';
   /** A seamless loop's cross-fade, seconds of clip (unset = the engine's 2 s; capped at half the trimmed clip). */

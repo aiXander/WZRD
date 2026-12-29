@@ -205,8 +205,20 @@ _THUMB_AT = 4.0  # seconds in: memory and growth generators have built up by the
 def _generator_item(item: str | dict) -> Optional[tuple[str, dict]]:
     """(effect id, dials) of a generator item, "effect:<id>" or {"effect": id, "params": {...}}; None otherwise."""
     if isinstance(item, dict):
+        if item.get("clip"):
+            return None
         return str(item.get("effect") or "").removeprefix(_GENERATOR), dict(item.get("params") or {})
     return (item[len(_GENERATOR):], {}) if item.startswith(_GENERATOR) else None
+
+
+def _clip_item(item: str | dict) -> tuple[str, Optional[float]]:
+    """(path, beats in one pass or None) of a clip item, "/path.mov" or {"clip": path, "beats": 16}."""
+    if isinstance(item, str):
+        return item, None
+    beats = item.get("beats")
+    if beats is not None and not (isinstance(beats, (int, float)) and beats > 0):
+        raise ToolError(f"beats must be a number above 0 (how many beats one pass of the clip lasts), got {beats!r}")
+    return str(item["clip"]), beats
 
 
 def _label(name: str, params: dict) -> str:
@@ -258,6 +270,7 @@ def _topic_of(item: str | dict) -> str:
     """A default topic when the agent gave none: the tool that made the first item."""
     if _generator_item(item):
         return "shaders"
+    item = _clip_item(item)[0]
     if item.startswith(_JOB):
         try:
             return jobs.get(item)["tool"]
@@ -288,6 +301,7 @@ async def _plan(items: list[str | dict], row: Optional[str], targets: set[str],
     placed: list[tuple[int, str, dict]] = []  # (item index: a batch keeps its order, row, slot)
     skipped: list[dict] = []
     files: list[str] = []
+    beats: dict[str, float] = {}
     for n, item in enumerate(items):
         if gen := _generator_item(item):
             name, params = gen
@@ -303,7 +317,10 @@ async def _plan(items: list[str | dict], row: Optional[str], targets: set[str],
                 slot.update(params=params, **({"thumb": thumb} if thumb else {"note": note}))
             placed.append((n, row or CANVAS, slot))
         else:
-            files.append(str(Path(item).expanduser().resolve()))
+            clip, n_beats = _clip_item(item)
+            files.append(str(Path(clip).expanduser().resolve()))
+            if n_beats:
+                beats[files[-1]] = n_beats
     order = {f: n for n, f in zip((n for n, i in enumerate(items) if not _generator_item(i)), files)}
     for entry in await asyncio.to_thread(plan_import, files) if files else []:
         if entry["action"] == "skip":
@@ -318,6 +335,8 @@ async def _plan(items: list[str | dict], row: Optional[str], targets: set[str],
         target = row or (tag.get("region") if tag.get("region") in targets else CANVAS)
         fp = await asyncio.to_thread(identity.fingerprint, clip) if Path(clip).is_file() else None
         slot = {"path": clip, "id": tag.get("id") if Path(clip).is_file() else None, "fp": fp}
+        if n_beats := beats.get(entry["source"]):
+            slot["settings"] = {"beats": n_beats}
         n = order.get(entry["source"], order.get(str(Path(entry["source"]).parent), len(items)))  # a folder's files
         placed.append((n, target, {**slot, **({"converting": job} if job else {})}))
     return [(r, slot) for _, r, slot in sorted(placed, key=lambda x: x[0])], skipped
@@ -478,6 +497,8 @@ async def add_to_deck(items: list[str | dict], deck: Optional[str] = None, topic
     them), with its own picture rendered at those dials ~4 s in. Several variations of one generator sit
     side by side on a row; only one at the same dials is skipped. "The same but slower" of a tile they
     picked: studio_selection's tile `params`, changed, filed with row= its `row`.
+    A clip made to a beat: {"clip": "/abs/x.mov", "beats": 16}, how many beats one pass lasts. It then follows
+    the tempo the operator taps, on the beat. Make such clips at 120 BPM, whole bars, the first beat on frame 0.
     A video the engine can't play (mp4, webm…) gets a `make_playable` job and shows "converting" until
     its clip lands. A job id (a render started with wait=false) is filed when it finishes, its videos
     (else its stills); a failed or cancelled job files nothing, and `jobs(<id>)` shows its `filing`.
@@ -486,7 +507,7 @@ async def add_to_deck(items: list[str | dict], deck: Optional[str] = None, topic
     filed when done), `skipped` ([{item, reason}]).
 
     Args:
-        items: Absolute paths of clips (HAP/DXV .mov, a video to convert, a PNG/JPEG still), "effect:<id>" for a generator (an effect that makes its own picture) at its default dials or {"effect": "<id>", "params": {dial: value}} for one tuned (dials named as in get_scene_context; a value or a driver), and/or job ids ("j_…") of renders still running.
+        items: Absolute paths of clips (HAP/DXV .mov, a video to convert, a PNG/JPEG still), {"clip": path, "beats": n} for one made to a beat, "effect:<id>" for a generator (an effect that makes its own picture) at its default dials or {"effect": "<id>", "params": {dial: value}} for one tuned (dials named as in get_scene_context; a value or a driver), and/or job ids ("j_…") of renders still running.
         deck: A deck the operator named ("put them in Moss"), matched ignoring case. Omit to use your own agent_ deck.
         topic: A short name for your batch when no deck was named: becomes the deck "agent_<topic>". Reuse it to keep adding to the same deck.
         row: Where every item goes. A deck row is a layer: "layer:<layer id or the operator's name for it>" (a row the operator named, or `row` from studio_selection's deck pick), or a target, filed onto the row of the layer that lights exactly it (else a new row for it): a region id, "group:<id>", "_canvas" (Full frame: the whole frame, no mask); or "_unassigned" (filed, can't play). Omitted: each clip's own render region (its record's `region`), else "_canvas"; generators "_canvas".

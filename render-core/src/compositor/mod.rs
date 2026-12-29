@@ -24,7 +24,7 @@ pub(crate) mod tests;
 
 pub use build::BuildExtras;
 pub use shader_memory::BakeRefusal;
-pub use images::{fresh_image_jobs, image_jobs_for, ImageOpens};
+pub use images::{fresh_image_jobs, image_jobs_for, ClipClock, ImageOpens};
 use build::*;
 use images::*;
 use placement::*;
@@ -230,6 +230,9 @@ pub struct LayerImage {
     source: Arc<Mutex<ImageSource>>,
     /// C5 playhead rate.
     pub rate: f32,
+    /// Beat sync: one pass of the window lasts this many beats ([`ClipClock::beats`]
+    /// drives the playhead; `rate` only says which way).
+    beats: Option<f64>,
     /// Raw playhead = leg clock × `rate` + `offset_sec`. Zero for a freshly
     /// bound clip (the stateless C5 playhead; `restart` starts it at the in
     /// point instead); a rebuild that changes the rate moves it so the
@@ -455,9 +458,9 @@ pub struct PassPlan {
     /// draws nothing, the rest of the plan plays). Surfaced by `Core` in the
     /// apply reply + `hot_reload`.
     pub warnings: Vec<String>,
-    /// This plan's leg transport time at the last tick — the C5 playhead
-    /// clock (× each layer's rate).
-    clock_sec: f64,
+    /// This plan's leg transport at the last tick — the C5 playhead
+    /// clock (× each layer's rate, or its beats).
+    clock: ClipClock,
     /// The clock at which this plan's `time` uniform reads 0: 0 on a leg (the
     /// transport's own time), the moment a feed's piece starts to show
     /// ([`Self::take_over`]).
@@ -775,7 +778,7 @@ impl PassPlan {
     pub fn feed_clips(&mut self) {
         for (img, &drawn) in self.images.iter().zip(&self.drawn) {
             if drawn {
-                img.advance(None, self.clock_sec);
+                img.advance(None, self.clock);
             }
         }
         for r in &mut self.retiring {
@@ -783,17 +786,20 @@ impl PassPlan {
         }
         for fade in self.fades.iter().flatten().filter(|f| f.drawn) {
             if let Some(out) = &fade.outgoing {
-                out.source().feed(out.playhead(self.clock_sec), out.window);
+                out.source().feed(out.playhead(self.clock), out.window);
             }
         }
     }
 
     pub fn tick(&mut self, gpu: &GpuContext, ctx: &FrameContext, overrides: &ParamOverrides, upload: bool) {
         self.tick_bakes(gpu);
-        let prev_clock = std::mem::replace(&mut self.clock_sec, ctx.elapsed_sec as f64);
+        let prev_clock = std::mem::replace(&mut self.clock, ClipClock::of(ctx));
+        let dt = self.clock.sec - prev_clock.sec;
+        // A tap or a downbeat resync moved the beat grid.
+        let grid_moved = (self.clock.beats - prev_clock.beats - dt * self.clock.beats_per_sec).abs() > 0.02;
         // K8: what the transport advanced (speed master applied, 0 when paused),
         // capped so a hitch can't blow up a simulation.
-        self.dt = (self.clock_sec - prev_clock).clamp(0.0, MAX_MEMORY_DT) as f32;
+        self.dt = dt.clamp(0.0, MAX_MEMORY_DT) as f32;
         // §5.2 picks — re-roll when a group's cycle counter changes. The
         // choice is stateless (pure hash of layer id + cycle), so there's
         // no RNG to seed or persist.
@@ -889,9 +895,11 @@ impl PassPlan {
         let mut draws_clips = false;
         let mut draws_feeds = false;
         for (img, &drawn) in self.images.iter_mut().zip(&self.drawn) {
-            img.step_sec = if img.paused.is_some() { 0.0 } else { (self.clock_sec - prev_clock) * img.rate as f64 };
+            img.step_sec = if img.paused.is_some() { 0.0 } else { dt * img.speed(self.clock) };
+            // The jump holds the frame on screen, like a seek, instead of blinking dark.
+            img.seeking |= grid_moved && img.beats.is_some() && img.current;
             let source = img.source.lock().unwrap_or_else(|e| e.into_inner());
-            let (on_playhead, seam) = img.shows(&source, self.clock_sec);
+            let (on_playhead, seam) = img.shows(&source, self.clock);
             // A clip binds once mid-fade only with both of its pictures up (no
             // jump from one to the blend); once bound, a seam frame late by a
             // frame or two only holds the blend back. A seek keeps the old
@@ -907,7 +915,7 @@ impl PassPlan {
             ready &= !drawn || img.current;
         }
         for out in self.fades.iter_mut().flatten().filter_map(|f| f.outgoing.as_mut()) {
-            let seam = out.shows(&out.source(), self.clock_sec).1;
+            let seam = out.shows(&out.source(), self.clock).1;
             out.seam_mix = seam.unwrap_or(0.0);
         }
         self.clips_ready = ready;
@@ -921,7 +929,7 @@ impl PassPlan {
             if self.fades.is_empty() {
                 self.release_start();
             } else {
-                self.time_origin_sec = self.clock_sec;
+                self.time_origin_sec = self.clock.sec;
             }
         }
         for r in &mut self.retiring {
@@ -933,7 +941,7 @@ impl PassPlan {
 
         for f in &self.clip_follows {
             let value = f.source.as_ref().map_or(0.0, |(i, envelope)| {
-                envelope.at(f.follow.feature, self.images[*i].playhead(self.clock_sec))
+                envelope.at(f.follow.feature, self.images[*i].playhead(self.clock))
             });
             f.follow.set(value);
         }
@@ -981,7 +989,7 @@ impl PassPlan {
         // Audio reads go through `ctx` so the §5.4 audio-listen master scales
         // the FrameState uniform (what user WGSL sees) and the drivers alike.
         let frame = FrameStateGpu {
-            time: (self.clock_sec - self.time_origin_sec) as f32,
+            time: (self.clock.sec - self.time_origin_sec) as f32,
             bar_phase: phase01(ctx.bar_time()),
             beat_phase: phase01(ctx.beat_time()),
             bpm: ctx.bpm,

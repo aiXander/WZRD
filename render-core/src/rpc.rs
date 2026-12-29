@@ -234,6 +234,7 @@ pub enum Command {
     /// Live tempo / downbeat resync (`transport.set`). `leg: None` = both.
     Transport {
         bpm: Option<f32>,
+        beat_ago_ms: Option<f64>,
         resync: bool,
         sync: bool,
         leg: Option<Leg>,
@@ -740,6 +741,7 @@ pub fn dispatch(
             #[serde(default)]
             struct Params {
                 bpm: Option<f32>,
+                beat_ago_ms: Option<f64>,
                 resync: bool,
                 sync: bool,
                 leg: Option<String>,
@@ -758,6 +760,7 @@ pub fn dispatch(
             };
             queue(cmd_tx, |reply| Command::Transport {
                 bpm: p.bpm,
+                beat_ago_ms: p.beat_ago_ms,
                 resync: p.resync,
                 sync: p.sync,
                 leg,
@@ -1402,12 +1405,13 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
         }
         Command::Transport {
             bpm,
+            beat_ago_ms,
             resync,
             sync,
             leg,
             reply,
         } => {
-            let _ = reply.send(core.cmd_transport(bpm, resync, sync, leg));
+            let _ = reply.send(core.cmd_transport(bpm, beat_ago_ms, resync, sync, leg));
         }
         Command::ClipTransport { leg, layer, pause, seek, reply } => {
             let _ = reply.send(core.cmd_clip_transport(leg, &layer, pause, seek));

@@ -56,6 +56,8 @@ pub struct Playing<'a> {
     pub position: f64,
     /// Clip seconds per leg-clock second; 0 when paused.
     pub rate: f64,
+    /// A jump of the playhead beyond this is a seek or a retrigger.
+    pub refire_sec: f64,
     /// The layer's fader; 0 when it doesn't draw.
     pub gain: f32,
 }
@@ -223,7 +225,7 @@ impl Follow {
             let clip = match known {
                 Some(c) => {
                     // Sought or retriggered: as good as fired again.
-                    if (p.raw - (c.raw + dt * rate)).abs() > 0.25 {
+                    if (p.raw - (c.raw + dt * rate)).abs() > p.refire_sec {
                         (c.pass, c.id) = (pass, *next_id);
                         *next_id += 1;
                     }
@@ -565,7 +567,7 @@ mod tests {
         let t0 = Instant::now();
         let at = |s: f64| t0 + Duration::from_secs_f64(s);
         let clip = |layer: &'static str, path: &'static str, raw: f64| Playing {
-            layer, path: Path::new(path), raw, pass_sec: 8.0, position: raw.rem_euclid(8.0), rate: 1.0, gain: 1.0,
+            layer, path: Path::new(path), raw, pass_sec: 8.0, position: raw.rem_euclid(8.0), rate: 1.0, refire_sec: 0.25, gain: 1.0,
         };
         let mut heard = |t: f64, clips: Vec<Playing<'static>>| {
             f.step(at(t), 1.0, |visit| clips.into_iter().for_each(visit)).map(|c| (c.path.to_string_lossy().into_owned(), c.id))

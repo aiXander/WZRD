@@ -219,7 +219,7 @@ export function ClipSettingsPanel({
   const player = useMemo(() => (layer ? clipPlayerOf(legScene, layer, slot.path) : null), [legScene, layer, slot.path]);
 
   const rate = s.rate ?? 1;
-  const speed = Math.abs(rate);
+  const bpm = useStore((st) => st.transport?.[leg].bpm ?? 120);
   const dir: 'fwd' | 'rev' = rate < 0 ? 'rev' : 'fwd';
   const signed = (v: number) => (dir === 'rev' ? -v : v);
   const [tIn, tOut] = [s.in ?? 0, s.out ?? 1];
@@ -230,11 +230,11 @@ export function ClipSettingsPanel({
   const seam = s.seam ?? SEAM_DEFAULT;
   // The engine caps a seamless fade at half the trimmed clip.
   const seamMax = span != null ? span / 2 : Infinity;
-  // A bounce plays the window twice per cycle; a seamless loop is its fade shorter.
-  const cycle =
-    span != null && speed > 0
-      ? (loop === 'bounce' ? 2 * span : loop === 'seamless' ? span - Math.min(seam, seamMax) : span) / speed
-      : null;
+  // One pass, in clip seconds: a seamless loop is its fade shorter; a bounce plays it twice per cycle.
+  const pass = span != null ? (loop === 'seamless' ? span - Math.min(seam, seamMax) : span) : null;
+  // Beat-synced, the tempo sets the speed; else the dial does.
+  const speed = s.beats && pass != null ? (pass / s.beats) * (bpm / 60) : Math.abs(rate);
+  const cycle = pass != null && speed > 0 ? ((loop === 'bounce' ? 2 : 1) * pass) / speed : null;
   // Speeds whose frames land evenly on the output's refreshes (`state/cadence.ts`).
   const hz = useOutputHz();
   const fps = info?.fps ?? null;
@@ -357,6 +357,32 @@ export function ClipSettingsPanel({
               </div>
             </Section>
           <Section title="Playback">
+            {s.beats ? (
+              <Row label="Length" title="How many beats one pass of the clip lasts. TAP sets the tempo and the beat; the clip follows both.">
+                <Btn size="xs" title="Half as many beats: twice as fast" onClick={() => set({ beats: s.beats! / 2 })}>
+                  ½
+                </Btn>
+                <input
+                  key={s.beats}
+                  defaultValue={s.beats}
+                  aria-label="Beats in one pass"
+                  className="num w-12 h-[22px] text-center bg-panel2 border border-line2 rounded text-[11px] text-fg outline-none"
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                  }}
+                  onBlur={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (v > 0) set({ beats: v });
+                    else e.target.value = String(s.beats);
+                  }}
+                />
+                <Btn size="xs" title="Twice as many beats: half as fast" onClick={() => set({ beats: s.beats! * 2 })}>
+                  2×
+                </Btn>
+                <span className="text-[10px] text-fg3">beats</span>
+              </Row>
+            ) : (
             <Fader
               label="Speed"
               value={speedToPos(speed)}
@@ -369,9 +395,10 @@ export function ClipSettingsPanel({
               snap={fps ? (p) => speedToPos(snapSpeed(posToSpeed(p), fps, hz, DETENT)) : undefined}
               onChange={(p) => set({ rate: signed(fps ? exactSpeed(posToSpeed(p), fps, hz) : posToSpeed(p)) })}
             />
+            )}
             <div className="num text-[10px] text-fg3 px-0.5 truncate">
               {speedReadout(speed, fps)}
-              {fit && speed > 0 && (
+              {fit && speed > 0 && !s.beats && (
                 <span className={CADENCE[fit].tone} title={CADENCE[fit].title(hz)}>
                   {` · ${CADENCE[fit].label}`}
                 </span>
@@ -382,12 +409,21 @@ export function ClipSettingsPanel({
               <Seg
                 size="xs"
                 value={dir}
-                onChange={(d) => set({ rate: d === 'rev' ? -speed : speed })}
+                onChange={(d) => set({ rate: d === 'rev' ? -Math.abs(rate) : Math.abs(rate) })}
                 options={[
                   { id: 'fwd', label: '▶ Forward' },
                   { id: 'rev', label: '◀ Reverse' },
                 ]}
               />
+              <Btn
+                size="xs"
+                active={!!s.beats}
+                disabled={pass == null && !s.beats}
+                title="Follow the tapped tempo and stay on the beat, instead of playing at a set speed. Starts from the length the clip has at 120 BPM, the tempo beat clips are made at."
+                onClick={() => set(s.beats ? { beats: undefined } : { beats: Math.max(1, Math.round(pass! * 2)), rate: rate || 1 })}
+              >
+                ♩ Beat sync
+              </Btn>
             </Row>
             <Row label="Loop">
               <Seg<'loop' | 'bounce' | 'seamless'>

@@ -267,8 +267,8 @@ impl PassPlan {
     /// cut, when the entering fade reaches [`ClipFadeSpec::shows_from`] otherwise):
     /// every clip at its in point and `time` at 0. A plan cued long ago was built at
     /// clock 0 and would otherwise join the transport wherever it is now.
-    pub fn take_over(&mut self, old: Option<(PassPlan, Arc<ParamOverrides>)>, spec: ClipFadeSpec, clock_sec: f64) {
-        self.clock_sec = clock_sec;
+    pub fn take_over(&mut self, old: Option<(PassPlan, Arc<ParamOverrides>)>, spec: ClipFadeSpec, clock: ClipClock) {
+        self.clock = clock;
         // The piece starts from its beginning when it starts to show, not at the
         // swap: a black dip hides the first 60% of the fade, and the fade itself
         // waits for the first decoded frames. Until then clips hold their in
@@ -321,14 +321,14 @@ impl PassPlan {
     /// A piece held by [`Self::take_over`] starts now: its clips run from their in
     /// point and `time` counts from 0.
     pub(super) fn release_start(&mut self) {
-        let clock = self.clock_sec;
+        let clock = self.clock;
         for img in &mut self.images {
             if img.source().is_clip() {
-                img.offset_sec = -clock * img.rate as f64;
+                img.play_from(0.0, clock);
                 img.paused = None;
             }
         }
-        self.time_origin_sec = clock;
+        self.time_origin_sec = clock.sec;
         self.held_until = None;
     }
 

@@ -93,7 +93,7 @@
 | Round tap to whole BPM | requested on Resolume forum ([t=21632](https://resolume.com/forum/viewtopic.php?t=21632)) | — | ❌ (trivial) | Low |
 | Phrase indicator (16 beats) | [Resolume](https://resolume.com/support/en/bpm) | outline flashes every 16 beats | 🟡 beat lamps (?) | Low |
 | Ableton Link / MIDI clock | Resolume, TD, HeavyM, MadMapper | follow an external tempo | ⛔ rejected for v1; live guitar has no DAW anyway | Low |
-| Clip length in beats, ½× / 2× | [Resolume](https://resolume.com/support/en/parameter-animation) BPM Sync | loop stretches to N beats | ❌ clips play at a rate, not a beat length | Med |
+| Clip length in beats, ½× / 2× | [Resolume](https://resolume.com/support/en/parameter-animation) BPM Sync | loop stretches to N beats | ✅ Beat sync in the clip settings | — |
 | Clip playhead as a mod source | Resolume "Clip Position" | parameter follows the playhead | ❌ | Med |
 | Phase-staggered beat channels | [TD Beat CHOP](https://docs.derivative.ca/Beat_CHOP) | N copies, each shifted 1/N cycle | 🟡 (Top pick 10) | High |
 | Global pause / stop | Resolume 7.22 ([blog](https://resolume.com/blog/27125)) | pause all transports | 🟡 FREEZE (Z) | — |

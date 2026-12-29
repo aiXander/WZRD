@@ -35,7 +35,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   preview_seek: (a) => ['preview.seek', { t: a.t, play: a.play }],
   transport_set: (a) => [
     'transport.set',
-    { bpm: a.bpm ?? null, resync: !!a.resync, sync: !!a.sync, leg: a.leg ?? null },
+    { bpm: a.bpm ?? null, beat_ago_ms: a.beatAgoMs ?? null, resync: !!a.resync, sync: !!a.sync, leg: a.leg ?? null },
   ],
   sound_clips: (a) => ['sound.clips', { paths: a.paths }],
   clip_transport: (a) => [

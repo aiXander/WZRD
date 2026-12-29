@@ -33,7 +33,7 @@ use crossbeam_channel::Sender;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::compositor::{resolve_effect_def, Carry, ImageOpens, PassPlan, LAYER_BYPASS, LAYER_MUTE, LAYER_OPACITY, RETIRED_LAYER_PINS};
+use crate::compositor::{resolve_effect_def, Carry, ClipClock, ImageOpens, PassPlan, LAYER_BYPASS, LAYER_MUTE, LAYER_OPACITY, RETIRED_LAYER_PINS};
 use crate::drivers::{ClipFade, ClipFadeSpec, FrameContext, ParamOverrides};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot, LayerEffect};
 use crate::gpu::GpuContext;
@@ -419,7 +419,7 @@ impl Feeds {
                 feed.read_live |= live;
             });
         }
-        let clock = ctx.elapsed_sec as f64;
+        let clock = ClipClock::of(ctx);
         for (name, feed) in &mut self.feeds {
             if feed.reading != feed.read_live {
                 feed.reading = feed.read_live;
@@ -605,7 +605,7 @@ impl Feed {
     /// A `go` lands: everything it needs was checked and built when it was accepted,
     /// so this is only pointers. Nobody watching means no fade: an old piece held for
     /// one would come back on screen when the reader does.
-    fn land(&mut self, name: &str, go: PendingGo, clock: f64, mode: u32) {
+    fn land(&mut self, name: &str, go: PendingGo, clock: ClipClock, mode: u32) {
         let seconds = if self.demanded { go.fade_s } else { 0.0 };
         let spec = ClipFadeSpec { seconds, mode: go.mode.unwrap_or(mode) };
         match go.id {

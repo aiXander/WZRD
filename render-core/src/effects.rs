@@ -311,7 +311,7 @@ impl ImagePlace {
 pub const DEFAULT_SEAM_SEC: f64 = 2.0;
 
 /// The parsed `image` param of a layer (gig plan C5):
-/// `{ "clip": "<path rel. to scene dir>", "placement"?, "fit"?, "rate"?,
+/// `{ "clip": "<path rel. to scene dir>", "placement"?, "fit"?, "rate"?, "beats"?,
 /// "rotate"?, "rotate_auto"?, "loop"?, "seam"?, "in"?, "out"?, "restart"?, "zoom"?, "pan"?,
 /// "flip_h"?, "flip_v"?, "mirror_blend"? }`,
 /// or `{ "feed": "<name>" }`: a named picture the engine renders itself
@@ -326,6 +326,10 @@ pub struct ImageParam {
     /// Playhead rate (stateless: `(leg time × rate) mod duration`). Ignored
     /// for stills.
     pub rate: f32,
+    /// Beat sync: one pass of the window lasts this many beats, whatever the
+    /// tempo, and the clip always sits a whole number of beats off the beat grid.
+    /// `rate` then only gives the direction (0 still holds the clip).
+    pub beats: Option<f64>,
     /// The part of the clip that plays, and how it repeats.
     pub window: ClipWindow,
     /// A newly bound clip starts at its in point instead of joining the
@@ -358,6 +362,7 @@ impl ImageParam {
                 feed: Some(name.to_string()),
                 place: ImagePlace::canvas_stretch(),
                 rate: 1.0,
+                beats: None,
                 window: ClipWindow::FULL,
                 restart: false,
             });
@@ -365,11 +370,11 @@ impl ImageParam {
         for k in m.keys() {
             if !matches!(
                 k.as_str(),
-                "clip" | "placement" | "fit" | "rotate" | "rotate_auto" | "rate" | "loop" | "seam" | "in" | "out" | "restart" | "zoom"
+                "clip" | "placement" | "fit" | "rotate" | "rotate_auto" | "rate" | "beats" | "loop" | "seam" | "in" | "out" | "restart" | "zoom"
                     | "pan" | "flip_h" | "flip_v" | "mirror_blend"
             ) {
                 bail!(
-                    "image param has no key {k:?}; expected clip / feed / placement / fit / rotate / rotate_auto / rate / \
+                    "image param has no key {k:?}; expected clip / feed / placement / fit / rotate / rotate_auto / rate / beats / \
                      loop / seam / in / out / restart / zoom / pan / flip_h / flip_v / mirror_blend"
                 );
             }
@@ -421,6 +426,11 @@ impl ImageParam {
             }
         };
         let rate = number("rate", 1.0)? as f32;
+        let beats = match number("beats", 0.0)? {
+            _ if matches!(m.get("beats"), None | Some(Value::Null)) => None,
+            b if b > 0.0 => Some(b),
+            b => bail!("image beats must be above 0 (how many beats one pass lasts), got {b}"),
+        };
         let (start, end) = (number("in", 0.0)?, number("out", 1.0)?);
         if !(0.0 <= start && start < end && end <= 1.0) {
             bail!("image in/out must be fractions of the clip with 0 <= in < out <= 1, got {start} / {end}");
@@ -468,6 +478,7 @@ impl ImageParam {
                 mirror_blend,
             },
             rate,
+            beats,
             window: ClipWindow { start, end, bounce, seam: if seamless { seam } else { 0.0 } },
             restart: flag("restart")?,
         })

@@ -3,6 +3,29 @@
 
 use super::*;
 
+/// What moves a clip's playhead: its leg's transport seconds, and for a beat-synced
+/// clip the beats on the same leg.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipClock {
+    pub sec: f64,
+    pub beats: f64,
+    /// Beats per transport second, the tempo.
+    pub beats_per_sec: f64,
+}
+
+impl ClipClock {
+    /// Before the first tick.
+    pub(super) const ZERO: Self = Self { sec: 0.0, beats: 0.0, beats_per_sec: 2.0 };
+
+    pub fn of(ctx: &FrameContext) -> Self {
+        Self { sec: ctx.elapsed_sec as f64, beats: ctx.beats(), beats_per_sec: ctx.bpm as f64 / 60.0 }
+    }
+
+    fn later(self, sec: f64) -> Self {
+        Self { sec: self.sec + sec, beats: self.beats + sec * self.beats_per_sec, ..self }
+    }
+}
+
 impl LayerImage {
     /// A picture with no playhead that is always current: a stage's output, or a
     /// feed's target (`feed` = its name).
@@ -12,6 +35,7 @@ impl LayerImage {
             path,
             source,
             rate: 1.0,
+            beats: None,
             offset_sec: 0.0,
             window: ClipWindow::FULL,
             duration_sec: 0.0,
@@ -25,27 +49,67 @@ impl LayerImage {
         }
     }
 
-    pub(super) fn raw_playhead(&self, clock_sec: f64) -> f64 {
-        self.paused.unwrap_or(clock_sec * self.rate as f64 + self.offset_sec)
+    /// Clip seconds one beat plays (signed: negative in reverse) when beat-synced.
+    fn sec_per_beat(&self) -> Option<f64> {
+        let direction = if self.rate == 0.0 { 0.0 } else { self.rate.signum() as f64 };
+        self.beats.map(|n| direction * self.window.pass_sec(self.duration_sec) / n)
     }
 
-    pub(super) fn playhead(&self, clock_sec: f64) -> f64 {
-        self.window.map(self.raw_playhead(clock_sec), self.duration_sec)
+    /// Clip seconds the clock alone has played: the raw playhead without its offset.
+    fn travelled(&self, clock: ClipClock) -> f64 {
+        match self.sec_per_beat() {
+            Some(k) => clock.beats * k,
+            None => clock.sec * self.rate as f64,
+        }
+    }
+
+    /// Fired just before the beat: a beat-synced clip waits on its first frame for it.
+    fn waits(&self, clock: ClipClock) -> bool {
+        self.sec_per_beat().is_some_and(|k| k > 0.0) && self.travelled(clock) + self.offset_sec < 0.0
+    }
+
+    /// Clip seconds per transport second right now.
+    pub(super) fn speed(&self, clock: ClipClock) -> f64 {
+        if self.waits(clock) {
+            return 0.0;
+        }
+        self.sec_per_beat().map_or(self.rate as f64, |k| k * clock.beats_per_sec)
+    }
+
+    /// Play on from raw playhead `raw`. A beat-synced clip takes the nearest place
+    /// that puts its own beats on the grid's, so whatever starts, seeks or resumes
+    /// it, it is on the beat (at most half a beat off what was asked).
+    pub(super) fn play_from(&mut self, raw: f64, clock: ClipClock) {
+        self.offset_sec = raw - self.travelled(clock);
+        if let Some(k) = self.sec_per_beat().filter(|k| *k != 0.0) {
+            self.offset_sec = (self.offset_sec / k).round() * k;
+            // Up to half a beat from where its stream is: the frame it has stays up meanwhile.
+            self.seeking = true;
+        }
+    }
+
+    pub(super) fn raw_playhead(&self, clock: ClipClock) -> f64 {
+        let raw = self.travelled(clock) + self.offset_sec;
+        self.paused.unwrap_or(if self.waits(clock) { 0.0 } else { raw })
+    }
+
+    pub(super) fn playhead(&self, clock: ClipClock) -> f64 {
+        self.window.map(self.raw_playhead(clock), self.duration_sec)
     }
 
     /// A seamless loop's second picture this tick: its clip time and blend
     /// weight ([`ClipWindow::seam_at`]). `None` without a seam.
-    fn seam(&self, clock_sec: f64) -> Option<(f64, f32)> {
+    fn seam(&self, clock: ClipClock) -> Option<(f64, f32)> {
         let reverse = self.paused.is_none() && self.rate < 0.0;
-        self.window.seam_at(self.raw_playhead(clock_sec), self.duration_sec, reverse)
+        self.window.seam_at(self.raw_playhead(clock), self.duration_sec, reverse)
     }
 
     /// Does `source` (this image's, locked) show this tick's picture: whether the
     /// playhead frame is up, and the seam's blend weight, `None` while the fade
     /// is on and its frame isn't up (0 between fades and without a seam).
-    pub(super) fn shows(&self, source: &ImageSource, clock_sec: f64) -> (bool, Option<f32>) {
-        let on = source.is_current(self.playhead(clock_sec), self.step_sec, self.window);
-        let seam = match self.seam(clock_sec) {
+    pub(super) fn shows(&self, source: &ImageSource, clock: ClipClock) -> (bool, Option<f32>) {
+        let on = source.is_current(self.playhead(clock), self.step_sec, self.window);
+        let seam = match self.seam(clock) {
             Some((head, mix)) if mix > 0.0 => source.seam_shows(head, self.step_sec, self.window).then_some(mix),
             _ => Some(0.0),
         };
@@ -55,8 +119,8 @@ impl LayerImage {
     /// Ask the decoders for this tick's frames (the playhead's, and a seamless
     /// loop's start) and, with an `encoder`, upload the freshest ready ones;
     /// without one, a fed frame ([`ImageSource::feed`]).
-    pub(super) fn advance(&self, encoder: Option<&mut wgpu::CommandEncoder>, clock_sec: f64) {
-        let playhead = self.playhead(clock_sec);
+    pub(super) fn advance(&self, encoder: Option<&mut wgpu::CommandEncoder>, clock: ClipClock) {
+        let playhead = self.playhead(clock);
         let mut source = self.source();
         let encoder = match encoder {
             Some(enc) => {
@@ -68,7 +132,7 @@ impl LayerImage {
                 None
             }
         };
-        if let Some((head, _)) = self.seam(clock_sec) {
+        if let Some((head, _)) = self.seam(clock) {
             source.advance_seam(encoder, head, self.window);
         }
     }
@@ -151,7 +215,7 @@ impl PassPlan {
     /// park the clip on a frame. A seek holds the old frame up until the new one
     /// decodes. `None` when the layer plays no clip on this plan.
     pub fn clip_transport(&mut self, layer_id: &str, pause: Option<bool>, seek_sec: Option<f64>) -> Option<ClipTransport> {
-        let clock = self.clock_sec;
+        let clock = self.clock;
         let mut out = None;
         for img in self.images.iter_mut().filter(|i| i.layer_id == layer_id && i.feed.is_none()) {
             let Some((fps, frames, duration)) = img.source().clip_timing() else { continue };
@@ -159,7 +223,7 @@ impl PassPlan {
                 Some(true) if img.paused.is_none() => img.paused = Some(img.raw_playhead(clock)),
                 Some(false) => {
                     if let Some(raw) = img.paused.take() {
-                        img.offset_sec = raw - clock * img.rate as f64;
+                        img.play_from(raw, clock);
                     }
                 }
                 _ => {}
@@ -168,7 +232,7 @@ impl PassPlan {
                 let raw = img.window.raw_at(t, duration);
                 match img.paused.as_mut() {
                     Some(p) => *p = raw,
-                    None => img.offset_sec = raw - clock * img.rate as f64,
+                    None => img.play_from(raw, clock),
                 }
                 img.seeking = true;
             }
@@ -178,7 +242,7 @@ impl PassPlan {
                 duration_sec: duration,
                 fps,
                 frames,
-                rate: img.rate,
+                rate: img.speed(clock) as f32,
                 paused: img.paused.is_some(),
                 window: img.window,
             });
@@ -190,7 +254,7 @@ impl PassPlan {
     /// gain is its layer's fader, 0 when nothing draws it.
     pub fn playing_clips(&self, overrides: &ParamOverrides, visit: &mut dyn FnMut(crate::clip_sound::Playing)) {
         for (img, &drawn) in self.images.iter().zip(&self.drawn).filter(|(i, _)| i.duration_sec > 0.0 && i.feed.is_none()) {
-            let raw = img.raw_playhead(self.clock_sec);
+            let raw = img.raw_playhead(self.clock);
             // The chain's clip may sit on a stage; the fader is the layer's.
             let fader = || layer_opacity(overrides, chain_of(&self.scene, &img.layer_id).unwrap_or(&img.layer_id), false);
             visit(crate::clip_sound::Playing {
@@ -198,8 +262,10 @@ impl PassPlan {
                 path: &img.path,
                 raw,
                 pass_sec: img.window.pass_sec(img.duration_sec),
-                position: img.playhead(self.clock_sec).rem_euclid(img.duration_sec),
-                rate: if img.paused.is_some() { 0.0 } else { img.rate as f64 },
+                position: img.playhead(self.clock).rem_euclid(img.duration_sec),
+                rate: if img.paused.is_some() { 0.0 } else { img.speed(self.clock) },
+                // A tap moves a beat-synced clip by up to half a beat.
+                refire_sec: img.sec_per_beat().map_or(0.0, |k| k.abs() / 2.0) + 0.25,
                 gain: if drawn { fader() } else { 0.0 },
             });
         }
@@ -227,18 +293,18 @@ impl PassPlan {
     #[cfg(test)]
     pub(crate) fn first_clip(&self) -> (Arc<Mutex<ImageSource>>, f64) {
         let img = self.images.iter().find(|i| i.source().is_clip()).expect("a clip");
-        (Arc::clone(&img.source), img.playhead(self.clock_sec))
+        (Arc::clone(&img.source), img.playhead(self.clock))
     }
 
     #[cfg(test)]
     pub(crate) fn clip_clock(&self) -> f64 {
-        self.clock_sec
+        self.clock.sec
     }
 
     /// What the `time` uniform reads now, and whether the piece is still held at its start.
     #[cfg(test)]
     pub(crate) fn piece_time(&self) -> (f64, bool) {
-        (self.clock_sec - self.time_origin_sec, self.held_until.is_some())
+        (self.clock.sec - self.time_origin_sec, self.held_until.is_some())
     }
 
     /// Some layer of this plan reads a feed, whether it draws or not.
@@ -272,9 +338,9 @@ impl PassPlan {
         for (img, &drawn) in self.images.iter_mut().zip(&self.drawn) {
             // Muted / picked-out clips don't decode: no want, no upload.
             if drawn {
-                img.advance(Some(&mut *encoder), self.clock_sec);
+                img.advance(Some(&mut *encoder), self.clock);
                 if !img.current {
-                    let (on, seam) = img.shows(&img.source(), self.clock_sec);
+                    let (on, seam) = img.shows(&img.source(), self.clock);
                     if let Some(mix) = seam.filter(|_| on) {
                         img.current = true;
                         img.seam_mix = mix;
@@ -290,7 +356,7 @@ impl PassPlan {
         // frame when it started, and a late one beats a blank.
         for fade in self.fades.iter().flatten().filter(|f| f.drawn) {
             if let Some(out) = &fade.outgoing {
-                out.advance(Some(&mut *encoder), self.clock_sec);
+                out.advance(Some(&mut *encoder), self.clock);
             }
         }
         if newly_current {
@@ -394,11 +460,10 @@ pub(super) fn image_target<'p>(
     (layer_id, chain): (&str, &str),
     path: &Path,
     param: &ImageParam,
-    clock_sec: f64,
+    clock: ClipClock,
     lead_sec: f64,
-) -> (Option<&'p LayerImage>, f64, f64) {
-    let rate = param.rate as f64;
-    let clock_sec = clock_sec + lead_sec;
+) -> (Option<&'p LayerImage>, Option<f64>) {
+    let clock = clock.later(lead_sec);
     let same = |i: &&LayerImage| i.layer_id == layer_id && i.path == path;
     // Else the same file one step along the layer's chain: an effect added or
     // taken off in front of the clip moves it between the layer and its stages.
@@ -406,25 +471,27 @@ pub(super) fn image_target<'p>(
         p.images.iter().find(|i| i.path == path && chain_of(&p.scene, &i.layer_id) == Some(chain))
     };
     let prev = carry.plan().and_then(|p| p.images.iter().find(same).or_else(|| moved(p)));
-    let offset_sec = match prev {
+    let raw = match prev {
         // A new window (trim, loop mode, seamless fade) picks up on the clip time
         // it showed; the same window keeps the raw playhead, cycle and all.
         Some(i) if i.window != param.window => {
-            param.window.raw_continuing(&i.window, i.raw_playhead(clock_sec), i.duration_sec) - clock_sec * rate
+            Some(param.window.raw_continuing(&i.window, i.raw_playhead(clock), i.duration_sec))
         }
-        Some(i) => i.raw_playhead(clock_sec) - clock_sec * rate,
+        Some(i) => Some(i.raw_playhead(clock)),
         None => {
             let other = phase
                 .filter(|_| carry.plan().is_some())
-                .and_then(|p| p.images.iter().find(same).map(|i| i.raw_playhead(p.clock_sec + lead_sec)));
-            match other {
-                Some(raw) => raw - clock_sec * rate,
-                None if param.restart => -clock_sec * rate,
-                None => 0.0,
-            }
+                .and_then(|p| p.images.iter().find(same).map(|i| i.raw_playhead(p.clock.later(lead_sec))));
+            other.or(param.restart.then_some(0.0))
         }
     };
-    (prev, offset_sec, clock_sec * rate + offset_sec)
+    (prev, raw)
+}
+
+/// The raw playhead a clip's stream opens on. One that joins the clock beat-synced
+/// needs the clip's length first, so it opens at its start and catches up.
+pub(super) fn opens_at(raw: Option<f64>, param: &ImageParam, clock: ClipClock) -> f64 {
+    raw.unwrap_or(if param.beats.is_some() { 0.0 } else { clock.sec * param.rate as f64 })
 }
 
 /// The scene layer whose chain `id` (a layer or one of its stages) is.
@@ -497,7 +564,7 @@ fn image_jobs(
     phase: Option<&PassPlan>,
     lead_sec: f64,
 ) -> Vec<(usize, (PathBuf, f64, ClipWindow))> {
-    let clock_sec = carry.plan().map_or(0.0, |p| p.clock_sec);
+    let clock = carry.plan().map_or(ClipClock::ZERO, |p| p.clock);
     let run = run_order(scene);
     let mut jobs: Vec<(usize, (PathBuf, f64, ClipWindow))> = Vec::new();
     for (bi, entry) in run.iter().enumerate().filter(|(_, e)| !e.fed) {
@@ -506,9 +573,9 @@ fn image_jobs(
         let Ok(resolved) = LayerEffect::from_params(def, &layer.params) else { continue };
         let Some(param) = layer_image(&resolved, pack, &layer.id).filter(|p| p.feed.is_none()) else { continue };
         let path = scene_dir.join(&param.clip);
-        let (prev, _, playhead) = image_target(carry, phase, (&layer.id, &entry.chain), &path, &param, clock_sec, lead_sec);
+        let (prev, raw) = image_target(carry, phase, (&layer.id, &entry.chain), &path, &param, clock, lead_sec);
         if !matches!((carry, prev), (Carry::Replace(_), Some(_))) {
-            jobs.push((bi, (path, playhead, param.window)));
+            jobs.push((bi, (path, opens_at(raw, &param, clock.later(lead_sec)), param.window)));
         }
     }
     jobs

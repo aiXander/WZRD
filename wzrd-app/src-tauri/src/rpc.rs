@@ -73,6 +73,7 @@ pub fn scene_get_state(state: State<AppState>, leg: Option<String>) -> Result<Va
 pub fn transport_set(
     state: State<AppState>,
     bpm: Option<f64>,
+    beat_ago_ms: Option<f64>,
     resync: Option<bool>,
     sync: Option<bool>,
     leg: Option<String>,
@@ -81,6 +82,7 @@ pub fn transport_set(
         "transport.set",
         json!({
             "bpm": bpm,
+            "beat_ago_ms": beat_ago_ms,
             "resync": resync.unwrap_or(false),
             "sync": sync.unwrap_or(false),
             "leg": leg,

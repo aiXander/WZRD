@@ -111,7 +111,7 @@ impl PassPlan {
         extras: BuildExtras<'_>,
     ) -> Result<Self> {
         let BuildExtras { opened, phase } = extras;
-        let clock_sec = carry.plan().map_or(0.0, |p| p.clock_sec);
+        let clock = carry.plan().map_or(ClipClock::ZERO, |p| p.clock);
         // Before any bind group exists: they capture the surface textures' views.
         // A changed photo or depth map re-bakes (inline here, on a worker in `Core`).
         gpu.ensure_surface_bundle(pack);
@@ -247,13 +247,12 @@ impl PassPlan {
             });
             let image = image_param.as_ref().filter(|p| p.feed.is_none()).and_then(|param| {
                 let path = scene_dir.join(&param.clip);
-                let (prev, offset_sec, raw_playhead) =
-                    image_target(carry, phase, (&layer.id, &entry.chain), &path, param, clock_sec, 0.0);
+                let (prev, raw) = image_target(carry, phase, (&layer.id, &entry.chain), &path, param, clock, 0.0);
                 let source = match (carry, prev) {
                     (Carry::Replace(_), Some(i)) => Ok(Arc::clone(&i.source)),
                     _ => opened[bi]
                         .take()
-                        .unwrap_or_else(|| ImageSource::open(gpu, &path, raw_playhead, param.window))
+                        .unwrap_or_else(|| ImageSource::open(gpu, &path, opens_at(raw, param, clock), param.window))
                         .map(|s| Arc::new(Mutex::new(s))),
                 };
                 match source {
@@ -274,7 +273,8 @@ impl PassPlan {
                             path,
                             source,
                             rate: param.rate,
-                            offset_sec,
+                            beats: param.beats,
+                            offset_sec: 0.0,
                             window: param.window,
                             duration_sec,
                             step_sec: prev.map_or(0.0, |i| i.step_sec),
@@ -283,11 +283,17 @@ impl PassPlan {
                             target: deck_target(&layer.select),
                             feed: None,
                             // A pause holds across any rebuild or TAKE (the same
-                            // file on the same layer); `raw_playhead` is its frame.
-                            paused: prev.and_then(|i| i.paused).map(|_| raw_playhead),
+                            // file on the same layer); `raw` is its frame.
+                            paused: prev.and_then(|i| i.paused).and(raw),
                             seeking: false,
                         };
-                        let (on, seam) = image.shows(&image.source(), clock_sec);
+                        // `None` joins the free-running clock: no offset.
+                        if let Some(raw) = raw {
+                            image.play_from(raw, clock);
+                        }
+                        // A beat-synced clip opened a little off where the beat puts it.
+                        let held = held || (param.beats.is_some() && has_frame);
+                        let (on, seam) = image.shows(&image.source(), clock);
                         image.current = (on && seam.is_some()) || held;
                         image.seeking = held && !on;
                         image.seam_mix = seam.unwrap_or(0.0);
@@ -628,7 +634,7 @@ impl PassPlan {
             clear_color: wgpu::Color::BLACK,
             images,
             warnings,
-            clock_sec,
+            clock,
             time_origin_sec: 0.0,
             held_until: None,
             clips_ready: true,

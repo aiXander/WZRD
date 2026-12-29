@@ -117,6 +117,8 @@ for the left fabric") to that region.
 
 - `clip`: a HAP or DXV `.mov` (or a `.png`/`.jpg` still) — an absolute path (library
   clips, as `get_scene_context` lists them) or relative to the project folder. Only `.mov` plays as video — an mp4 needs `make_playable` first.
+- `beats`: for a clip made to a beat, how many beats one pass lasts. It then follows the
+  operator's tapped tempo, on the beat, and `rate` only gives the direction.
 - `placement`: `"region"` (default) fits the clip into each selected
   region's box — the box the region's clips were rendered for; `"canvas"`
   fits it to the whole frame and the region's mask cuts it out. Both
