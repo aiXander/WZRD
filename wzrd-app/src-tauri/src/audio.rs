@@ -14,7 +14,8 @@
 //! `settings.json` (set by "Choose folder…" in the lamp's popover) → a repo
 //! of that name next to this one or in the usual code folders.
 //!
-//! The child is ours: `shutdown_all` kills it with the app. A server started
+//! The child is ours: `shutdown_all` kills it with the app, and one that dies on
+//! its own is started again (`keep_running`; not with `WZRD_AUDIO=0`). A server started
 //! by hand is only attached to; its FFT setting is left alone.
 
 use std::io::{Read, Write};
@@ -35,6 +36,8 @@ const SETTINGS_KEY: &str = "audio_server_dir";
 /// `configs/main.yaml` → open the input device → bind.
 const SPAWN_WAIT: Duration = Duration::from_secs(20);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
+/// How often `keep_running` looks at the child, so also the pause between restarts.
+const CHECK_EVERY: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AudioServerStatus {
@@ -98,6 +101,29 @@ impl AudioServer {
         }
         self.set("running", None);
         self.status()
+    }
+
+    /// Start our child again whenever it has exited, for the app's life: without
+    /// it every audio-reactive dial sits still. Blocking, on its own thread. A
+    /// server started by hand, or one still running, is left alone.
+    pub fn keep_running(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        loop {
+            std::thread::sleep(CHECK_EVERY);
+            let exit = {
+                let mut child = state.audio_child.lock().expect("audio lock");
+                let exit = child.as_mut().and_then(|c| c.try_wait().ok().flatten());
+                if exit.is_some() {
+                    *child = None; // reaped; `launch` puts the next one here
+                }
+                exit
+            };
+            let Some(exit) = exit else { continue };
+            // Its log starts afresh with the next launch: keep why it went.
+            let log_path = hub::wzrd_dir().join("audio-server.log");
+            log::warn!("audio server exited ({exit}) — starting it again\n{}", log_tail(&log_path));
+            self.ensure(app, false);
+        }
     }
 
     /// Build + spawn + wait for its page to answer. A child that outlived an

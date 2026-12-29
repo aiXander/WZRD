@@ -371,7 +371,10 @@ pub fn run() {
                 let (audio_server, handle) = (Arc::clone(&audio_server), app.handle().clone());
                 let _ = std::thread::Builder::new()
                     .name("audio-server-start".into())
-                    .spawn(move || audio_server.ensure(&handle, false));
+                    .spawn(move || {
+                        audio_server.ensure(&handle, false);
+                        audio_server.keep_running(&handle);
+                    });
             }
             app.manage(audio_server);
 
