@@ -288,6 +288,35 @@ fn shutdown_all(state: &AppState) {
     }
 }
 
+/// The desk's timers (row auto-play, throttled writes, the hub wire) keep their
+/// rate while another app covers the window. WebKit counts a covered page as
+/// hidden and slows it three ways: it suspends the page's process
+/// (`backgroundThrottling` in tauri.conf.json turns that off), holds timers to one
+/// tick a second, and lets App Nap stall the process for seconds. Only private
+/// preferences stop the last two; without them auto-play misses short loops.
+#[cfg(target_os = "macos")]
+fn keep_covered_page_running(app: &tauri::AppHandle) {
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{msg_send, sel};
+    let Some(main) = app.get_webview_window("main") else { return };
+    let set = main.with_webview(|webview| unsafe {
+        let view: *mut AnyObject = webview.inner().cast();
+        let config: *mut AnyObject = msg_send![view, configuration];
+        let prefs: *mut AnyObject = msg_send![config, preferences];
+        let timers: Bool = msg_send![prefs, respondsToSelector: sel!(_setHiddenPageDOMTimerThrottlingEnabled:)];
+        let nap: Bool = msg_send![prefs, respondsToSelector: sel!(_setPageVisibilityBasedProcessSuppressionEnabled:)];
+        if !timers.as_bool() || !nap.as_bool() {
+            log::warn!("this WebKit can't keep a covered desk at full rate: don't cover its window during a show");
+            return;
+        }
+        let _: () = msg_send![prefs, _setHiddenPageDOMTimerThrottlingEnabled: Bool::NO];
+        let _: () = msg_send![prefs, _setPageVisibilityBasedProcessSuppressionEnabled: Bool::NO];
+    });
+    if let Err(e) = set {
+        log::warn!("covered desk: {e}");
+    }
+}
+
 pub fn run() {
     let inner = env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"),
@@ -310,7 +339,17 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     render_core::hold_latency_critical_assertion();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // WebKit ends the page's process under memory pressure or on a crash of its
+    // own, which leaves a blank desk and no auto-play until someone reloads it.
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        log::error!("the desk's web process ended — reloading {:?}", webview.label());
+        if let Err(e) = webview.reload() {
+            log::error!("reloading the desk: {e}");
+        }
+    });
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
@@ -356,6 +395,9 @@ pub fn run() {
             } else {
                 log::warn!("no scene bound (WZRD_SCENE / --scene / recent project) — starting without an engine");
             }
+
+            #[cfg(target_os = "macos")]
+            keep_covered_page_running(app.handle());
 
             // Output starts off; scripted launches may turn it on.
             output::guard_operator_window(app.handle());

@@ -1386,6 +1386,12 @@ every `msg_send`, hundreds per frame through wgpu's Metal backend) and
 
 ## Traps
 
+- **A fully covered window is a hidden page to WebKit**, which suspends its process, holds
+  timers to one tick a second and stalls them for ~10 s at a time: auto-play lives there.
+  `backgroundThrottling` (tauri.conf.json) and `lib.rs::keep_covered_page_running` (two private
+  WebKit preferences, a log line when they are missing) switch that off. `document.hidden` is
+  still true and `requestAnimationFrame` still stops, so nothing the wall needs may hang on
+  either. A web process that dies is reloaded.
 - **The app has no UI tests; its small pure rules are pinned by node-run checks.** `pnpm check:deck-rows` (the filing rule's vectors, also run by `test.py mcp`) and `pnpm check:rules` (`needsClip`, the target helpers, `sceneJsonFor`, `isActiveJob`; also run by `test.py mcp`, right after the deck-row check). The modules they import (`scene.ts`, `deckRows.ts`, `api/jobStatus.ts`) may import the store only as types, or node can't load them. Change a pinned rule and its vectors together.
 - **HTML5 drag-and-drop doesn't work inside the shell.** Tauri's native
   drag-drop stays on (Finder drops into show setup, `useFileDrop.ts`), and
