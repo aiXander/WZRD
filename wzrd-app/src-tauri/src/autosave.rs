@@ -160,12 +160,30 @@ fn fingerprint(snap: &Snapshot) -> u64 {
 }
 
 fn live_scene(session: &Session) -> Option<String> {
-    let reply = session.engine.as_ref()?.request(
-        "scene.getState",
-        json!({ "leg": "live" }),
-        Duration::from_secs(1),
-    );
+    leg_scene(session, "live")
+}
+
+/// One leg's scene as the engine last held it. An inline read, so a crashed
+/// engine still answers.
+fn leg_scene(session: &Session, leg: &str) -> Option<String> {
+    let reply = session.engine.as_ref()?.request("scene.getState", json!({ "leg": leg }), Duration::from_secs(1));
     reply.ok()?.get("json")?.as_str().map(str::to_string)
+}
+
+/// Before a crashed engine boots again (`recovery.rs`): what played goes to
+/// `scene.json` and the draft to its own file, so each leg comes back as it was.
+/// `scene.json` alone holds the operator's draft (cues included) and never an
+/// agent's wall edits, so booting on it changes the wall. The engine must be down.
+pub fn keep_legs(session: &Session) {
+    let dir = session.scene_dir();
+    // The draft first: with the wall's scene in `scene.json`, it is the only copy.
+    for (leg, path) in [("design", dir.join(DRAFT)), ("live", session.scene_path.clone())] {
+        let Some(text) = leg_scene(session, leg).filter(|t| is_json(t)) else { return };
+        if let Err(e) = write_atomic(&path, &text) {
+            log::warn!("recovery: the {leg} scene was not kept: {e}");
+            return;
+        }
+    }
 }
 
 /// Managed state: the on/off switch and the worker's wake-up.

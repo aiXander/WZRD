@@ -829,12 +829,6 @@ impl EngineHandle {
         }
     }
 
-    /// Identity of this engine instance (recovery checks that the engine it
-    /// restarts is still the session's).
-    pub fn instance_id(&self) -> usize {
-        Arc::as_ptr(&self.inner) as usize
-    }
-
     fn send_preview_cfg(&self, cfg: PreviewCfg) {
         let _ = self.inner.preview_tx.send(cfg);
     }
@@ -1098,7 +1092,7 @@ fn render_thread(
     log::info!("engine render thread exiting");
     // Not after a requested stop: that's a shutdown or switch in progress.
     if let Some(msg) = crash.filter(|_| !inner.stop.load(Ordering::Relaxed)) {
-        crate::recovery::engine_crashed(&app, Arc::as_ptr(&inner) as usize, &msg);
+        crate::recovery::engine_crashed(&app, &msg);
     }
 }
 

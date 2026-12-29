@@ -387,5 +387,11 @@ pub fn engine_restart(app: AppHandle, state: State<AppState>) -> Result<Value, S
     if !scene.is_file() {
         return Err("no project open — pick one from the project menu".into());
     }
-    open(&app, &state, scene)
+    let session = state.session();
+    let crashed = session.engine.as_ref().is_some_and(|e| !e.status().running);
+    open_with(&app, &state, scene, || {
+        if crashed {
+            crate::autosave::keep_legs(&session);
+        }
+    })
 }
