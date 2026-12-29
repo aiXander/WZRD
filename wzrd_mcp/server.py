@@ -143,6 +143,7 @@ from . import google_tools as _google_tools  # noqa: E402, F401
 from . import local_tools as _local_tools  # noqa: E402, F401
 from . import studio_tools as _studio_tools  # noqa: E402, F401
 from . import engine_tools as _engine_tools  # noqa: E402, F401
+from . import vj_tools as _vj_tools  # noqa: E402, F401
 from . import feedback as _feedback  # noqa: E402, F401
 from . import hub as _hub  # noqa: E402, F401  (the app's /api/* routes)
 
@@ -228,17 +229,16 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
      ("projection-story", "video-prompting"),
      ("pika_h3_image_to_video", "kling_v25_image_to_video", "extract_frames", "concat_videos",
       "check_frames", "subtract_background")),
-    ("Free, on Xander's GPU box: keyframes shaped by the show's edges, beat-driven morph loops",
+    ("Free, on Xander's GPU box: keyframes from the show's edges, beat-driven morph loops",
      ("h3-local",), ()),
     ("Abstract looping textures, VJ loops, region fills, style recipes, growth blooming across the "
      "wall (style images give colour and texture only, never someone's picture)",
      ("textureflow",), ("texture_flow", "growth_mask", "list_recipes", "save_recipe")),
-    ("Separate animation per region (windows, panels, trunk vs canopy)", ("region-animation",), ()),
+    ("Separate animation per region (windows…)", ("region-animation",), ()),
     ("A character (from a photo, drawing or description) that walks the wall, behind nearer parts and "
      "up edges", ("character-walk",), ("walk_character",)),
-    ("Drawings made on the show's printed sheets: a phone photo → the drawing on the wall where it was "
-     "drawn", ("drawing-sheets",), ("rectify_drawing",)),
-    ("Videos people send in → clips fitted to the canvas, in the custom-requests deck",
+    ("Drawings on the show's printed sheets: a phone photo → the drawing in its place on the wall", ("drawing-sheets",), ("rectify_drawing",)),
+    ("Videos people send in → clips in the custom-requests deck",
      ("preprocess-custom-requests",), ()),
     ("How light really looks on the wall; any video made engine-playable", (),
      ("view_media", "simulate_projection", "make_playable")),
@@ -247,8 +247,10 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
      (), ("add_to_deck", "file_effects")),
     ("What the operator picked in the app (\"these styles\", \"this one\"), and render jobs", (),
      ("studio_selection", "jobs")),
-    ("Change what the engine renders (the design leg; going live is the operator's)", ("live-engine",),
+    ("Change the draft the engine renders (the design leg)", ("live-engine",),
      ("get_scene_context", "upsert_layer", "set_params", "remove_layer", "set_groups", "set_labels")),
+    ("Be the night's VJ, live on the wall (the operator's AGENT switch)", ("vj-night",),
+     ("vj_status", "vj_look", "vj_tiles", "vj_play", "vj_mix", "vj_fx", "vj_draft")),
     ("Design, write or rework a WGSL shader (an effect on a clip, or a generator)",
      ("shader-craft", "live-engine"), ("upsert_effect",)),
 ]

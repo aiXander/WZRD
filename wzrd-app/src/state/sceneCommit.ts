@@ -142,6 +142,10 @@ function schedulePersist(text: string) {
   persistTimer = window.setTimeout(() => {
     persistTimer = null;
     if (pending !== text) return;
+    // An agent changed the draft since (`telemetry.ts::resyncChange`): the engine reloads
+    // this file, so writing our older text would undo the agent's edit. The next edit of
+    // ours carries both to disk.
+    if (useStore.getState().sceneJson !== text) return;
     writeSceneFile(text)
       .then(() => {
         // Only clear dirty if nothing changed while the write was in flight.
@@ -397,6 +401,18 @@ async function drainWall() {
   wallBusy = false;
 }
 
+/** Why the engine last refused a wall edit; cleared by `wallAnswer`. */
+let refusedWhy: string | null = null;
+
+/** Make a wall edit and wait until the engine has taken or refused it (its shader's probe
+ *  included): null, or why not. The desk itself never waits; an agent has to know. */
+export async function wallAnswer(edit: () => void): Promise<string | null> {
+  refusedWhy = null;
+  edit();
+  while (wallBusy) await wallRun?.catch(() => {});
+  return refusedWhy;
+}
+
 function wallLanded(edit: WallEdit) {
   wallMirrors = wallMirrors.filter((m) => m.seq > edit.seq);
 }
@@ -410,6 +426,7 @@ function wallLanded(edit: WallEdit) {
  *  then every text it leaves costs one parse. */
 function wallFailed(e: unknown) {
   wallQueued = null;
+  refusedWhy = String(e).replace(/^needs_probe: /, '');
   const out = wallMirrors
     .map((m) => ({ mark: m.mark, patch: scenePatch(m.before, m.after) }))
     .filter((m): m is { mark: number; patch: Patch } => m.patch != null)
@@ -429,7 +446,7 @@ function wallFailed(e: unknown) {
       );
     rollbackObserver?.scrub(Math.min(...out.map((m) => m.mark)), fix);
   }
-  useStore.getState().toast(`Not on the wall: ${String(e).replace(/^needs_probe: /, '')}`, 'warn');
+  useStore.getState().toast(`Not on the wall: ${refusedWhy}`, 'warn');
   void refreshLiveScene();
 }
 

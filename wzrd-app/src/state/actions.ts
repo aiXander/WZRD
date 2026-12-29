@@ -308,8 +308,9 @@ export function setQuantize(q: Quantize) {
  *  §2.6): the draft stays editable, but nothing done while the TAKE waits for the
  *  bar line reaches the wall.
  *  The marks below are read at the press for the same reason: a group edited
- *  during the wait goes with the next one, not this one. */
-export async function take(opts?: { now?: boolean }) {
+ *  during the wait goes with the next one, not this one.
+ *  Resolves to null, or why the engine refused it. */
+export async function take(opts?: { now?: boolean }): Promise<string | null> {
   const st = useStore.getState();
   const fadeS = st.masters?.clipFade ?? 0.5;
   const q: Quantize = opts?.now ? 'now' : quantize;
@@ -326,9 +327,11 @@ export async function take(opts?: { now?: boolean }) {
     // What an agent cued is on the wall now; one it cues during the wait stays tagged.
     const now = useStore.getState();
     now.setAgentCues(now.agentCues.filter((id) => !agent.includes(id)));
+    return null;
   } catch (e) {
     if (groups) useStore.getState().setGroupsPending(true);
     st.toast(`TAKE refused — ${e}`, 'warn');
+    return String(e);
   }
 }
 
@@ -1843,6 +1846,23 @@ function writeLiveMod(layer: string, param: string, fn: (prev: any) => any) {
       true
     );
   }
+}
+
+/** One dial of a layer, stage or master effect on the wall and its copy on the draft,
+ *  whatever the aim (`agentDesk.ts`). A number or a modulation needs no rebuild; a colour
+ *  is a scene edit. Doesn't wait for a frame, which a covered window never gets. */
+export function setWallDial(id: string, param: string, value: unknown) {
+  // A knob held on the wall would mask it.
+  if (useStore.getState().overrides.live[id]?.[param] != null) {
+    writePin(id, param, null, 'live');
+    writePin(id, param, null, 'design');
+  }
+  if (typeof value === 'number' || isDriver(value)) return writeLiveMod(id, param, () => value);
+  commitOnLeg((s) => {
+    const e = findLayerOrStage(s, id);
+    if (e) e.params = { ...(e.params ?? {}), [param]: value };
+    return s;
+  }, 'live');
 }
 
 /** Rewrite one modulated param's driver object (no-op if it isn't one). */

@@ -884,7 +884,7 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 | `fps` | 2 Hz | Honest throughput (frames/wall-second) + p50 frame time. |
 | `frame_stats` | 2 Hz | p50/p95/p99 + mask-slice / pipeline / pass counts (counts follow the **design** plan in two-leg mode — §2.6). |
 | `drivers` | 10 Hz | Per layer·param: name, source description, live value, affects-count, `overridden` (§5.5 — value then reports the override). Rows come from the **design** plan in two-leg mode. Built only while ≥1 subscriber listens. |
-| `audio` | 30 Hz | L/M/H bands + onset envelopes. Built only while ≥1 subscriber listens. The app no longer subscribes (it shows no levels); kept for external clients. |
+| `audio` | 30 Hz | L/M/H bands + onset envelopes + `bpm`, the tempo the audio server hears (0 = none). Built only while ≥1 subscriber listens. The app no longer subscribes (it shows no levels); kept for external clients. |
 | `audio_features` | on change | `{features: [{addr, kind: level\|event, count}]}`: everything the audio server has broadcast this session (§2.1; sticky). The modulation picker's list. |
 | `transport` | 30 Hz | `{live: {bpm, beats}, design: {bpm, beats}}` — musical position for the UI's beat lamps and the auto-pilot's bar boundaries. Not sticky; built only while ≥1 subscriber listens. |
 | `audio_freshness` | 1 Hz + edges | fresh/stale/down (sticky). |
@@ -1868,6 +1868,9 @@ only cues a tile, a mute or a tempo. Agents *see* the wall's mixer, held knobs
 and masters read-only in `get_scene_context`. And chat is for the *next* look,
 never for timing to the music: a turn (read, write, probe) takes seconds, so
 the agent surface is built to line things up ahead and never to hit a beat.
+**One exception (Xander, 2026-12-29):** a night he hands to an agent with the desk's AGENT switch.
+Its `vj_*` tools play the wall through the app, not over this WS
+([mcp-server.md](mcp-server.md) "The VJ's seat"); the authoring tools here stay on design.
 
 **Facet taxonomy** — one vocabulary for read scope, write verbs, and change
 tags: `regions` (backed by `pack.info`), `layers` (`scene.getState` +

@@ -64,6 +64,7 @@ import {
 } from './clips';
 import { UNASSIGNED, fileRow, knownRows, layerRow, normalizeRows, rowLayer, type Autopilot, type Hold, type RowInfo } from './deckRows';
 import { CANVAS_TARGET, PLAIN_CLIP, findLayerOrStage, groupTarget, layersAndStages, needsClip, parseScene, prettify, sceneIds, targetOfSelect, type Layer } from './scene';
+import { agentLive } from './agentLive';
 import { newestEntryId } from './history';
 import { reshare } from './reshare';
 import { commitOnLeg, commitSceneMutation, settleCommits } from './sceneCommit';
@@ -554,8 +555,8 @@ export const autoplayOn = (a: Autopilot | null | undefined): a is Autopilot => !
 
 /** Row auto-play (D9): change its switch, order or play time. Switching it on plays
  *  from the deck shown now; switching it off keeps the order and time for next time. */
-export function setRowAutopilot(layer: string, patch: { off?: boolean; mode?: Autopilot['mode']; hold?: Hold }) {
-  const deck = activeDeck(useDecks.getState().doc)?.name;
+export function setRowAutopilot(layer: string, patch: { off?: boolean; mode?: Autopilot['mode']; hold?: Hold; deck?: string }) {
+  const deck = patch.deck ?? activeDeck(useDecks.getState().doc)?.name;
   const select = rowRef(layerRow(layer))?.select;
   if (!deck || !select) return;
   return editDecks((d) => {
@@ -581,6 +582,20 @@ export function followDeck(layer: string) {
   return editDecks((d) => {
     const a = d.layers?.[layer]?.autopilot;
     if (a) a.deck = deck;
+  });
+}
+
+/** An agent played tiles from `deck`, which needn't be the one shown: like a hand play,
+ *  their NEW marks go and their rows' auto-play carries on in that deck. */
+export function notePlayed(plays: { layer: string; path: string }[], deck: string) {
+  return editDecks((d) => {
+    const from = d.decks.find((k) => k.name === deck);
+    for (const { layer, path } of plays) {
+      const slot = from && findSlot(from, path)?.slot;
+      if (slot) delete slot.new;
+      const pilot = d.layers?.[layer]?.autopilot;
+      if (autoplayOn(pilot)) pilot.deck = deck;
+    }
   });
 }
 
@@ -729,7 +744,8 @@ export function useDecksLivePoll() {
   useEffect(() => {
     if (mounted++ === 0) {
       loadDecks();
-      timer = window.setInterval(() => !document.hidden && loadDecks(), 2000);
+      // Not while the desk is covered, unless an agent plays: auto-play has to see its new tiles.
+      timer = window.setInterval(() => (!document.hidden || agentLive()) && loadDecks(), 2000);
     }
     return () => {
       if (--mounted === 0) window.clearInterval(timer);

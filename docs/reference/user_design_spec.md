@@ -40,7 +40,7 @@ WZRD is played like a VJ rig — the Resolume lineage, but semantic. This is the
 
 **Auto-pilot — a chain that keeps the surface alive without me.** A **playlist** of looks I've pre-approved, each holding some bars or minutes before crossfading on, looping until I stop it (§13). A bad entry is skipped and logged, never a black surface. The AI may riff lightly inside the queue so it doesn't loop too obviously.
 
-**The AI only ever touches Design.** It has no visibility into Live and no way to change it. It emits the **complete effect** each turn — never a diff — and self-corrects from its own compile errors without me refereeing. Nothing reaches the projector until I Promote, and a broken save never blanks the surface: the last good pipeline keeps painting and the error surfaces quietly in design (§5).
+**The AI only ever touches Design** (except on a night I hand it the wall with the AGENT switch). It has no visibility into Live and no way to change it. It emits the **complete effect** each turn — never a diff — and self-corrects from its own compile errors without me refereeing. Nothing reaches the projector until I Promote, and a broken save never blanks the surface: the last good pipeline keeps painting and the error surfaces quietly in design (§5).
 
 ---
 

@@ -32,6 +32,7 @@ import { ingestTelemetry } from './state/telemetry';
 import { useClipSound, useDecksLoader, usePlayedSignals } from './state/decks';
 import { useRowAutopilot } from './state/rowAutopilot';
 import { useHubWire } from './state/hub';
+import { useAgentDesk } from './state/agentDesk';
 import { ensureMasks } from './state/masks';
 import { loadLayout } from './ui/layoutStore';
 import { useShortcuts } from './state/shortcuts';
@@ -168,6 +169,7 @@ export default function App() {
   useRowAutopilot();
   useClipSound();
   useHubWire();
+  useAgentDesk();
 
   // The accent (index.css `--deck`) follows where your hands are: the wall's red
   // when aimed at it and in Align (warp + test patterns land on it), else the cue's cyan.

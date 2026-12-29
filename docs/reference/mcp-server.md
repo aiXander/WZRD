@@ -309,6 +309,29 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   maps, folder map;
   `region=` adds that target's render inputs.
 
+## The VJ's seat: an agent plays the wall
+
+For a night when Xander is in the room and not at the desk (decided 2026-12-29), an agent
+plays live, steered by a few words from his phone. Seven tools: `vj_status`, `vj_look`,
+`vj_tiles`, `vj_play`, `vj_mix`, `vj_fx`, `vj_draft`; craft in skill `vj-night`.
+
+- **The desk does the work.** A tool queues an act (`desk.py`), the app long-polls
+  `/api/desk/next`, runs it through the operator's own actions (`state/agentDesk.ts`) and
+  answers on `/api/desk/done`. So firing, FX chains, pins, undo, saving and auto-play keep their
+  one implementation, and the desk is never out of step with the wall. The price: the app must be
+  open. Writing the live leg from the hub was rejected: `live.load` would work, but the desk
+  would hold an old wall and undo the agent's work with its next edit.
+- **The gate is the AGENT switch** (the MCP lamp's popover, `state/agentLive.ts`), checked in the
+  desk before each act: this show, 24 h, off = read only. It applies to every agent on `/mcp`, not
+  one session. While it is on, auto-play also plays NEW tiles, and the hub won't restart itself onto
+  new code.
+- **A lost act is lost:** one the desk never picked up is taken off the queue when the tool gives
+  up, so nothing fires minutes later when the app is back.
+- **Made for a context that lasts eight hours.** Replies carry the present state in full and
+  briefly (a status is a few hundred tokens, a deck with its contact sheet about 1k), tiles go by name
+  instead of path, and what must survive a compaction is in the show's `vj_notes.md` and in `vj_status`
+  (which ends with the last eight acts).
+
 ## The project folder and its locked canvas
 
 `project.py`: a project (a **show**) is one folder under `projects/` that
@@ -1062,6 +1085,7 @@ returning issue shows up as a regression.
 | `media_tools.py` | `view_media` (the one look tool, below), `concat_videos` (→ `wzrd/concat.py`), `make_playable` / `extract_frames` + the C3 clip helpers (→ `wzrd/clips.py`), `check_frames` (→ `wzrd/check_frames.py`: numeric clip QC — flash rate, loop seam, haze, lit share, still-vs-surface shift; thresholds and their reasons in the module docstring) |
 | `google_tools.py`, `fal_tools.py`, `pika_tools.py` | hosted models — [hosted-models.md](hosted-models.md) |
 | `engine_tools.py` | engine authoring slice — [render-engine.md](render-engine.md) §2.7 |
+| `vj_tools.py`, `desk.py` | the VJ's seat: `vj_*` tools and their link to the app ("The VJ's seat" above) |
 | `stills.py` | a piece of the design scene (a layer, a generator alone, the whole scene) rendered offscreen by `render-core --still` from a temp folder with the show's maps + calibration; used by `view_media`, `upsert_effect`'s memory film and its app-closed compile |
 | `project.py`, `project_tools.py` | the local project folder (a render-core scene dir), `LAYOUT`, `project.json` + canvas, which project a call uses; tools `set_project`, `import_photos` (app-only), `show_info` (the agent's read of a show: canvas, regions, assets, a region's inputs) |
 | `assets.py`, `prompts.py` | named project assets (`assets.json`, `asset:` / `map:` expansion, resolution); prompt templates (WZRD + show scope) |

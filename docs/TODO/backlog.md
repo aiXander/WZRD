@@ -315,6 +315,12 @@ app keeps only ten days of logs. Open:
   fire DawnPortal on a release build with the output window on and watch `tick.*` and the
   first-frame compile time.
 
+## An unattended night (sweep 2026-12-29): found, not fixed
+
+- **A process that dies or hangs hard isn't restarted.** Recovery covers panics and a lost GPU, not a killed app or a hung render thread, and the output starts off at launch. Shape: `scripts/wzrd show` relaunches on a non-zero exit with the last `WZRD_OUTPUT`; a frame heartbeat ends a hung process.
+- **A hub that lives but doesn't answer is never replaced** (`hub.rs::ensure`): the agent loses its tools until someone presses Restart MCP. Shape: restart after ~3 min of silence once the lock's pid is a hub.
+- **The wall in a picture when the stage isn't on screen:** `vj_look` uses `preview.snapshot`, which needs the Show room open. Shape: an engine readback of the live composite, like `layer.snapshot`.
+
 ## Open bug: a layer goes dark and won't take fires until the app restarts
 
 Seen once (show `fey`, LIVE room, two-leg deck). Not reproduced, cause unknown; fixed by

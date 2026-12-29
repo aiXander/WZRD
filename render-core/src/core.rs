@@ -2186,6 +2186,7 @@ impl Core {
                     onset_high: self
                         .audio_state
                         .onset_envelope(crate::osc::AudioBand::High, 0.10),
+                    bpm: self.audio_state.bpm(),
                 });
             }
             // Musical clock for the UI's beat lamps + BPM readout, both legs

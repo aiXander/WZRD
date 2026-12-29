@@ -5,8 +5,9 @@ Code session: scoped reads (`get_scene_context`), facet-bound write verbs
 (layers / effects / regions). Looking at the result is `view_media`'s
 (`layer:` / `effect:` / `design` refs, rendered offscreen by `stills.py`). Live operator controls
 (masters, promote/pull, preview source, probe thresholds) are deliberately
-NOT tools — they are the human's UI knobs, and the human's `promote` is the
-gate to the projector. Every write lands on the **design** leg (the engine's
+NOT tools here — they are the human's UI knobs, and the human's `promote` is the
+gate to the projector (on a night the human hands over, `vj_tools.py` plays the
+wall through the app, behind its AGENT switch). Every write in this module lands on the **design** leg (the engine's
 blanket leg rule); no tool takes a `leg` parameter.
 
 Transport: persistent JSON-RPC over WebSocket to the engine at
@@ -1079,7 +1080,7 @@ async def _wall_section(design: dict, pack: dict, ids: Optional[list[str]], labe
         return None
     if not live.get("json"):
         return None
-    head = "on the wall (the live leg; read-only: the operator fires and TAKEs, agents never write it):"
+    head = "on the wall (the live leg; read-only here: the operator fires and TAKEs; only the vj_* tools write it, with the AGENT switch on):"
     # The wall's own mixer and held knobs: the audience sees these, not the design's.
     try:
         wall_ov = (await _client.request("param.list", {"leg": "live"})).get("overrides", {})

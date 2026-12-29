@@ -282,6 +282,19 @@ const withCue = (text: string) => {
   is('reorder since kept', tb({ layers: [L('c'), L('a'), L('b')] }, { layers: [L('a'), L('b'), L('c')] }, { layers: [L('b'), L('a'), L('c')] }), { layers: [L('c'), L('a'), L('b')] });
 }
 
+// An agent's edit lands on the draft before the desk's own last edit is saved: the older text
+// must not reach scene.json, since the engine reloads that file over the agent's edit.
+{
+  const e = aimedAtWall(scene('plain'), []);
+  const saved: string[] = [];
+  e.writeSceneFile = (async (t: string) => void saved.push(t)) as any;
+  commit.commitDraftMutation(setDial(0.5));
+  await settle();
+  useStore.getState().setSceneJson(scene('agents_own', 0.5));
+  await new Promise((r) => setTimeout(r, 700));
+  expect('an agent edit before the save: not overwritten', saved.length, 0);
+}
+
 if (bad) process.exit(1);
 console.log(`scene commit: ${n} checks ok`);
 process.exit(0);

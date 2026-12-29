@@ -170,6 +170,12 @@ impl AudioFeatures {
         }
     }
 
+    /// The tempo the audio server hears (`/audio/bpm`), as sent; 0 while it hears none.
+    pub fn bpm(&self) -> f32 {
+        let map = self.features.read().expect("audio features lock");
+        map.get("/audio/bpm").and_then(|f| f.slots.first()).map_or(0.0, |s| f32::from_bits(s.value.load(Ordering::Relaxed)))
+    }
+
     /// Changes whenever [`Self::feature_list`] would.
     pub fn features_rev(&self) -> u64 {
         self.features_rev.load(Ordering::Relaxed)

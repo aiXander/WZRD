@@ -15,7 +15,7 @@
 // moves the aim or the selection. A wall step mirrors onto the draft like any fire, so
 // while the operator has cued something else on the row (another clip, or a stop) it
 // holds: the cue is their "next", and stepping would overwrite it without a word. It skips NEW slots (an agent's arrival never
-// reaches the wall without a human act), missing or converting files and generators
+// reaches the wall without a human act; with the AGENT switch on that act was made), missing or converting files and generators
 // whose shader is gone. Nothing plays on the row: it waits for the first click.
 //
 // "Finished a loop" reads the engine's clip transport (`clip.transport`, a queued
@@ -27,18 +27,25 @@ import { clipTransport, type LegName } from '../api/ipc';
 import { clipPlayerOf, clipsByLayer, isGeneratorPath, playSlot } from './clips';
 import { autoplayOn, followLayer, layerRow, rowRef, useDecks, type Slot } from './decks';
 import type { Hold, RowInfo } from './deckRows';
+import { agentLive } from './agentLive';
 import { useStore } from './store';
 
 const TICK_MS = 250;
 const GENERATOR_BARS = 8;
 
-type Watch = { leg: LegName; path: string; last: number | null; since: number; beats: number; loops: number };
+type Watch = { leg: LegName; path: string; last: number | null; since: number; beats: number; loops: number; /** The tile auto-play stepped from. */ from?: string };
+/** A refusal (its probe and the retry included) shows within this long. */
+const REFUSED_WITHIN_MS = 15_000;
 
 /** Where each auto-play row stood at the last tick. */
 const watching = new Map<string, Watch>();
 /** Shuffle's bag per row: the tiles played since it last ran out. */
 const shuffled = new Map<string, Set<string>>();
 let busy = false;
+/** Per row, the tiles that didn't stay on when auto-play fired them (the engine refused one:
+ *  too heavy, a broken file), until when to skip them. Else `next` would try the same one forever. */
+const refused = new Map<string, Map<string, number>>();
+const REFUSED_MS = 10 * 60_000;
 /** Rows the operator just retriggered, until when: the jump back is not a loop. */
 const retriggered = new Map<string, number>();
 
@@ -51,18 +58,21 @@ export function autopilotRetriggered(layer: string) {
 const beatsOf = (leg: LegName) => useStore.getState().transport?.[leg]?.beats ?? 0;
 const fresh = (leg: LegName, path: string): Watch => ({ leg, path, last: null, since: performance.now(), beats: beatsOf(leg), loops: 0 });
 
-/** The slots auto-play may play on a row: filled, reviewed (not NEW), not switched off, playable now. */
+/** The slots auto-play may play on a row: filled, reviewed (not NEW, unless an agent runs
+ *  the wall), not switched off, playable now. */
 function playable(slots: Slot[]): NonNullable<Slot>[] {
   const { missing } = useDecks.getState();
   const { catalog } = useStore.getState();
+  const trusted = agentLive();
   return slots.filter(
-    (s): s is NonNullable<Slot> => !!s && !s.new && !s.auto?.off && !missing.has(s.path) && (!s.generator || !!catalog[s.generator]),
+    (s): s is NonNullable<Slot> => !!s && (!s.new || trusted) && !s.auto?.off && !missing.has(s.path) && (!s.generator || !!catalog[s.generator]),
   );
 }
 
 /** The slot after `path` in row order (`next`) or the shuffle bag's pick; null when there is no other. */
 function nextSlot(row: Slot[], path: string, mode: 'next' | 'random', layer: string): NonNullable<Slot> | null {
-  const ok = playable(row);
+  const skip = refused.get(layer);
+  const ok = playable(row).filter((s) => (skip?.get(s.path) ?? 0) < performance.now());
   const others = ok.filter((s) => s.path !== path);
   if (!others.length) return null;
   if (mode === 'random') {
@@ -109,7 +119,11 @@ async function countLoops(w: Watch, layer: string): Promise<void> {
 /** Is the play time of what `w` watches up? */
 async function timeUp(w: Watch, layer: string, hold: Hold): Promise<boolean> {
   if (hold.seconds) return performance.now() - w.since >= hold.seconds * 1000;
-  if (isGeneratorPath(w.path)) return beatsOf(w.leg) - w.beats >= GENERATOR_BARS * 4;
+  if (isGeneratorPath(w.path)) {
+    // A restarted engine counts beats from 0 again: so does the row, or it would wait hours.
+    w.beats = Math.min(w.beats, beatsOf(w.leg));
+    return beatsOf(w.leg) - w.beats >= GENERATOR_BARS * 4;
+  }
   await countLoops(w, layer);
   return w.loops >= (hold.loops ?? 1);
 }
@@ -129,7 +143,14 @@ async function stepRow(layer: string, info: RowInfo, wall: Clips, cue: Clips) {
   const w = watching.get(layer);
   // New to this clip, or just retriggered (a read in flight may predate the seek): count afresh.
   const restarted = (retriggered.get(layer) ?? 0) > performance.now();
-  if (!w || w.path !== path || w.leg !== leg || restarted) return void watching.set(layer, fresh(leg, path));
+  if (!w || w.path !== path || w.leg !== leg || restarted) {
+    // Back on the tile it had just stepped from: the one it fired was refused.
+    if (w?.from === path && w.leg === leg && !restarted && performance.now() - w.since < REFUSED_WITHIN_MS) {
+      if (!refused.has(layer)) refused.set(layer, new Map());
+      refused.get(layer)!.set(w.path, performance.now() + REFUSED_MS);
+    }
+    return void watching.set(layer, fresh(leg, path));
+  }
   retriggered.delete(layer);
   const row = deck.rows[layerRow(layer)] ?? [];
   const own = row.find((s) => s?.path === path)?.auto;
@@ -141,7 +162,7 @@ async function stepRow(layer: string, info: RowInfo, wall: Clips, cue: Clips) {
   if (!next || !ref) return void watching.set(layer, fresh(leg, path));
   const id = playSlot(next, ref, leg);
   if (id && id !== ref.layer) void followLayer(ref.layer, id);
-  watching.set(id || layer, fresh(leg, next.path));
+  watching.set(id || layer, { ...fresh(leg, next.path), from: path });
 }
 
 async function tick() {
@@ -150,7 +171,7 @@ async function tick() {
   if (!doc || !st.sceneJson) return;
   const on = Object.entries(doc.layers ?? {}).filter(([, r]) => autoplayOn(r.autopilot));
   const ids = new Set(on.map(([layer]) => layer));
-  for (const map of [watching, shuffled]) for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
+  for (const map of [watching, shuffled, refused]) for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
   if (!on.length) return;
   const wall = clipsByLayer(st.liveSceneJson);
   const cue = clipsByLayer(st.sceneJson);

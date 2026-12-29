@@ -535,6 +535,8 @@ pub struct AudioSnapshot {
     pub onset_low: f32,
     pub onset_mid: f32,
     pub onset_high: f32,
+    /// The tempo the audio server hears, 0 while it hears none.
+    pub bpm: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]

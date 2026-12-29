@@ -497,7 +497,20 @@ export const useStore = create<Store>((set) => ({
   setAgentCues: (ids) => set({ agentCues: ids }),
 }));
 
+let wallHands = false;
+/** Run `fn` (synchronous) as if aimed at the wall, whatever the operator's room and aim,
+ *  which stay where they are: how an agent's act plays live (`agentDesk.ts`). */
+export function onWall<T>(fn: () => T): T {
+  const was = wallHands;
+  wallHands = true;
+  try {
+    return fn();
+  } finally {
+    wallHands = was;
+  }
+}
+
 /** The leg your controls touch: the aim's in the Show room (wall = live, cue = the
  *  draft), the draft everywhere else. Non-reactive twin: `actions.ts::controlLeg`. */
-export const legOf = (s: Pick<Store, 'route' | 'aim'>): LegName => (s.route === 'show' && s.aim === 'wall' ? 'live' : 'design');
+export const legOf = (s: Pick<Store, 'route' | 'aim'>): LegName => (wallHands || (s.route === 'show' && s.aim === 'wall') ? 'live' : 'design');
 export const useControlLeg = (): LegName => useStore(legOf);

@@ -1830,6 +1830,7 @@ def test_mcp():
     _deck_row_vectors()
     _app_rules()
     _app_scene_commit()
+    _vj_desk()
     _memory_film()
     _upsert_offline()
     _view_media()
@@ -3152,6 +3153,66 @@ def _app_rules():
     assert node, "node is needed for the app's rule checks"
     r = subprocess.run([node, "scripts/check_rules.ts"], cwd=app, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr or r.stdout
+
+
+def _vj_desk():
+    """An agent's acts on the wall (vj_tools.py → desk.py → the desk's long-poll), with this test as the
+    desk: tiles and rows go by name and arrive as the exact slot; the desk's refusal (the AGENT switch)
+    reaches the agent as an error; an act nobody picked up is dropped, never run when the desk is back."""
+    import asyncio
+    import json
+    import tempfile
+    from pathlib import Path
+    from fastmcp.exceptions import ToolError
+    from wzrd_mcp import desk, project, vj_tools
+
+    with tempfile.TemporaryDirectory() as tmp:
+        show = Path(tmp) / "night"
+        show.mkdir()
+        slot = lambda p, **k: {"path": p, "id": None, "fp": None, **k}
+        (show / "decks.json").write_text(json.dumps({
+            "schema": 1, "active": "Calm", "layers": {"faces": {"select": {"region": "r1"}, "label": "Big faces"},
+                                                      "win": {"select": {"region": "r2"}}},
+            "decks": [{"name": "Calm", "rows": {}},
+                      {"name": "Peak", "rows": {"layer:faces": [slot("/x/red_wall.mov", settings={"beats": 32}), None, slot("/x/ice.mov")],
+                                                "layer:win": [slot("/y/ice.mov"), slot("/y/ice_blue.mov")]}}]}))
+
+        async def run() -> None:
+            async def at_desk(ok: bool, text: str) -> dict:
+                act = await desk.next_act(5, ok, lambda: False)
+                desk.done(act["id"], ok, text)
+                return act
+            tiles = {"big faces": "Red Wall", "Win": "ice_blue"}
+            reply, act = await asyncio.gather(vj_tools.vj_play("peak", tiles), at_desk(True, "Big faces: red_wall"))
+            assert act["verb"] == "play" and act["args"]["deck"] == "Peak", act
+            assert [(p["layer"], p["slot"]["path"]) for p in act["args"]["plays"]] == [
+                ("faces", "/x/red_wall.mov"), ("win", "/y/ice_blue.mov")], act
+            assert act["args"]["plays"][0]["slot"]["settings"] == {"beats": 32}
+            assert "red_wall" in str(reply) and desk.live()
+            for wrong, says in (({"Big faces": "nope"}, "red_wall"), ({"roof": "ice"}, "Big faces [faces]")):
+                try:
+                    await vj_tools.vj_play("Peak", wrong)
+                    raise AssertionError(f"{wrong} was accepted")
+                except ToolError as exc:
+                    assert says in str(exc), exc
+            refused = await asyncio.gather(vj_tools.vj_mix(brightness=0.5), at_desk(False, "the AGENT switch is off"),
+                                           return_exceptions=True)
+            assert isinstance(refused[0], ToolError) and "AGENT switch is off" in str(refused[0]), refused
+            assert not desk.live()
+            try:
+                await desk.ask("play", {}, timeout=0.05)
+                raise AssertionError("an act nobody took was answered")
+            except ToolError as exc:
+                assert "nothing happened" in str(exc), exc
+            assert await desk.next_act(0, True, lambda: False) is None, "a dropped act still ran"
+
+        was, os.environ["WZRD_PROJECTS_ROOT"] = os.environ.get("WZRD_PROJECTS_ROOT"), tmp
+        pin = project.call_project.set("night")
+        try:
+            asyncio.run(run())
+        finally:
+            project.call_project.reset(pin)
+            os.environ.pop("WZRD_PROJECTS_ROOT") if was is None else os.environ.update(WZRD_PROJECTS_ROOT=was)
 
 
 def _app_scene_commit():

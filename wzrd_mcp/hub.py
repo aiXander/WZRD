@@ -48,7 +48,7 @@ from fastmcp.exceptions import ToolError, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from . import jobs, library, project
+from . import desk, jobs, library, project
 from ._log import _emit
 from .server import mcp
 
@@ -81,12 +81,16 @@ def usage(own_requests: int = 0) -> dict:
     return {"inflight": max(0, Activity.inflight - own_requests),
             "jobs": jobs.running_here(),
             "mcp_streams": Activity.mcp_streams,
-            "mcp_idle_s": None if Activity.last_mcp is None else round(time.time() - Activity.last_mcp, 1)}
+            "mcp_idle_s": None if Activity.last_mcp is None else round(time.time() - Activity.last_mcp, 1),
+            "agent_live": desk.live()}
 
 
 def in_use(u: dict) -> Optional[str]:
     """Why a hub with this `usage` counts as in use, or None. Mirrors the app's
-    `hub.rs::in_use`, so the hub restarts itself exactly when the app would."""
+    `hub.rs::in_use`, so the hub restarts itself exactly when the app would (which, starting
+    up, has no agent on the wall to wait for)."""
+    if u.get("agent_live"):
+        return "an agent plays the wall"
     if u["jobs"]:
         return f"{u['jobs']} job(s) running"
     if u["inflight"]:
@@ -180,7 +184,8 @@ class Activity:
         stream = get and is_mcp
         # The app keeps an `/api/jobs?wait=` long-poll open at all times: activity (the
         # idle exit waits), but not a call in flight, or the hub would never count as unused.
-        long_poll = get and path == "/api/jobs" and b"wait=" in scope.get("query_string", b"")
+        # So is the desk's wait for an agent's next act.
+        long_poll = get and path in ("/api/jobs", "/api/desk/next") and b"wait=" in scope.get("query_string", b"")
         if is_mcp:
             Activity.last_mcp = time.time()
         if stream:
@@ -426,6 +431,20 @@ async def _selection(request, body):
     if request.method in ("PUT", "POST"):
         return await _thread(library.set_selection, body)
     return await _thread(library.selection)
+
+
+# -- the desk: an agent's acts on the wall (desk.py) ---------------------
+@api("/api/desk/next")
+async def _desk_next(request, body):
+    """The desk waits here for the next act (`?wait=<s>`); `live` says whether the AGENT switch is on."""
+    return {"act": await desk.next_act(min(float(_q(request, "wait", 0) or 0), 30.0), _q(request, "live") == "1",
+                                        lambda: STOPPING)}
+
+
+@api("/api/desk/done", ("POST",))
+async def _desk_done(request, body):
+    desk.done(body["id"], bool(body["ok"]), str(body["text"]))
+    return {"ok": True}
 
 
 # -- jobs + spend -----------------------------------------------------------
