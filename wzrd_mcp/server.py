@@ -250,8 +250,8 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
      ("studio_selection", "jobs")),
     ("Change the draft the engine renders (the design leg)", ("live-engine",),
      ("get_scene_context", "upsert_layer", "set_params", "remove_layer", "set_groups", "set_labels")),
-    ("Be the night's VJ on the wall (operator's AGENT switch)", ("vj-night",),
-     ("vj_status", "vj_look", "vj_tiles", "vj_effects", "vj_play", "vj_mix", "vj_fx", "vj_draft")),
+    ("VJ live, for a night (operator's AGENT switch)", ("vj-night",),
+     ("vj_status", "vj_look", "vj_tiles", "vj_measure", "vj_effects", "vj_play", "vj_mix", "vj_fx", "vj_draft")),
     ("Design, write or rework a WGSL shader (an effect on a clip, or a generator)",
      ("shader-craft", "live-engine"), ("upsert_effect",)),
 ]

@@ -23,13 +23,14 @@ from fastmcp.exceptions import ToolError
 from fastmcp.utilities.types import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import deck_rows, desk, ear, library, project, stills
+from . import deck_rows, desk, ear, library, project, stills, tile_measures
 from .compat import normalize_scene
 from .engine_tools import _brief, _by_section, _client, _dial_compact, _effect_labels, _labelled, _name_key, _role
 from .server import tool
 
 _LINES = 60  # tiles one read lists
 _faded_at = 0.0  # when the last vj_play's crossfade is over
+_MEASURE_S = 60.0  # how long one vj_measure call works
 _EFFECTS = 12  # effects one search lists
 
 
@@ -103,10 +104,28 @@ def _find_tile(name: str, layer: str, deck: dict, labels: dict[str, str]) -> dic
     raise ToolError(f"no tile {name!r} in deck {deck['name']!r}; on that row: {', '.join(t['name'] for t in mine) or 'none'}")
 
 
-def _facts(tiles: list[dict]) -> None:
-    """Adds `about` (what it looks like, what the operator said of it) and `thumb` to each tile."""
+def _everywhere(name: str) -> list[str]:
+    """The slots of one tile (a clip, a generator) in every deck."""
+    _, doc = _doc()
+    labels, key = _effect_labels(), _name_key(name)
+    found: dict[str, tuple[str, set[str]]] = {}  # the clip or generator → (its name, its slots)
+    for d in doc.get("decks") or []:
+        for t in _tiles(d, labels):
+            slot = t["slot"]
+            base = re.sub(r" \d+$", "", t["name"]) if slot.get("generator") else Path(slot["path"]).stem
+            found.setdefault(slot.get("generator") or slot["path"], (base, set()))[1].add(slot["path"])
+    exact = [x for x in found.values() if _name_key(x[0]) == key]
+    hits = exact or [x for x in found.values() if key and key in _name_key(x[0])]
+    if len(hits) != 1:
+        raise ToolError(f"{name!r} fits {'several tiles: ' + ', '.join(x[0] for x in hits[:12]) if hits else 'no tile in any deck'}")
+    return sorted(hits[0][1])
+
+
+def _facts(tiles: list[dict], show: Path) -> None:
+    """Adds `about` (what was measured, what it looks like, what the operator said of it) and `thumb` to each tile."""
     paths = [t["slot"]["path"] for t in tiles if not t["slot"].get("generator")]
     known: dict[str, dict] = {}
+    measures = tile_measures.load(show)
     if paths:
         marks = ",".join("?" * len(paths))
         known = {r["path"]: library._item(r) for r in library.query(f"{library._ITEM_SQL} WHERE f.path IN ({marks})", paths)}
@@ -128,6 +147,8 @@ def _facts(tiles: list[dict]) -> None:
                 facts.append(f"score {item['score']}")
             facts += [", ".join([*item.get("tags", []), *item.get("agent_tags", [])]), item.get("notes") or ""]
             t["thumb"] = item.get("thumb")
+        if (m := measures.get(tile_measures.key(slot) or "")) and "error" not in m:
+            facts.insert(0, tile_measures.words(m))
         if beats := (slot.get("settings") or {}).get("beats"):
             facts.append(f"{beats:g} beats")
         if (slot.get("auto") or {}).get("off"):
@@ -268,7 +289,7 @@ async def vj_look(seconds: Annotated[float, Field(ge=0, le=8)] = 2.0) -> list:
 
 @_vj("The show's tiles", read_only=True, idempotent=True)
 async def vj_tiles(deck: Optional[str] = None, find: Optional[str] = None, look: bool = False) -> Any:
-    """What there is to play. No arguments: the decks, with how many tiles each row has. `deck`: its tiles by row, with what each looks like and the operator's score (0–9) and notes. `find` ("smoke gold"): tiles in every deck (or in `deck`) matching any word. `look` adds a contact sheet of their pictures, numbered as listed (about 1k tokens)."""
+    """What there is to play. No arguments: the decks, with how many tiles each row has. `deck`: its tiles by row, with what vj_measure found (flashing from steady to strobing, speed, light, colours), what each looks like and the operator's score (0–9) and notes. `find` ("steady dark red"): tiles in every deck (or in `deck`) matching any word. Down to three tiles or fewer, it also gives their files, for check_frames and view_media. `look` adds a contact sheet of their pictures, numbered as listed (about 1k tokens)."""
     def read() -> tuple[Path, dict, list[tuple[str, dict]], int]:
         folder, doc = _doc()
         labels = _effect_labels()
@@ -278,9 +299,9 @@ async def vj_tiles(deck: Optional[str] = None, find: Optional[str] = None, look:
             return folder, doc, tiles, len(tiles)
         words = [w for w in re.split(r"[\s,]+", (find or "").lower()) if w]
         if not words:
-            _facts([t for _, t in tiles[:_LINES]])
+            _facts([t for _, t in tiles[:_LINES]], folder)
             return folder, doc, tiles[:_LINES], len(tiles)
-        _facts([t for _, t in tiles])
+        _facts([t for _, t in tiles], folder)
         def score(x: tuple[str, dict]) -> int:
             hay = f"{x[0]} {x[1]['name']} {x[1]['slot'].get('generator') or ''} {x[1]['about']}".lower()
             return sum(w in hay for w in words)
@@ -304,9 +325,61 @@ async def vj_tiles(deck: Optional[str] = None, find: Optional[str] = None, look:
             lines.append(f" {head}")
             last = head
         lines.append(f"  {n}. {t['name']}" + (f" — {t['about']}" if t["about"] else ""))
+    if len(tiles) <= 3:  # down to a few: how the other tools (check_frames, view_media) call them
+        lines += [f"  file of {n}: " + (f"effect:{t['slot']['generator']}" if t["slot"].get("generator") else t["slot"]["path"])
+                  for n, (_, t) in enumerate(tiles, 1)]
     text = "\n".join(lines)
     sheet = await asyncio.to_thread(_contact_sheet, [t for _, t in tiles], folder) if look else None
     return [text, sheet] if sheet else text
+
+
+@_vj("Measure the tiles", idempotent=True)
+async def vj_measure(deck: Optional[str] = None) -> str:
+    """Before doors: film every tile that isn't measured yet (or this deck's) and keep how it flashes, moves, how bright and what colour it is; vj_tiles then says it beside each name and finds by it. A clip takes about 1 s, a generator 10; it works for a minute per call and says how many are left: call again until none are. Only new or changed tiles cost anything. Heavy on the Mac, so not while people watch the wall."""
+    def todo() -> tuple[Path, dict[str, dict], dict[str, dict], int]:
+        folder, doc = _doc()
+        decks = [_deck(deck, doc)] if deck else doc.get("decks") or []
+        slots = {k: t["slot"] for d in decks for t in _tiles(d, {}) if (k := tile_measures.key(t["slot"]))}
+        have = tile_measures.load(folder)
+        return folder, have, {k: s for k, s in slots.items() if k not in have}, len(slots)
+
+    folder, have, left, total = await asyncio.to_thread(todo)
+    began, done = time.monotonic(), 0
+    for key, slot in sorted(left.items(), key=lambda x: bool(x[1].get("generator"))):  # the quick ones first
+        if time.monotonic() - began > _MEASURE_S:
+            break
+        try:
+            have[key] = await _measure(slot)
+        except (ToolError, OSError, ValueError, RuntimeError) as exc:
+            have[key] = {"error": str(exc)[:200]}
+        done += 1
+        await asyncio.to_thread(tile_measures.save, folder, have)
+    bad = [k.split("@")[0].split("/")[-1] for k in left if "error" in have.get(k, {})]
+    rest = len(left) - done
+    return (f"{total - rest} of {total} tiles measured" + (f", {rest} left: call again" if rest else "")
+            + (f"; not measurable: {', '.join(bad)}" if bad else ""))
+
+
+async def _measure(slot: dict) -> dict:
+    import numpy as np
+    from wzrd.check_frames import video_frames
+    from .media_tools import _shader_film
+
+    if fx := slot.get("generator"):
+        dials = {k: v for k, v in (slot.get("params") or {}).items() if not k.startswith("@")}
+        frames, fps, *_ = await _shader_film(f"effect:{fx}", [1.0, 5.0], 15, 160, None, dials, {})
+        return await asyncio.to_thread(tile_measures.measure, frames, fps)
+
+    def clip() -> dict:
+        path = slot["path"]
+        if Path(path).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
+            from PIL import Image as Pil
+            with Pil.open(path) as im:
+                im = im.convert("RGB")
+                im.thumbnail((320, 320))
+                return tile_measures.measure(np.asarray(im)[None], 1)
+        return tile_measures.measure(*video_frames(path))
+    return await asyncio.to_thread(clip)
 
 
 @_vj("Effects for a row or the whole wall", read_only=True, idempotent=True)
@@ -383,6 +456,8 @@ async def vj_mix(
     clip_fade_s: Annotated[Optional[float], Field(ge=0, le=30, description="How long a tile takes to replace another.")] = None,
     bpm: Annotated[Optional[float], Field(ge=20, le=400, description="The tempo that clocks and beat-synced clips follow.")] = None,
     rows: Annotated[Optional[dict[str, RowMix]], Field(description='Row → {"opacity": 0.5} and/or its auto-play {"auto": "shuffle", "deck": "peak", "hold_s": 40}.')] = None,
+    skip: Annotated[Optional[list[str]], Field(description="Tiles auto-play must leave out from now on, in every deck: the ones the operator hates.")] = None,
+    unskip: Annotated[Optional[list[str]], Field(description="Tiles auto-play may pick again.")] = None,
     over_s: Annotated[float, Field(ge=0, le=600, description="Ride the faders there over this many seconds (masters and opacity); 0 = jump.")] = 3.0,
 ) -> str:
     """The mixer: the masters (the whole wall at once), each row's opacity and auto-play, the tempo. Set only what changes. Returns at once while a glide runs; the operator's hand on a fader ends its glide."""
@@ -401,9 +476,11 @@ async def vj_mix(
             out[_row_id(name, doc)] = row
         return out
     by_row = await asyncio.to_thread(plan)
-    if not masters and not by_row:
-        raise ToolError("nothing to change: name a master or a row")
-    return await desk.ask("mix", {"masters": masters, "rows": by_row, "over_s": over_s})
+    tiles = await asyncio.to_thread(lambda: [{"name": n, "paths": _everywhere(n), "off": off}
+                                             for names, off in ((skip, True), (unskip, False)) for n in names or []])
+    if not masters and not by_row and not tiles:
+        raise ToolError("nothing to change: name a master, a row or a tile to skip")
+    return await desk.ask("mix", {"masters": masters, "rows": by_row, "over_s": over_s, "skip": tiles})
 
 
 @_vj("Effects and dials on the wall")

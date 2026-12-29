@@ -32,6 +32,7 @@
   "vj_status": {"enabled": true, "timeout": 60},
   "vj_look": {"enabled": true, "timeout": 60},
   "vj_tiles": {"enabled": true, "timeout": 30},
+  "vj_measure": {"enabled": true, "timeout": 180},
   "vj_effects": {"enabled": true, "timeout": 30},
   "vj_play": {"enabled": true, "timeout": 60},
   "vj_mix": {"enabled": true, "timeout": 60},

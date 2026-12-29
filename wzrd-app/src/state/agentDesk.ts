@@ -21,7 +21,7 @@ import { addChainEffect, addMasterEffect, clearCues, fxStrength, legSceneJson, m
 import { agentLive } from './agentLive';
 import { BRIGHTNESS_MAX } from './brightness';
 import { clipsByLayer, isGeneratorPath, playSlot, stopSlot, type Playable } from './clips';
-import { autoplayOn, followLayer, layerName, layerRow, notePlayed, rowRef, setRowAutopilot, useDecks } from './decks';
+import { autoplayOn, followLayer, layerName, layerRow, notePlayed, rowRef, setRowAutopilot, skipTiles, useDecks } from './decks';
 import { effectLabel } from './effectLibrary';
 import { readChain, type ChainEntry } from './fxChain';
 import { SPEED_MAX } from './masterScale';
@@ -255,6 +255,8 @@ type Mix = {
   masters?: { brightness?: number; saturation?: number; speed?: number; audio?: number; clip_fade_s?: number; bpm?: number };
   rows?: Record<string, { opacity?: number; auto?: 'off' | 'next' | 'shuffle'; deck?: string; hold_s?: number }>;
   over_s?: number;
+  /** Tiles auto-play leaves out (`off`) or takes back, by path; `name` is what the agent called them. */
+  skip?: { name: string; paths: string[]; off: boolean }[];
 };
 const MASTERS: Record<string, [keyof Masters, number]> = {
   brightness: ['brightness', BRIGHTNESS_MAX],
@@ -264,7 +266,7 @@ const MASTERS: Record<string, [keyof Masters, number]> = {
 };
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-async function mix({ masters = {}, rows = {}, over_s = 0 }: Mix): Promise<string> {
+async function mix({ masters = {}, rows = {}, over_s = 0, skip = [] }: Mix): Promise<string> {
   const said: string[] = [];
   for (const [name, v] of Object.entries(masters)) {
     if (v == null) continue;
@@ -293,6 +295,10 @@ async function mix({ masters = {}, rows = {}, over_s = 0 }: Mix): Promise<string
       said.push(`${layerName(layer)} auto ${r.auto ?? 'changed'}`);
       if (r.auto && r.auto !== 'off' && !clipsByLayer(legSceneJson('live'))[layer]) said.push(`(${layerName(layer)} plays nothing: auto-play starts after you play a tile on it)`);
     }
+  }
+  for (const { name, paths, off } of skip) {
+    await skipTiles(paths, off);
+    said.push(`auto-play ${off ? 'skips' : 'plays'} ${name}${off ? '' : ' again'}`);
   }
   noteAct(said.join(', '));
   return `${said.join(', ')}${inS(over_s)}`;

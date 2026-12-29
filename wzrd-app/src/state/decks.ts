@@ -617,6 +617,19 @@ export function setSlotAuto(path: string, patch: { off?: boolean; hold?: Hold })
   });
 }
 
+/** Auto-play leaves these tiles out (or takes them back) in every deck that holds them. */
+export function skipTiles(paths: string[], off: boolean) {
+  return editDecks((d) => {
+    for (const s of allSlots(d)) {
+      if (!paths.includes(s.path)) continue;
+      const { off: _, ...rest } = s.auto ?? {};
+      if (off) s.auto = { ...rest, off };
+      else if (Object.keys(rest).length) s.auto = rest;
+      else delete s.auto;
+    }
+  });
+}
+
 /** A tile's own picture in the active deck (`tileThumbnail.ts`); `null` = back to the shared one. */
 export function setSlotThumb(path: string, thumb: string | null) {
   return editDecks((d) => {

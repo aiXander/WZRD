@@ -82,7 +82,7 @@ def usage(own_requests: int = 0) -> dict:
             "jobs": jobs.running_here(),
             "mcp_streams": Activity.mcp_streams,
             "mcp_idle_s": None if Activity.last_mcp is None else round(time.time() - Activity.last_mcp, 1),
-            "agent_live": desk.live()}
+            "agent_live": desk.playing()}
 
 
 def in_use(u: dict) -> Optional[str]:

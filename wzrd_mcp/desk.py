@@ -22,11 +22,19 @@ _seen = 0.0  # when the desk last asked for an act
 _live = False  # the AGENT switch, as the desk last said
 #: The desk polls at least every 20 s; after this much silence it is gone (closed, or its page hangs).
 _GONE_S = 30.0
+#: An agent that hasn't acted or read for this long isn't playing, though the switch stays on for 24 h.
+_IDLE_S = 45 * 60.0
+_asked = 0.0  # when an agent last asked something of the desk
 
 
 def live() -> bool:
     """Is the AGENT switch on, at a desk that still answers?"""
     return _live and time.time() - _seen < _GONE_S
+
+
+def playing() -> bool:
+    """Is an agent at the wall now? Then the hub must not restart itself onto new code."""
+    return live() and time.time() - _asked < _IDLE_S
 
 
 async def next_act(wait: float, switch: bool, stopping: Callable[[], bool]) -> Optional[dict]:
@@ -49,6 +57,8 @@ def done(act: str, ok: bool, text: str) -> None:
 
 async def ask(verb: str, args: dict[str, Any], timeout: float = 45.0) -> str:
     """Have the desk run *verb*; its answer, or a ToolError with why not."""
+    global _asked
+    _asked = time.time()
     act = {"id": uuid.uuid4().hex[:12], "verb": verb, "args": args}
     fut = _waiting[act["id"]] = asyncio.get_running_loop().create_future()
     _queue.append(act)

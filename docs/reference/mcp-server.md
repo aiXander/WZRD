@@ -316,8 +316,9 @@ hands-on act the UI already does is not an agent tool (decided with Xander
 ## The VJ's seat: an agent plays the wall
 
 For a night when Xander is in the room and not at the desk (decided 2026-12-29), an agent
-plays live, steered by a few words from his phone. Eight tools: `vj_status`, `vj_look`,
-`vj_tiles`, `vj_effects`, `vj_play`, `vj_mix`, `vj_fx`, `vj_draft`; craft in skill `vj-night`.
+plays live, steered by a few words from his phone. Nine tools: `vj_status`, `vj_look`,
+`vj_tiles`, `vj_measure`, `vj_effects`, `vj_play`, `vj_mix`, `vj_fx`, `vj_draft`; everything an agent must
+know in skill `vj-night` (the repo's `CLAUDE.md` sends "start live VJ'ing" there).
 
 - **The desk does the work.** A tool queues an act (`desk.py`), the app long-polls
   `/api/desk/next`, runs it through the operator's own actions (`state/agentDesk.ts`) and
@@ -327,10 +328,12 @@ plays live, steered by a few words from his phone. Eight tools: `vj_status`, `vj
   would hold an old wall and undo the agent's work with its next edit.
 - **The gate is the AGENT switch** (the MCP lamp's popover, `state/agentLive.ts`), checked in the
   desk before each act: this show, 24 h, off = read only. It applies to every agent on `/mcp`, not
-  one session. While it is on, auto-play also plays NEW tiles, and the hub won't restart itself onto
-  new code.
+  one session. While it is on, auto-play also plays NEW tiles. The hub won't restart itself onto new
+  code while an agent plays (`desk.playing`: switch on and an act or read in the last 45 min).
 - **A lost act is lost:** one the desk never picked up is taken off the queue when the tool gives
   up, so nothing fires minutes later when the app is back.
+- **A hated tile stays away** through the slot's own "auto-play skips it" flag (`vj_mix(skip=)`, every
+  deck that holds it): nothing is removed, and `unskip` or the tile's menu takes it back.
 - **Made for a context that lasts eight hours.** Replies carry the present state in full and
   briefly (a status is a few hundred tokens, a deck with its contact sheet about 1k), tiles go by name
   instead of path, and what must survive a compaction is in the show's `vj_notes.md` and in `vj_status`
@@ -342,6 +345,11 @@ plays live, steered by a few words from his phone. Eight tools: `vj_status`, `vj
   (the `light` channel) with flashes counted, and the range each driven dial moved through. `ear.py`
   listens while the switch is on and matches 30 s of low-band hits against all tempos; the audio
   server's own figure jumped between 72 and 129 bpm on real music. Below `_STEADY` it says "no steady beat".
+
+- **Tiles are measured before the night** (`vj_measure`, `tile_measures.py`): clips through
+  `check_frames`' engine (`wzrd.timeline`), generators through the same offline render in silence.
+  Kept in `<show>/.wzrd/tile_measures.json` by file + mtime (shader + dials), shown and searched by
+  `vj_tiles`. Not on demand during a show: a clip costs ~3 s of CPU, a generator ~10 s of render.
 
 ## The project folder and its locked canvas
 

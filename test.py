@@ -3218,7 +3218,8 @@ def _vj_desk():
     import tempfile
     from pathlib import Path
     from fastmcp.exceptions import ToolError
-    from wzrd_mcp import desk, project, vj_tools
+    import numpy as np
+    from wzrd_mcp import desk, project, tile_measures, vj_tools
 
     with tempfile.TemporaryDirectory() as tmp:
         show = Path(tmp) / "night"
@@ -3236,6 +3237,18 @@ def _vj_desk():
                 act = await desk.next_act(5, ok, lambda: False)
                 desk.done(act["id"], ok, text)
                 return act
+            # a measured tile is found by what it does; once its file changes the measure is gone
+            strobe = np.zeros((60, 9, 16, 3), np.uint8)
+            strobe[[i for i in range(60) if i % 6 < 3], ..., 0] = 255
+            clip = show / "hit.mov"
+            clip.write_bytes(b"x")
+            doc = json.loads((show / "decks.json").read_text())
+            doc["decks"][0]["rows"] = {"layer:faces": [slot(str(clip))]}
+            (show / "decks.json").write_text(json.dumps(doc))
+            tile_measures.save(show, {tile_measures.key(slot(str(clip))): tile_measures.measure(strobe, 30)})
+            assert "strobing" in str(await vj_tools.vj_tiles(find="strobing red"))
+            os.utime(clip, (1, 1))
+            assert "nothing matches" in str(await vj_tools.vj_tiles(find="strobing"))
             tiles = {"big faces": "Red Wall", "Win": "ice_blue"}
             reply, act = await asyncio.gather(vj_tools.vj_play("peak", tiles), at_desk(True, "Big faces: red_wall"))
             assert act["verb"] == "play" and act["args"]["deck"] == "Peak", act
