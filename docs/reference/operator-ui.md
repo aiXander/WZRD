@@ -361,8 +361,9 @@ engine restart.
   the top edge and the shortcut are the only ways out. ⌃⌘F is caught twice on
   purpose, by the menu item and by `shortcuts.ts`; whichever sees the key
   first swallows it, so it never toggles twice.
-- **Persistence:** the target is never saved — output is off at every
-  launch. Per machine (`settings.json` → `output`): last display **by
+- **Persistence:** output is off at every launch. One exception, for a restart on an
+  unattended night: while the AGENT switch is on, the desk goes back to the display that was
+  live when the app stopped (`resume`, `state/output.ts::resumeOutput`). Per machine (`settings.json` → `output`): last display **by
   name** (indices shuffle on replug; duplicates get ` (2)`), `hide_cursor`,
   `keep_awake` (an `NSActivityIdleDisplaySleepDisabled` assertion held only
   while live). **Flips + fit + edge fade** live in the project's `alignment.json`
@@ -375,7 +376,9 @@ engine restart.
   turns the output **off** (never onto the operator's screen) and the pill
   goes red with `lost`; when it returns, the output goes back on by itself,
   unless a target (off included) was picked meanwhile. The Mac stays awake
-  while it waits. A target that moves or changes mode is covered again. A display not in its native mode (CoreGraphics
+  while it waits. A target that moves or changes mode is covered again.
+  Both times the window is placed at once and hidden and placed again 3 s later (`reseat_soon`):
+  on the EPSON the first placement left the wall dark although the engine presented. A display not in its native mode (CoreGraphics
   `kDisplayModeNativeFlag`) gets an amber dot and a "set it to native"
   note.
 - Closing the output window (window mode) = output off, not quit.

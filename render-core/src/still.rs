@@ -628,7 +628,7 @@ fn step(core: &mut Core, paced: bool) -> Result<()> {
 fn snapshot(core: &mut Core, width: Option<u32>) -> Result<Vec<u8>> {
     use base64::Engine;
     let (tx, rx) = crossbeam_channel::bounded(1);
-    core.cmd_preview_snapshot(width, tx);
+    core.cmd_preview_snapshot(width, false, tx);
     let deadline = Instant::now() + SNAPSHOT_WAIT;
     let reply = loop {
         if let Ok(reply) = rx.try_recv() {

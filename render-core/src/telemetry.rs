@@ -38,6 +38,7 @@ pub const ALL_CHANNELS: &[&str] = &[
     "frame_stats",
     "drivers",
     "audio",
+    "light",
     "audio_features",
     "transport",
     "connectivity",
@@ -301,6 +302,11 @@ impl Bus {
 
     pub fn emit_audio(&self, snapshot: AudioSnapshot) {
         self.emit("audio", serde_json::to_value(snapshot).expect("audio snapshot"));
+    }
+
+    /// The light on the wall this frame, 0..1 (`LedTap`), measured only while someone listens.
+    pub fn emit_light(&self, level: f32) {
+        self.emit("light", serde_json::json!({ "level": level }));
     }
 
     pub fn emit_frame_stats(&self, stats: FrameStats) {

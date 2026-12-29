@@ -317,9 +317,14 @@ app keeps only ten days of logs. Open:
 
 ## An unattended night (sweep 2026-12-29): found, not fixed
 
+- **The projector's return is not proven** (2026-12-29). The EPSON dropped and came back at 18:41 and 19:14; the
+  output went back on but the wall stayed dark until it was switched off and on by hand. `reseat_soon`
+  (`output.rs`) now does that by itself after 3 s. To check: unplug the projector 10 s with the output on; the log's
+  "output window before re-seating" line says where the window really was. Also to check: with the AGENT
+  switch on, restart the app with the output on, and it should come back within ~20 s.
+
 - **A process that dies or hangs hard isn't restarted.** Recovery covers panics and a lost GPU, not a killed app or a hung render thread, and the output starts off at launch. Shape: `scripts/wzrd show` relaunches on a non-zero exit with the last `WZRD_OUTPUT`; a frame heartbeat ends a hung process.
 - **A hub that lives but doesn't answer is never replaced** (`hub.rs::ensure`): the agent loses its tools until someone presses Restart MCP. Shape: restart after ~3 min of silence once the lock's pid is a hub.
-- **The wall in a picture when the stage isn't on screen:** `vj_look` uses `preview.snapshot`, which needs the Show room open. Shape: an engine readback of the live composite, like `layer.snapshot`.
 
 ## Open bug: a layer goes dark and won't take fires until the app restarts
 

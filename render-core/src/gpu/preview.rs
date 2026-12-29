@@ -704,7 +704,7 @@ impl GpuContext {
     pub fn render_preview(
         &self,
         input: PreviewInput,
-        mut uniforms: FinalPassUniforms,
+        uniforms: FinalPassUniforms,
         extra: PreviewExtraUniforms,
         write_uniforms: bool,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
@@ -713,13 +713,7 @@ impl GpuContext {
             return Ok(false);
         };
         if write_uniforms {
-            if input != PreviewInput::Program {
-                uniforms.adjust[3] = 0.0;
-            }
-            self.queue
-                .write_buffer(&pv.buffer, 0, bytemuck::bytes_of(&uniforms));
-            self.queue
-                .write_buffer(&pv.extra_buffer, 0, bytemuck::bytes_of(&extra));
+            self.write_preview_uniforms(input, uniforms, extra);
         }
         let Some(frame) = Self::acquire_preview(pv, &self.device)? else {
             return Ok(false);
@@ -733,6 +727,16 @@ impl GpuContext {
         self.queue.submit(std::iter::once(encoder.finish()));
         frame.present(&self.queue);
         Ok(true)
+    }
+
+    /// Upload what a preview pass reads next; a leg view never gets the warp (it binds a dummy LUT).
+    pub fn write_preview_uniforms(&self, input: PreviewInput, mut uniforms: FinalPassUniforms, extra: PreviewExtraUniforms) {
+        let Some(pv) = self.preview.as_ref() else { return };
+        if input != PreviewInput::Program {
+            uniforms.adjust[3] = 0.0;
+        }
+        self.queue.write_buffer(&pv.buffer, 0, bytemuck::bytes_of(&uniforms));
+        self.queue.write_buffer(&pv.extra_buffer, 0, bytemuck::bytes_of(&extra));
     }
 
     /// Studio file preview (P1): upload `source`'s frame at `playhead_sec`

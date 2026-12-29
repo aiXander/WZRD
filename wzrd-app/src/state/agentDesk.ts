@@ -28,6 +28,7 @@ import { SPEED_MAX } from './masterScale';
 import { effectName, isDriver, needsClip, parseScene, type Layer } from './scene';
 import { refreshLiveScene, settleDraft, wallAnswer } from './sceneCommit';
 import { useHub } from './hub';
+import { resumeOutput } from './output';
 import { onWall, useStore, type EffectInput, type Masters } from './store';
 
 type Act = { id: string; verb: string; args: any };
@@ -92,7 +93,7 @@ function entryText(e: ChainEntry): string {
       return same ? [] : [`${i.name}=${dialText(v)}`];
     });
   const strength = fxStrength(pins);
-  return `${effectName(e.effect)}${strength < 1 ? ` ${pct(strength)}` : ''}${dials.length ? ` {${dials.join(', ')}}` : ''}`;
+  return `${effectName(e.effect)}${strength < 1 || gliding.has(`strength ${e.id}`) ? ` ${pct(strength)}${riding(`strength ${e.id}`, pct)}` : ''}${dials.length ? ` {${dials.join(', ')}}` : ''}`;
 }
 
 function rowText(b: Layer): string {
@@ -106,7 +107,7 @@ function rowText(b: Layer): string {
   const parts = [
     path ? `▶ ${tileName(path)}${started ? ` ${ago(started.at)}` : ''}` : own ? `▶ ${own}` : 'dark',
     path && c.source && inputsOf(c.source.effect).length ? `source ${entryText(c.source)}` : '',
-    mix.opacity < 1 ? `opacity ${pct(mix.opacity)}` : '',
+    mix.opacity < 1 || gliding.has(`opacity ${b.id}`) ? `opacity ${pct(mix.opacity)}${riding(`opacity ${b.id}`, pct)}` : '',
     mix.mute ? 'MUTED' : '',
     mix.solo ? 'SOLO' : '',
     b.blend && b.blend !== 'add' ? `blend ${b.blend}` : '',
@@ -121,7 +122,7 @@ function masterText(): string {
   const post = wall()?.post ?? [];
   const l = m?.live;
   return [
-    l ? `masters: brightness ${num(l.brightness)} · saturation ${num(l.saturation)} · speed ${num(l.speed)} · audio ${num(l.audioListen)}${l.audioListen < 0.05 ? ' (OFF: nothing reacts to sound)' : ''} · clip fade ${num(m.clipFade)}s` : 'masters: unknown',
+    l ? `masters: brightness ${num(l.brightness)}${riding('brightness', num)} · saturation ${num(l.saturation)}${riding('saturation', num)} · speed ${num(l.speed)}${riding('speed', num)} · audio ${num(l.audioListen)}${riding('audioListen', num)}${l.audioListen < 0.05 ? ' (OFF: nothing reacts to sound)' : ''} · clip fade ${num(m.clipFade)}s` : 'masters: unknown',
     post.length ? `master fx: ${post.map((p) => entryText({ id: p.id, effect: p.effect, params: p.params ?? {} })).join(' → ')}` : '',
   ]
     .filter(Boolean)
@@ -173,13 +174,15 @@ function status(): string {
 // ---------- glides ----------
 
 const STEP_MS = 40;
-const gliding = new Map<string, number>();
+const gliding = new Map<string, { id: number; to: number }>();
+/** " → 40%" while that control still rides to its target. */
+const riding = (key: string, fmt: (v: number) => string) => (gliding.has(key) ? ` → ${fmt(gliding.get(key)!.to)}` : '');
 
 /** Ride a value to `to` over `seconds` (0 = now). Resolves at the end, or when another
  *  glide or the operator's hand takes the control. `even`: ride brightness evenly to the eye. */
 async function glide(key: string, read: () => number, write: (v: number) => void, to: number, seconds: number, even = false): Promise<void> {
   const id = Math.random();
-  gliding.set(key, id);
+  gliding.set(key, { id, to });
   const from = read();
   const at = (p: number) => (even ? (Math.sqrt(from) + (Math.sqrt(to) - Math.sqrt(from)) * p) ** 2 : from + (to - from) * p);
   const start = performance.now();
@@ -187,11 +190,11 @@ async function glide(key: string, read: () => number, write: (v: number) => void
   while (seconds > 0) {
     const p = (performance.now() - start) / (seconds * 1000);
     if (p >= 1) break;
-    if (Math.abs(read() - last) > 0.02 * Math.max(1, Math.abs(last))) return; // the operator's hand
+    if (Math.abs(read() - last) > 0.02 * Math.max(1, Math.abs(last))) return void gliding.delete(key); // the operator's hand
     last = at(p);
     write(last);
     await sleep(STEP_MS);
-    if (gliding.get(key) !== id) return;
+    if (gliding.get(key)?.id !== id) return;
   }
   write(to);
   gliding.delete(key);
@@ -301,7 +304,7 @@ function catalogEffect(name: string): string {
   if (catalog[name]) return name;
   const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
   const hit = Object.keys(catalog).find((id) => key(id) === key(name) || key(effectLabel(id)) === key(name));
-  if (!hit) throw new Error(`no effect ${name}; search with get_scene_context(find="…")`);
+  if (!hit) throw new Error(`no effect ${name}; search with vj_effects`);
   return hit;
 }
 
@@ -315,6 +318,7 @@ function cleanDials(effect: string, dials: Record<string, any>): [string, any][]
     const choice = typeof v === 'string' ? (i.ui?.options ?? []).findIndex((o) => o?.toLowerCase() === v.toLowerCase()) : -1;
     if (choice >= 0) return [name, choice];
     if (typeof v === 'number') return [name, clamp(v, i.min ?? v, i.max ?? v)];
+    if (i.type === 'color' && isDriver(v)) throw new Error(`${name} is a colour, a driver can't move it: put the driver on a number dial`);
     if (i.type !== 'color' && !isDriver(v)) throw new Error(`${name} takes a number or a driver, got ${JSON.stringify(v)}`);
     return [name, v];
   });
@@ -445,6 +449,7 @@ export function useAgentDesk() {
           await sleep(1000);
           continue;
         }
+        if (agentLive()) await resumeOutput();
         try {
           const { act } = await hubCall<{ act: Act | null }>('GET', `/api/desk/next?wait=20&live=${agentLive() ? 1 : 0}`);
           if (act) await hubCall('POST', '/api/desk/done', { id: act.id, ...(await run(act)) });

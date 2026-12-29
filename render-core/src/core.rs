@@ -1748,22 +1748,27 @@ impl Core {
         &self.led
     }
 
+    /// Someone reads the picture's light: the LED link, or a `light` subscriber.
+    fn led_tap_wanted(&self) -> bool {
+        self.led.enabled() || self.bus.subscriber_count("light") > 0
+    }
+
     /// One frame of the LED link, after the frame's own submit and the
     /// preview's. Off: one atomic load. On: drain finished readbacks to the
     /// sender and capture this frame (`LedTap::frame`), under a GPU error
     /// scope; an error switches the tap off until the next `led.set`, and the
     /// wall is not affected. `span` is the caller's open perf span.
     fn led_frame(&mut self, span: perf::Span) -> perf::Span {
-        if !self.led.enabled() || self.led.tap_failed() {
+        if !self.led_tap_wanted() || self.led.tap_failed() {
             return span;
         }
         let span = self.perf.lap(Stage::PreviewPresent, span);
-        let Self { gpu, led, led_tap, gpu_timer, masters, .. } = self;
+        let Self { gpu, led, led_tap, gpu_timer, masters, bus, .. } = self;
         let Some(gpu) = gpu.as_ref() else { return span };
         let masters = (masters.brightness(), masters.saturation());
         let ((), error) = crate::gpu_guard::scope(&gpu.device, || {
             let tap = led_tap.get_or_insert_with(|| crate::led_out::LedTap::new(gpu));
-            tap.frame(gpu, led, masters, || timer_writes(gpu_timer, GpuPass::LedOut));
+            tap.frame(gpu, led, masters, || timer_writes(gpu_timer, GpuPass::LedOut), |level| bus.emit_light(level));
         });
         if let Some(e) = error {
             let message = gpu.guard.scoped("led tap", e);
@@ -2060,7 +2065,7 @@ impl Core {
         let live_demand = self.live_demand_occluded(jpeg_subscribed);
         self.tick_legs(live_demand, design_demand.render);
         // No projector pass here, but the LED tap reads the same uniform.
-        if self.led.enabled() {
+        if self.led_tap_wanted() {
             self.sync_final_uniforms();
         }
         let isolate = self.gpu_frame_isolating();

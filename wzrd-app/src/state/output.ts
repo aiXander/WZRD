@@ -38,6 +38,8 @@ type OutputState = {
   keep_awake: boolean;
   /** A display vanished under a live output. */
   lost: string | null;
+  /** The display that was live when the app last stopped; gone after the first pick. */
+  resume: string | null;
 };
 
 type Store = {
@@ -74,6 +76,15 @@ export const outputOff = () => run(call<OutputState>('output_set', { target: 'of
 export const outputWindow = () => run(call<OutputState>('output_set', { target: 'window', display: null }));
 export const outputToDisplay = (name: string) =>
   run(call<OutputState>('output_set', { target: 'display', display: name }));
+/** After a restart: back onto the display that was live, once it is attached. Only for an
+ *  unattended wall (`agentDesk.ts`); an operator at the desk picks the output themselves. */
+export async function resumeOutput() {
+  const { state } = useOutput.getState();
+  if (!state?.resume || state.target !== 'off') return;
+  await refreshOutput();
+  const { state: now, displays } = useOutput.getState();
+  if (now?.resume && displays.some((d) => d.name === now.resume && !d.operator)) await outputToDisplay(now.resume);
+}
 export const setOutputOptions = (o: { hideCursor?: boolean; keepAwake?: boolean }) =>
   run(call<OutputState>('output_options', { hideCursor: o.hideCursor ?? null, keepAwake: o.keepAwake ?? null }));
 export const identifyDisplays = () => call<void>('output_identify').catch((e) => set({ error: String(e) }));

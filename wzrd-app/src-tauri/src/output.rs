@@ -81,6 +81,9 @@ pub struct OutputState {
     /// Set when a display vanished under a live output; cleared on the
     /// next target change (the operator's, or the display coming back).
     pub lost: Option<String>,
+    /// The display that was live when the app last stopped, until the first target change. The
+    /// output still starts off; the desk goes back to it only while an agent plays the wall.
+    pub resume: Option<String>,
 }
 
 pub struct Output {
@@ -93,11 +96,13 @@ impl Output {
     pub fn new(app: &AppHandle) -> Self {
         let saved = projects::read_settings(app).get("output").cloned().unwrap_or(json!({}));
         let flag = |k: &str| saved.get(k).and_then(Value::as_bool).unwrap_or(true);
+        let last_display = saved.get("display").and_then(Value::as_str).map(str::to_string);
         Self {
             state: Mutex::new(OutputState {
                 target: Target::Off,
                 display: None,
-                last_display: saved.get("display").and_then(Value::as_str).map(str::to_string),
+                resume: last_display.clone().filter(|_| saved.get("live") == Some(&json!(true))),
+                last_display,
                 hide_cursor: flag("hide_cursor"),
                 keep_awake: flag("keep_awake"),
                 lost: None,
@@ -203,6 +208,7 @@ pub fn set_target(app: &AppHandle, target: &str, display: Option<&str>) -> Resul
         }
         s.display = on;
         s.lost = None;
+        s.resume = None;
     }
     apply_side_effects(app);
     persist(app);
@@ -254,6 +260,7 @@ fn persist(app: &AppHandle) {
     let mut doc = projects::read_settings(app);
     doc["output"] = json!({
         "display": s.last_display,
+        "live": s.target == Target::Display || s.lost.is_some(),
         "hide_cursor": s.hide_cursor,
         "keep_awake": s.keep_awake,
     });
@@ -449,6 +456,43 @@ fn on_displays(s: &OutputState, attached: &[String]) -> OnDisplays {
     }
 }
 
+/// A display that just came back takes the window but shows nothing (seen twice on the EPSON,
+/// 2026-12-29: the engine presented at 60 Hz, the wall stayed dark until the output was switched
+/// off and on by hand). macOS is still rearranging its screens then, so do what the hand did once
+/// they have settled: hide, let the engine see it, place again. Any other pick meanwhile wins.
+fn reseat_soon(app: &AppHandle, name: String) {
+    let app = app.clone();
+    thread::spawn(move || {
+        let step = |wait_ms: u64, hide: bool| {
+            thread::sleep(Duration::from_millis(wait_ms));
+            let (a, name) = (app.clone(), name.clone());
+            let _ = app.run_on_main_thread(move || {
+                let s = a.state::<Output>().snapshot();
+                if s.target != Target::Display || s.display.as_ref() != Some(&name) {
+                    return;
+                }
+                let window = a.state::<AppState>().windows.output_window().clone();
+                if hide {
+                    log::info!("output window before re-seating: {}", window_place(&window));
+                    let _ = window.hide();
+                } else {
+                    match set_target(&a, "display", Some(&name)) {
+                        Ok(_) => log::info!("output re-seated on {name:?}: {}", window_place(&window)),
+                        Err(e) => log::warn!("output display {name:?} could not be re-seated: {e}"),
+                    }
+                }
+            });
+        };
+        step(3000, true);
+        step(1000, false);
+    });
+}
+
+fn window_place(window: &tauri::Window) -> String {
+    let on = window.current_monitor().ok().flatten().and_then(|m| m.name().cloned());
+    format!("at {:?}, size {:?}, on {on:?}", window.outer_position().ok(), window.outer_size().ok())
+}
+
 /// Re-list displays every 2 s: tell the webview when the set changes, turn a
 /// live output off when its display vanishes and back on when it returns. On
 /// macOS the 2 s check is a few thread-safe CoreGraphics reads on this thread
@@ -518,16 +562,21 @@ pub fn spawn_watcher(app: AppHandle) {
                             let _ = set_target(&a, "off", None);
                             a.state::<Output>().state.lock().expect("output lock").lost = Some(name);
                             apply_side_effects(&a);
+                            persist(&a);
                             emit(&a);
                         }
                         OnDisplays::Back(name) => match set_target(&a, "display", Some(&name)) {
-                            Ok(_) => log::warn!("output display {name:?} is back — output on again"),
+                            Ok(_) => {
+                                log::warn!("output display {name:?} is back — output on again");
+                                reseat_soon(&a, name);
+                            }
                             Err(e) => log::warn!("output display {name:?} is back, but: {e}"),
                         },
                         OnDisplays::Nothing => {
                             if let (true, Some(name)) = (moved, now.display) {
                                 log::info!("output display {name:?} moved or changed mode — placing the output again");
                                 let _ = set_target(&a, "display", Some(&name));
+                                reseat_soon(&a, name);
                             }
                         }
                     }
@@ -988,6 +1037,7 @@ mod tests {
             hide_cursor: true,
             keep_awake: true,
             lost: lost.map(String::from),
+            resume: None,
         };
         let both = ["Built-in".to_string(), "EPSON PJ".to_string()];
         let laptop = &both[..1];

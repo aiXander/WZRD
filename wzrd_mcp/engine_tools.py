@@ -29,8 +29,9 @@ import re
 import shutil
 import subprocess
 import time
-from collections import deque
-from typing import Annotated, Any, Literal, Optional
+from collections import Counter, deque
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Callable, Literal, Optional
 
 import websockets
 from fastmcp.exceptions import ToolError
@@ -188,6 +189,9 @@ class EngineClient:
         #: this hub has talked to an engine before (so one that is gone may be restarting)
         self._was_up = False
         self._frame_waiters: dict[str, list[asyncio.Future]] = {}
+        #: the streaming channels someone listens to now, and who gets their frames (`listen`)
+        self._streams: Counter[str] = Counter()
+        self._taps: list[tuple[tuple[str, ...], Callable[[str, Any], None]]] = []
 
     # -- connection -------------------------------------------------------
 
@@ -235,11 +239,38 @@ class EngineClient:
                 hello = await self._request("hello", {"actor": "agent"})
                 self.epoch = hello.get("epoch")
                 self.rev = hello.get("rev")
-                await self._request("telemetry.subscribe", {"channels": _STANDING_CHANNELS})
+                await self._subscribe()
             except BaseException:  # a cancelled call too: a half-open connection would never get telemetry
                 self._conn = None
                 await conn.close()
                 raise
+
+    @property
+    def connected(self) -> bool:
+        return self._conn is not None
+
+    async def _subscribe(self) -> None:  # `telemetry.subscribe` replaces the set: always the whole of it
+        await self._request("telemetry.subscribe",
+                            {"channels": _STANDING_CHANNELS + [c for c, n in self._streams.items() if n > 0]})
+
+    @asynccontextmanager
+    async def listen(self, *channels: str, on: Optional[Callable[[str, Any], None]] = None):
+        """Hold streaming channels open for the block (several listeners share them); *on* gets
+        each of their frames as (channel, payload)."""
+        await self.ensure_connected()
+        self._streams.update(channels)
+        tap = (channels, on) if on else None
+        if tap:
+            self._taps.append(tap)
+        try:
+            await self._subscribe()
+            yield
+        finally:
+            self._streams.subtract(channels)
+            if tap:
+                self._taps.remove(tap)
+            if self.connected:
+                await self._subscribe()
 
     async def _read_loop(self, conn) -> None:
         try:
@@ -255,6 +286,9 @@ class EngineClient:
                     if not ch:
                         continue
                     self.sticky[ch] = payload
+                    for channels, on in list(self._taps):
+                        if ch in channels:
+                            on(ch, payload)
                     if ch == "changes" and isinstance(payload, dict):
                         rev = payload.get("rev")
                         if not self.changes or self.changes[-1].get("rev") != rev:
@@ -559,11 +593,10 @@ def _render_layers(
 ) -> str:
     labels = labels or {}
     layers = normalize_scene(scene).get("layers", [])
-    bpm = (scene.get("transport") or {}).get("bpm", 120)
     post = ", ".join(str(p.get("effect") if isinstance(p.get("effect"), str) else "(inline wgsl)")
                      for p in scene.get("post") or [])
     lines = [
-        f"scene: transport.bpm={bpm} | layers={len(layers)} | post (over the whole canvas)=[{post}]"
+        f"scene: layers={len(layers)} | post (over the whole canvas)=[{post}]"
     ]
     for layer in layers:
         # ids also take the operator's names for layers.
@@ -1208,7 +1241,8 @@ async def get_scene_context(
     sections: list[str] = [header]
     if note:
         sections.append(f"NOTE: {note}")
-    sections.append(_client.recent_changes_text(entries if entries else None))
+    if since_rev is not None or {"layers", "regions"} & set(scopes):  # a library or drivers read is about neither
+        sections.append(_client.recent_changes_text(entries if entries else None))
 
     pack = None
     if "regions" in scopes or "layers" in scopes:
@@ -1269,20 +1303,10 @@ async def get_scene_context(
                 sections.append(_render_effect_index(catalog))
 
     if "drivers" in scopes:
-        # One-shot subscription — drivers/audio are 10-30 Hz channels; a
-        # standing subscription would spam this client for nothing.
-        await _client.request(
-            "telemetry.subscribe", {"channels": _STANDING_CHANNELS + ["drivers", "audio"]}
-        )
-        try:
+        # Only for this read: drivers/audio are 10-30 Hz channels.
+        async with _client.listen("drivers", "audio"):
             rows = await _client.wait_frame("drivers", timeout=3.0)
-            audio = None
-            if depth == "full":
-                audio = await _client.wait_frame("audio", timeout=3.0)
-        finally:
-            await _client.request(
-                "telemetry.subscribe", {"channels": _STANDING_CHANNELS}
-            )
+            audio = await _client.wait_frame("audio", timeout=3.0) if depth == "full" else None
         # Constant dials are already in the layer lines: only what moves (or is held) is news.
         lines = ["drivers (design leg, live values; constant dials are in the layer lines):"]
         for r in (rows or {}).get("drivers", []):

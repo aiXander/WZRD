@@ -231,7 +231,7 @@ impl Core {
     /// The first visible `redraw`
     /// re-renders it from scratch, so skipping leaves nothing stale behind.
     pub(super) fn live_demand_occluded(&self, jpeg_subscribed: bool) -> bool {
-        self.led.enabled()
+        self.led_tap_wanted()
             || (self.preview_visible
                 && !self.preview_params.file
                 && (self.preview_params.program || self.preview_leg() == Leg::Live))
@@ -583,9 +583,7 @@ impl Core {
             gpu.bake_photo_blend(timer_writes(&mut self.gpu_timer, GpuPass::PhotoBake));
         }
         let Some(gpu) = self.gpu.as_ref() else { return };
-        let p = self.preview_params;
-        let extra = PreviewExtraUniforms::new(p.dim, p.photo_weight, p.light_weight)
-            .with_surface(p.surface, gpu.wall_luma(), gpu.room_gain(), gpu.wall_dials());
+        let extra = self.preview_extra(gpu);
         // Upload only on change (masters, mix, params move rarely).
         let write = !self.last_preview_uniforms.is_some_and(|(i, u, x)| {
             i == input
@@ -599,6 +597,13 @@ impl Core {
             Ok(_) => {}
             Err(e) => log::warn!("preview present failed: {e:?}"),
         }
+    }
+
+    /// The slot's own dials over the picture: dim, photo, surface.
+    fn preview_extra(&self, gpu: &crate::gpu::GpuContext) -> PreviewExtraUniforms {
+        let p = self.preview_params;
+        PreviewExtraUniforms::new(p.dim, p.photo_weight, p.light_weight)
+            .with_surface(p.surface, gpu.wall_luma(), gpu.room_gain(), gpu.wall_dials())
     }
 
     pub(super) fn preview_uniforms(&self) -> (PreviewInput, FinalPassUniforms) {
@@ -659,24 +664,49 @@ impl Core {
     /// (same params, same uniforms) offscreen at `width` (default: the
     /// slot's drawable width, capped at 1024) and reply with a JPEG once
     /// the readback is encoded. Errors when no slot is visible.
+    ///
+    /// `wall`: the live leg whatever the slot shows, also while it is hidden (an
+    /// agent playing the wall must not lose its eyes when the operator changes
+    /// rooms). Hold a `light` subscription meanwhile, or a hidden output may
+    /// leave the live leg unrendered.
     pub fn cmd_preview_snapshot(
         &mut self,
         width: Option<u32>,
+        wall: bool,
         reply: crossbeam_channel::Sender<Result<serde_json::Value, String>>,
     ) {
+        let slot = self.preview_params;
+        if wall {
+            self.preview_params = PreviewParams { source: Some(PreviewSource::Live), program: false, file: false, ..slot };
+        }
+        self.snapshot_view(width, wall, reply);
+        self.preview_params = slot;
+    }
+
+    fn snapshot_view(
+        &mut self,
+        width: Option<u32>,
+        wall: bool,
+        reply: crossbeam_channel::Sender<Result<serde_json::Value, String>>,
+    ) {
+        let (input, uniforms) = self.preview_uniforms();
         let Some(gpu) = self.gpu.as_ref() else {
             let _ = reply.send(Err("no GPU context".into()));
             return;
         };
-        let Some((sw, sh)) = gpu.preview_size().filter(|_| self.preview_visible) else {
+        let Some((sw, sh)) = gpu.preview_size().filter(|_| wall || self.preview_visible) else {
             let _ = reply.send(Err(
                 "no native preview slot is visible (open a room with a monitor/surface/warp view)".into(),
             ));
             return;
         };
+        let (sw, sh) = if wall { self.composite_size() } else { (sw, sh) };
         let w = width.unwrap_or(sw.min(1024)).clamp(16, 4096);
         let h = ((w as f64 * sh as f64 / sw.max(1) as f64).round() as u32).max(1);
-        let (input, _) = self.preview_uniforms();
+        if wall {
+            gpu.write_preview_uniforms(input, uniforms, self.preview_extra(gpu));
+            self.last_preview_uniforms = None; // the slot's own come back with its next present
+        }
         let file_mode = self.preview_params.file;
         let draw = if file_mode {
             PreviewDraw::File(self.file_preview.as_ref().map(|f| &f.bind_group))

@@ -153,6 +153,9 @@ impl LedLink {
     /// Hand a captured frame to the sender. A busy sender drops it (counted):
     /// the next frame is 17 ms away and nothing here may wait.
     pub fn submit(&self, job: Job) {
+        if !self.enabled() {
+            return; // the tap also runs for the `light` channel alone
+        }
         let threads = lock(&self.threads);
         let Some(threads) = threads.as_ref() else { return };
         if let Err(TrySendError::Full(_)) = threads.jobs.try_send(job) {
@@ -337,6 +340,7 @@ impl LedTap {
         link: &LedLink,
         (brightness, saturation): (f32, f32),
         timestamps: impl FnOnce() -> Option<wgpu::RenderPassTimestampWrites<'t>>,
+        mut light: impl FnMut(f32),
     ) {
         let _ = gpu.device.poll(wgpu::PollType::Poll);
         // Oldest first, so a sender that is free takes them in order.
@@ -351,6 +355,7 @@ impl LedTap {
                 if let Ok(data) = buffer.slice(..).get_mapped_range() {
                     let mut pixels = [0u8; READBACK_BYTES];
                     pixels.copy_from_slice(&data);
+                    light(light_level(&pixels) * flight.brightness);
                     link.submit(Job { pixels, brightness: flight.brightness, saturation: flight.saturation });
                 }
             }
@@ -507,6 +512,12 @@ fn encode(addr: &str, values: &[f32]) -> Vec<u8> {
 fn decode_pixels(bytes: &[u8; READBACK_BYTES]) -> Vec<[f32; 3]> {
     let channel = |px: &[u8], c: usize| half::f16::from_le_bytes([px[c * 2], px[c * 2 + 1]]).to_f32();
     bytes.chunks_exact(8).map(|px| [channel(px, 0), channel(px, 1), channel(px, 2)]).collect()
+}
+
+/// The mean over the picture of each pixel's strongest channel, linear, 0..1 (the contract's `level`).
+fn light_level(bytes: &[u8; READBACK_BYTES]) -> f32 {
+    let sum: f32 = decode_pixels(bytes).iter().map(|px| px.iter().fold(0.0f32, |a, v| a.max(v.min(1.0)))).sum();
+    sum / PIXELS as f32
 }
 
 /// The standard piecewise sRGB encode.

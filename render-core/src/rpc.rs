@@ -195,6 +195,7 @@ pub enum Command {
     /// is encoded, a few frames later.
     PreviewSnapshot {
         width: Option<u32>,
+        wall: bool,
         reply: Sender<Result<Value, String>>,
     },
     /// `preview.file` — open (or with `None` close) the Studio monitor's
@@ -874,9 +875,12 @@ pub fn dispatch(
             #[derive(Deserialize, Default)]
             struct Params {
                 width: Option<u32>,
+                /// The live leg, whatever the slot shows or hides.
+                #[serde(default)]
+                wall: bool,
             }
             let p: Params = params_or_default(raw)?;
-            queue(cmd_tx, |reply| Command::PreviewSnapshot { width: p.width, reply })
+            queue(cmd_tx, |reply| Command::PreviewSnapshot { width: p.width, wall: p.wall, reply })
         }
 
         // Studio monitor (studio plan P1): one HAP clip / still outside any
@@ -1384,8 +1388,8 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
         Command::PreviewSource { source, reply } => {
             let _ = reply.send(core.cmd_preview_source(source));
         }
-        Command::PreviewSnapshot { width, reply } => {
-            core.cmd_preview_snapshot(width, reply);
+        Command::PreviewSnapshot { width, wall, reply } => {
+            core.cmd_preview_snapshot(width, wall, reply);
         }
         Command::PreviewFile { path, reply } => {
             core.cmd_preview_file(path, reply);

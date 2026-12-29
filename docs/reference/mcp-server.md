@@ -316,8 +316,8 @@ hands-on act the UI already does is not an agent tool (decided with Xander
 ## The VJ's seat: an agent plays the wall
 
 For a night when Xander is in the room and not at the desk (decided 2026-12-29), an agent
-plays live, steered by a few words from his phone. Seven tools: `vj_status`, `vj_look`,
-`vj_tiles`, `vj_play`, `vj_mix`, `vj_fx`, `vj_draft`; craft in skill `vj-night`.
+plays live, steered by a few words from his phone. Eight tools: `vj_status`, `vj_look`,
+`vj_tiles`, `vj_effects`, `vj_play`, `vj_mix`, `vj_fx`, `vj_draft`; craft in skill `vj-night`.
 
 - **The desk does the work.** A tool queues an act (`desk.py`), the app long-polls
   `/api/desk/next`, runs it through the operator's own actions (`state/agentDesk.ts`) and
@@ -335,6 +335,13 @@ plays live, steered by a few words from his phone. Seven tools: `vj_status`, `vj
   briefly (a status is a few hundred tokens, a deck with its contact sheet about 1k), tiles go by name
   instead of path, and what must survive a compaction is in the show's `vj_notes.md` and in `vj_status`
   (which ends with the last eight acts).
+
+- **Its eyes and ears measure, because stills and one instant misled it** (a live rehearsal,
+  2026-12-29). `vj_look` draws the wall from the engine in whatever room the desk is
+  (`preview.snapshot {wall: true}`), and beside the frames gives the projected light of every frame
+  (the `light` channel) with flashes counted, and the range each driven dial moved through. `ear.py`
+  listens while the switch is on and matches 30 s of low-band hits against all tempos; the audio
+  server's own figure jumped between 72 and 129 bpm on real music. Below `_STEADY` it says "no steady beat".
 
 ## The project folder and its locked canvas
 

@@ -13,6 +13,7 @@ import asyncio
 import base64
 import io
 import json
+import math
 import re
 import time
 from pathlib import Path
@@ -22,11 +23,14 @@ from fastmcp.exceptions import ToolError
 from fastmcp.utilities.types import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import deck_rows, desk, library, project, stills
-from .engine_tools import _STANDING_CHANNELS, _brief, _client, _effect_labels, _name_key
+from . import deck_rows, desk, ear, library, project, stills
+from .compat import normalize_scene
+from .engine_tools import _brief, _by_section, _client, _dial_compact, _effect_labels, _labelled, _name_key, _role
 from .server import tool
 
 _LINES = 60  # tiles one read lists
+_faded_at = 0.0  # when the last vj_play's crossfade is over
+_EFFECTS = 12  # effects one search lists
 
 
 # -- the show's tiles, by name -----------------------------------------------------
@@ -159,31 +163,42 @@ def _contact_sheet(tiles: list[dict], folder: Path) -> Optional[Image]:
 
 
 # -- what the room sounds and looks like ----------------------------------------------
-async def _sound(seconds: float = 1.5) -> str:
-    """The music in one line, off the engine's audio channel (an agent can't hear it)."""
-    frames: list[dict] = []
+async def _owners() -> dict[str, str]:
+    """Layer or stage id → "row: effect" on the wall, for the engine's per-dial telemetry."""
     try:
-        await _client.request("telemetry.subscribe", {"channels": [*_STANDING_CHANNELS, "audio"]})
-        try:
-            end = time.monotonic() + seconds
-            while time.monotonic() < end:
-                frames.append(await _client.wait_frame("audio", timeout=1.0))
-        finally:
-            await _client.request("telemetry.subscribe", {"channels": _STANDING_CHANNELS})
-    except ToolError as exc:
-        return f"sound: unknown ({exc})"
-    def band(name: str) -> str:
-        v = [f.get(f"band_{name}") or 0 for f in frames]
-        return f"{name} {sum(v) / len(v):.2f} (peak {max(v):.2f})"
-    bpm = frames[-1].get("bpm") or 0
-    return (f"sound, last {seconds:g}s: {band('low')} · {band('mid')} · {band('high')} · "
-            + (f"tempo heard ≈{bpm:.0f} bpm" if bpm else "no tempo heard"))
+        scene = normalize_scene(json.loads((await _client.request("scene.getState", {"leg": "live"}))["json"]))
+        _, doc = await asyncio.to_thread(_doc)
+    except (ToolError, KeyError, ValueError):
+        return {}
+    out = {p.get("id"): f"master: {p.get('effect')}" for p in scene.get("post") or []}
+    for b in scene.get("layers") or []:
+        row = _row_name(deck_rows.layer_row(b["id"]), doc)
+        out.update({s.get("id"): f"{row}: {s.get('effect')}" for s in [*(b.get("stages") or []), b]})
+    return out
 
 
-def _light(jpeg: bytes) -> float:
-    from PIL import Image as Pil, ImageStat
+def _flashes(levels: list[tuple[float, float]], step: float = 0.1) -> int:
+    """How often the light jumped up by *step* or more within a tenth of a second: a strobe, a kick
+    or a white hit, whatever its tail. Slow swells don't count."""
+    n, armed, peak, since = 0, True, 0.0, 0
+    for k, (t, v) in enumerate(levels):
+        if armed and v - min(x for u, x in levels[max(since, k - 12):k + 1] if t - u <= 0.1) >= step:
+            n, armed, peak = n + 1, False, v
+        elif not armed:
+            peak = max(peak, v)
+            if v <= peak - step / 2:
+                armed, since = True, k
+    return n
 
-    return ImageStat.Stat(Pil.open(io.BytesIO(jpeg)).convert("L")).mean[0] / 255
+
+def _light_line(levels: list[tuple[float, float]]) -> str:
+    if len(levels) < 10:
+        return "light: not measured (an older app: rebuild it)"
+    v = [math.sqrt(x) for _, x in levels]  # as the eye takes it
+    took = levels[-1][0] - levels[0][0]
+    n = _flashes([(t, math.sqrt(x)) for t, x in levels])
+    return (f"light on the wall (0 black, 1 all white): mean {sum(v) / len(v):.2f}, from {min(v):.2f} to {max(v):.2f} · "
+            + (f"{n} flash{'es' if n > 1 else ''} in {took:.1f}s ({n / took:.1f} a second)" if n else "no flashes"))
 
 
 # -- tools ---------------------------------------------------------------------------
@@ -194,30 +209,46 @@ def _vj(title: str, **hints):
 @_vj("The wall now", read_only=True)
 async def vj_status() -> str:
     """The whole wall as it is this second, in a few lines: every row (the tile it plays and for how long, opacity, effects with the dials that aren't at their default, auto-play), the masters and master effects, tempo, what the music does, problems, and your own last acts. Older replies are out of date the moment you read this: it is all you need after a break or a compaction. Works with the AGENT switch off too."""
-    text, sound = await asyncio.gather(desk.ask("status", {}), _sound())
+    text, sound = await asyncio.gather(desk.ask("status", {}), ear.report())
     return f"{text}\n{sound}"
 
 
 @_vj("Look at the wall", read_only=True)
 async def vj_look(seconds: Annotated[float, Field(ge=0, le=8)] = 2.0) -> list:
-    """See the wall: four frames over `seconds` in one small picture (the desk's stage, so the building's photo is mixed in), and the light level over that time, which shows flashing the frames can miss. 0 = one frame."""
+    """See the wall: four frames over `seconds` in one small picture (with the building's photo mixed in, as the desk's stage shows it); the projected light alone, measured every frame, with the flashes counted (how you check "darker" and "less flashing"); and every dial a driver moves, with the lowest and highest value it had meanwhile next to the music's, so you see whether a binding does anything. 0 = one frame, no levels. Right after a vj_play it waits for the fade to end."""
     n = 1 if seconds == 0 else 12
     shots: list[bytes] = []
-    leg = ""
-    for i in range(n):
-        began = time.monotonic()
-        try:
-            snap = await _client.request("preview.snapshot", {"width": 384})
-        except ToolError as exc:
-            raise ToolError(f"no picture: the desk's stage isn't on screen (it needs the Show room open). "
-                            f'view_media(["design"]) draws the draft instead, which mirrors the wall while you play. ({exc})') from exc
-        shots.append(base64.b64decode(snap["data_b64"]))
-        leg = snap.get("leg", "")
-        if i < n - 1:
-            await asyncio.sleep(max(0.0, seconds / (n - 1) - (time.monotonic() - began)))
+    moved: dict[tuple[str, str], list] = {}  # (layer or stage, dial) → [low, high, what drives it]
+    heard: list[float] = []
+    lit: list[tuple[float, float]] = []
+    await asyncio.sleep(max(0.0, min(8.0, _faded_at - time.monotonic())))
+
+    def tap(channel: str, frame: dict) -> None:
+        if channel == "light":
+            lit.append((time.monotonic(), frame.get("level") or 0))
+            return
+        if channel == "audio":
+            heard.append(frame.get("band_low") or 0)
+            return
+        for r in (frame or {}).get("drivers", []):
+            if str(r.get("source", "")).startswith("const("):
+                continue
+            v, key = r.get("value") or 0, (r.get("layer_id"), r.get("param_name"))
+            low, high, _ = moved.get(key, (v, v, None))
+            moved[key] = [min(low, v), max(high, v), r.get("source")]
+
+    async with _client.listen("drivers", "audio", "light", on=tap):
+        for i in range(n):
+            began = time.monotonic()
+            try:
+                snap = await _client.request("preview.snapshot", {"width": 384, "wall": True})
+            except ToolError as exc:
+                raise ToolError(f"no picture from the engine: {exc}. vj_status still tells what plays.") from exc
+            shots.append(base64.b64decode(snap["data_b64"]))
+            if i < n - 1:
+                await asyncio.sleep(max(0.0, seconds / (n - 1) - (time.monotonic() - began)))
     from PIL import Image as Pil
 
-    light = [_light(s) for s in shots]
     picked = [Pil.open(io.BytesIO(shots[i])) for i in ([0] if n == 1 else [0, 4, 7, 11])]
     w, h = picked[0].size
     sheet = Pil.new("RGB", (w * min(2, len(picked)), h * -(-len(picked) // 2)))
@@ -225,12 +256,13 @@ async def vj_look(seconds: Annotated[float, Field(ge=0, le=8)] = 2.0) -> list:
         sheet.paste(im, ((i % 2) * w, (i // 2) * h))
     buf = io.BytesIO()
     sheet.save(buf, "JPEG", quality=80)
-    text = "light: " + " ".join(f"{v:.2f}" for v in light)
-    if n > 1:
-        jump = max(abs(a - b) for a, b in zip(light, light[1:]))
-        text += f" · biggest jump between two frames {jump:.2f}"
-    if leg == "design":
-        text += "\nNOTE: the desk's stage shows the draft (CUE), not the wall"
+    text = _light_line(lit) if n > 1 else "one frame"
+    if n > 1 and moved:
+        owners = await _owners()
+        text += (f"\ndriven dials, lowest to highest over these {seconds:g}s"
+                 + (f" (the music's low band went {min(heard):.2f}–{max(heard):.2f})" if heard else "") + ":")
+        for (owner, dial), (low, high, source) in list(moved.items())[:20]:
+            text += f"\n  {owners.get(owner, owner)} {dial} {low:.2f}–{high:.2f} · {source}"
     return [text, Image(data=buf.getvalue(), format="jpeg")]
 
 
@@ -277,6 +309,39 @@ async def vj_tiles(deck: Optional[str] = None, find: Optional[str] = None, look:
     return [text, sheet] if sheet else text
 
 
+@_vj("Effects for a row or the whole wall", read_only=True, idempotent=True)
+async def vj_effects(find: Annotated[str, Field(description='Words for the look ("glitch lines", "colour", "blur"), a picker section, or one effect\'s id for its dials in full.')]) -> str:
+    """Effects vj_fx can add: what each does to the picture under it and its dials, the best matches first, a line or two each. One id: every dial with its range, choices and default, and which one to put on the music. Generators aren't here: those are tiles."""
+    catalog = (await _client.request("effect.describe", {})).get("effects", [])
+    labels = await asyncio.to_thread(_effect_labels)
+    one = next((e for e in catalog if _name_key(find) in (_name_key(e.get("name", "")), _name_key(labels.get(e.get("name"), "") or "-"))), None)
+    if one:
+        dials = [d for i in one.get("inputs", []) if (d := _dial_compact(i))]
+        return "\n".join(x for x in [f"{_labelled(one['name'], labels)}: {_brief(one)}", one.get("description") or "",
+                                     f"on the music: {one['audio']}" if one.get("audio") else "",
+                                     "dials (min–max =default):", *(f"  {d}" for d in dials)] if x)
+    words = [w for w in re.split(r"[\s,]+", find.lower()) if w]
+    hits = []
+    for section, effects in _by_section(catalog):
+        for e in effects:
+            if _role(e) == "generator":
+                continue
+            name = f"{e.get('name')} {labels.get(e.get('name'), '')}".lower()
+            near, far = f"{_brief(e)} {section}".lower(), (e.get("description") or "").lower()
+            if score := sum(3 if w in name else 2 if w in near else 1 if w in far else 0 for w in words):
+                hits.append((score, e))
+    if not hits:
+        return f"no effect matches {find!r}; sections: " + ", ".join(name for name, _ in _by_section(catalog))
+    hits.sort(key=lambda h: -h[0])
+    lines = [f"{len(hits)} effects" + (f", the best {_EFFECTS}" if len(hits) > _EFFECTS else "") + " (one id = its dials in full):"]
+    for _, e in hits[:_EFFECTS]:
+        dials = [i["name"] for i in e.get("inputs", []) if _dial_compact(i) and not i["name"].startswith("map")]
+        cost = e.get("cost_band")
+        lines.append(f"  {_labelled(e['name'], labels)}: {_brief(e)} · {', '.join(dials)}"
+                     + (f" · {cost}: heavy" if cost in ("orange", "red") else ""))
+    return "\n".join(lines)
+
+
 @_vj("Play tiles on the wall")
 async def vj_play(
     deck: Annotated[str, Field(description="The deck the tiles come from.")],
@@ -292,7 +357,10 @@ async def vj_play(
     if not tiles:
         raise ToolError("tiles is empty: name at least one row")
     plays, name = await asyncio.to_thread(plan)
-    return await desk.ask("play", {"plays": plays, "deck": name, "at": at})
+    reply = await desk.ask("play", {"plays": plays, "deck": name, "at": at})
+    global _faded_at
+    _faded_at = time.monotonic() + ((_client.sticky.get("masters") or {}).get("clipFade") or 0) + 0.3
+    return reply
 
 
 class _Strict(BaseModel):
@@ -341,7 +409,7 @@ async def vj_mix(
 @_vj("Effects and dials on the wall")
 async def vj_fx(
     row: Annotated[str, Field(description='A row, or "master" for the whole wall.')],
-    effect: Annotated[str, Field(description="The effect's id or the operator's name for it. Search with get_scene_context(find=\"glitch\").")],
+    effect: Annotated[str, Field(description="The effect's id or the operator's name for it. Search with vj_effects.")],
     strength: Annotated[Optional[float], Field(ge=0, le=1, description="0 = bypassed, 1 = full. New effects go to 1 unless you say otherwise.")] = None,
     dials: Annotated[Optional[dict[str, Any]], Field(description='Dial → a number, a choice\'s name, "#rrggbb", null (default), or a driver that moves it: {"driver": "audio.onset", "band": "low", "decay": 0.2, "range": [0.2, 1]} (on each kick), {"driver": "audio.band", "band": "mid", "range": [0, 1]} (follows the level), {"driver": "clock.bars", "n": 4, "shape": "sine", "range": [0, 1]}.')] = None,
     remove: bool = False,
