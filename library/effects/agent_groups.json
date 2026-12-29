@@ -111,6 +111,15 @@
         "coj_z_ring",
         "coj_z_doors"
       ]
+    },
+    {
+      "name": "Oude Jaar peak",
+      "effects": [
+        "coj_x_redwall",
+        "coj_x_steps",
+        "coj_x_ice",
+        "coj_x_riser"
+      ]
     }
   ]
 }

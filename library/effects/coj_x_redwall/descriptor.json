@@ -1,0 +1,103 @@
+{
+  "audio": "built in: a kick moves both walls one step; no kick for `release` seconds lets them go",
+  "bounds": "canvas",
+  "brief": "Every kick slams two red walls one step in, until only the bull is left",
+  "description": "Peak, live: every kick moves two walls of light one notch in from the outer posts; at the last notch they are gone and the bull stands alone for four kicks. Without any sound for four seconds it plays on its own slow clock. No hit counts sooner than 0.36 s after the last, so it stays under 3 flashes a second. For the full frame; positions hard-coded on the pannenhuis-masks canvas (28 Dec alignment). sensitivity = how small a hit counts. release = seconds without a kick before the walls glide back out; steps = kicks until the bull; edge = width of the bright front.",
+  "inputs": [
+    {
+      "default": 0.75,
+      "max": 1,
+      "min": 0,
+      "name": "sensitivity",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.6,
+      "max": 8,
+      "min": 0.5,
+      "name": "release",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2.5
+      }
+    },
+    {
+      "default": 8,
+      "max": 8,
+      "min": 2,
+      "name": "steps",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 44,
+      "max": 120,
+      "min": 0,
+      "name": "edge",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ff1a0c",
+      "name": "wall",
+      "type": "color"
+    },
+    {
+      "default": "#ffffff",
+      "name": "front",
+      "type": "color"
+    },
+    {
+      "default": "#ffffff",
+      "name": "bull",
+      "type": "color"
+    }
+  ]
+}
