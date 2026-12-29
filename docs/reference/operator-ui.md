@@ -633,7 +633,8 @@ another show's folder plays without a copy. One deck is shown at a time;
   edit shows up without a reload. The hub's `add_to_deck` also writes it,
   append-only, with its own compare-and-swap (`shelf_tools.py`), and relink
   rewrites slot paths (`relink.rs`). `decks_read` also returns `missing` (slot
-  paths not on disk) → amber dashed "⚠ missing" tile.
+  paths not on disk) → amber dashed "⚠ missing" tile. A file that doesn't parse (an
+  agent's edit caught mid-write) is an error and stays as it is.
 - **Migration, once:** a show with no `decks.json` gets one deck "Main"
   from the old `clipgrid.json` filing + `generated/*.mov` (region from the
   embedded tag / old sidecar), absolute paths, written on first read. Fingerprints

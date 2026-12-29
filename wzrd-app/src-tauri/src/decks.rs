@@ -143,6 +143,9 @@ pub fn read_in(scene_dir: &Path) -> Result<Value, String> {
     let doc = match read_json(&path) {
         Some(d) if d.get("decks").is_some_and(Value::is_array) => d,
         Some(_) => return Err(format!("{} is not a decks file (schema 1)", path.display())),
+        // There but unreadable (a hand edit caught mid-write, a typo): never the
+        // migration, whose fresh file would replace every deck of the show.
+        None if path.exists() => return Err(format!("{} doesn't parse; left as it is", path.display())),
         None => {
             let d = if scene_dir.join("generated").is_dir() || scene_dir.join("clipgrid.json").is_file() {
                 migrate(scene_dir)
@@ -410,6 +413,10 @@ mod tests {
         let bare = json!({"decks":[]});
         assert_eq!(row_for(&bare, "door"), "door");
         assert_eq!(row_for(&doc, "layer:x"), "layer:x");
+        // A half-written file is an error, not "no decks yet": it stays as it is.
+        std::fs::write(dir.join(DECKS_FILE), "{\"decks\": [").unwrap();
+        assert!(read_in(&dir).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(DECKS_FILE)).unwrap(), "{\"decks\": [");
         // A hand-broken file refuses instead of panicking.
         write_json_atomic(&dir.join(DECKS_FILE), &json!({"active":"Main","decks":[1]})).unwrap();
         assert!(place_in(&dir, None, "_canvas", &json!({"path":"/x.mov"}), None).is_err());
