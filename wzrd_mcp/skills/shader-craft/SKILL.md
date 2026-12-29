@@ -87,7 +87,8 @@ motion, colour, the music, the wall and the dials each deserve their own rounds.
 **Treat motion as half the piece.** Think in several time scales at once: a hit on the
 beat, a drift over bars, an evolution over minutes. Stillness is what makes a hit land; a
 piece that moves everywhere all the time reads as static. Fast attack with slow decay
-hits, a sine breathes, things that travel read unlike things that blink. A set runs for
+hits, a sine breathes, things that travel read unlike things that blink. A sheet can't
+show flicker or a jump: `check_frames("effect:<id>", show="chart")` measures every frame. A set runs for
 hours: ask what the piece looks like after five minutes (past `view_media`'s 60 s, read
 the code for what repeats and what drifts).
 

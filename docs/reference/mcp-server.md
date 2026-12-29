@@ -195,6 +195,10 @@ and `simulate_projection` writes the wall file and saves calibration.
 - **One failing item doesn't fail the call:** a shader that won't compile (or any item's
   ToolError) becomes an `ERROR <ref>: …` line in its place; only a call where every item fails,
   or a single-item call, raises.
+- **`check_frames` films the same shader refs** (`_shader_film` → `_shader_look` at consecutive moments, default 4 s at
+  30 fps) and measures them like a clip, without a loop seam. Silent by default, unlike `view_media`: the pinned audio's
+  hits (~8/s) would be what it measures. ~0.15 s a frame at any size, because `--still` settles several 60 fps-paced
+  frames per moment; a film mode that steps once per frame would be the speed-up.
 - **One engine render at a time per call** (a lock in `view_media`): the renders share the GPU with the wall.
 - Pinned by `test.py mcp` (`_view_media` on a fake binary; `_active_show` runs `on_wall` on the real one).
 

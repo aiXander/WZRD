@@ -2224,6 +2224,16 @@ for i, t in enumerate(arg("--at").split(",")):
             r = await c.call_tool("view_media", {"paths": ["layer:fx"], "at": [90]}, raise_on_error=False)
             assert r.is_error and "60 s" in r.content[0].text, r.content[0].text
 
+            # check_frames films the same refs, in silence unless told: this one's light grows.
+            r = (await c.call_tool("check_frames", {"media": "effect:aurora", "span": [1, 1.5], "fps": 10, "show": "chart"})).content
+            argv = json.loads(log.read_text())["argv"]
+            assert argv[argv.index("--at") + 1] == "1,1.1,1.2,1.3,1.4" and argv[argv.index("--audio") + 1] == "0,0,0", argv
+            measured = json.loads(r[0].text)
+            assert r[1].type == "image" and measured["frames"] == 5 and "loop_seam" not in measured["checks"], measured
+            assert measured["timeline"]["light"]["low"] < measured["timeline"]["light"]["high"], measured
+            r = await c.call_tool("check_frames", {"media": "effect:aurora", "span": [0, 20]}, raise_on_error=False)
+            assert r.is_error and "240" in r.content[0].text, r.content[0].text
+
             # One target, not every region at once (overlapping regions add up), and its cost when asked.
             r = (await c.call_tool("view_media", {"paths": ["effect:aurora"], "at": [1], "region": "r1", "cost": True})).content
             seen = json.loads(log.read_text())

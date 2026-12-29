@@ -36,6 +36,8 @@ _MAX_ITEMS = 6
 _MAX_FRAMES = 12
 _SHADER_SPAN = 10.0     # s: a shader's default moments spread over this
 _SHADER_MAX_AT = 60.0   # s: a memory shader is simulated from 0 up to its last moment
+_FILM_SPAN, _FILM_FPS = 4.0, 30.0  # check_frames on a shader: seconds and rate it films by default
+_FILM_MAX = 240         # its frames per call: `--still` takes ~0.15 s each, whatever their size
 _LIT_SRGB = 25          # a pixel above this (any channel) gives light: wall_model.LIT_LUMA
 
 
@@ -114,6 +116,12 @@ _CLIP_EXTS = {".mov", ".png", ".jpg", ".jpeg"}
 
 def _is_shader_ref(ref: str) -> bool:
     return ref == "design" or ref.startswith(_SHADER_REFS)
+
+
+def _check_audio(audio: dict) -> None:
+    bad = [k for k, v in audio.items() if k not in _AUDIO_BANDS or not isinstance(v, (int, float)) or not 0 <= v <= 1]
+    if bad:
+        raise ToolError(f"audio= takes levels 0..1 for low, mid and high, e.g. {{\"low\": 1}}; got {bad}")
 
 
 def _clip_input(inputs: list[dict]) -> Optional[str]:
@@ -363,9 +371,7 @@ async def view_media(
     if audio is not None:
         if not any(_is_shader_ref(p) for p in paths):
             raise ToolError("audio= is what a shader hears: no layer:/effect:/design in paths")
-        bad = [k for k, v in audio.items() if k not in _AUDIO_BANDS or not isinstance(v, (int, float)) or not 0 <= v <= 1]
-        if bad:
-            raise ToolError(f"audio= takes levels 0..1 for low, mid and high, e.g. {{\"low\": 1}}; got {bad}")
+        _check_audio(audio)
     if cost and not any(_is_shader_ref(p) for p in paths):
         raise ToolError("cost= measures a shader: no layer:/effect:/design in paths")
     if params and not any(p.startswith("effect:") for p in paths):
@@ -472,6 +478,27 @@ async def concat_videos(
     return {"output_video": out_path, "info": info}
 
 
+async def _shader_film(ref: str, span: Optional[list[float]], fps: Optional[float], width: int, clip: Optional[str],
+                       params: Optional[dict], audio: dict) -> tuple[np.ndarray, float, float, list[str]]:
+    """A shader ref as consecutive small frames, for measuring: (frames, fps, start, notes)."""
+    import cv2
+
+    start, end = span or (0.0, _FILM_SPAN)
+    rate = fps or _FILM_FPS
+    count = round((end - start) * rate)
+    if not 2 <= count <= _FILM_MAX:
+        raise ToolError(f"{ref}: {end - start:g} s at {rate:g} fps is {count} frames; a shader takes 2 to {_FILM_MAX} "
+                        "a call (~0.15 s each): change span or fps")
+    own = ref.startswith("effect:")
+    look = await _shader_look(ref, [start + i / rate for i in range(count)], clip if own else None,
+                              params if own else None, audio)
+    h, w = look.frames[0].shape[:2]
+    size = (width, max(2, round(width * h / w)))
+    frames = await asyncio.to_thread(
+        lambda: np.stack([cv2.resize(np.ascontiguousarray(f), size, interpolation=cv2.INTER_AREA) for f in look.frames]))
+    return frames, rate, start, [look.caption, *(n for n in look.lines if not n.startswith("lit "))]
+
+
 @tool(title="Check frames", tags={"preview", "qc"}, read_only=True, idempotent=True)
 async def check_frames(
     media: str,
@@ -482,9 +509,12 @@ async def check_frames(
     span: Optional[list[float]] = None,
     fps: Optional[float] = None,
     width: int = 160,
+    clip: Optional[str] = None,
+    params: Optional[dict] = None,
+    audio: Optional[dict] = None,
     ctx: Optional[Context] = None,
 ) -> Union[dict, list, str]:
-    """Measure a clip instead of looking at many frames: is it safe and clean for the wall, and how does it move (flashy or gradual, smooth or jumpy, and when). Run it on every new clip.
+    """Measure a clip or a shader instead of looking at many frames: is it safe and clean for the wall, and how does it move (flashy or gradual, smooth or jumpy, and when). Run it on every new clip.
 
     `checks` (`verdict` = the worst): `flash` (over max_flashes_per_s large-area
     flashes in any second; only counts against a calm piece), `loop_seam` (last →
@@ -500,7 +530,7 @@ async def check_frames(
     - drift: % different from the first frame.
 
     Args:
-        media: Video or image.
+        media: Video, image, or a shader as in view_media ("effect:<id>", "layer:<id>", "design"; ~20 s for the default 4 s at 30 fps, 240 frames at most).
         surface: The surface the media was made on (enables shift).
         max_flashes_per_s: Flash limit (3 = the photosensitive standard).
         show: "chart" adds one image: a filmstrip over a curve per feature. "csv" adds the numbers, 100 rows at most (peaks kept).
@@ -508,25 +538,53 @@ async def check_frames(
         span: [start, end] seconds: zoom the timeline in.
         fps: Timeline analysis rate, default every frame; under ~12 it misses strobes.
         width: Timeline resolution in px; raise for thin lines.
+        clip, params: For "effect:<id>", as in view_media.
+        audio: What a shader hears, as in view_media, but silence by default: the fake hits (~8/s) make a reactive shader flash. Compare {} with {"low": 1}.
     """
     from wzrd import timeline as tl
-    from wzrd.check_frames import check_frames as _check, video_frames
+    from wzrd.check_frames import check_frames as _check, check_render, video_frames
     from wzrd.utils import is_video
 
-    media_path = await resolve_input_async(media)
-    surface_path = await resolve_input_async(surface) if surface else None
     if bad := [f for f in features or [] if f not in tl.FEATURES]:
         raise ToolError(f"features {bad}: there are {', '.join(tl.FEATURES)}")
     if span is not None and (len(span) != 2 or not 0 <= span[0] < span[1]):
         raise ToolError("span takes [start, end] in seconds, e.g. [2, 4.5]")
     if (fps is not None and fps <= 0) or not 32 <= width <= 640:
         raise ToolError("fps must be above 0 and width 32-640")
+
+    def reply(result: dict, line: tl.Timeline, title: str) -> Union[dict, list, str]:
+        result["timeline"] = line.summary
+        if show == "csv":
+            return f"{compact_json(result)}\n{tl.to_csv(line)}"
+        if show == "chart":
+            buf = io.BytesIO()
+            tl.chart(line, title).save(buf, "JPEG", quality=88)
+            return [compact_json(result), Image(data=buf.getvalue(), format="jpeg")]
+        return result
+
+    if _is_shader_ref(media):
+        if surface:
+            raise ToolError("surface= is for media made on it, not a shader")
+        if (clip or params) and not media.startswith("effect:"):
+            raise ToolError("clip= and params= are for an effect:<id> (a design layer has its own)")
+        _check_audio(audio or {})
+        frames, rate, start, notes = await _shader_film(media, span, fps, width, clip, params, audio or {})
+
+        def run_shader() -> Union[dict, list, str]:
+            result = {"media": media, "notes": notes, **check_render(frames, rate, max_flashes_per_s=max_flashes_per_s)}
+            return reply(result, tl.measure(frames, rate, features, start=start), media)
+
+        return await asyncio.to_thread(run_shader)
+    if clip or params or audio is not None:
+        raise ToolError("clip=, params= and audio= are for a shader: media is a file")
+    media_path = await resolve_input_async(media)
+    surface_path = await resolve_input_async(surface) if surface else None
     if not is_video(media_path):
         if show != "summary":
             raise ToolError(f"show={show!r} needs a video")
         return {"media": media_path, **await asyncio.to_thread(_check, media_path, surface_path)}
 
-    def run() -> tuple[dict, Optional[Union[str, Image]]]:
+    def run() -> Union[dict, list, str]:
         frames = video_frames(media_path)
         result = _check(media_path, surface_path, max_flashes_per_s=max_flashes_per_s, frames=frames)
         if span is None and fps is None and width == frames[0].shape[2]:
@@ -536,19 +594,9 @@ async def check_frames(
                 line = tl.timeline(media_path, features, fps=fps, width=width, span=span)
             except ValueError as exc:  # a span past the end
                 raise ToolError(f"{exc}; the clip is {len(frames[0]) / frames[1]:.1f} s long") from exc
-        extra = None
-        if show == "csv":
-            extra = tl.to_csv(line)
-        elif show == "chart":
-            buf = io.BytesIO()
-            tl.chart(line, Path(media_path).name).save(buf, "JPEG", quality=88)
-            extra = Image(data=buf.getvalue(), format="jpeg")
-        return {"media": media_path, **result, "timeline": line.summary}, extra
+        return reply({"media": media_path, **result}, line, Path(media_path).name)
 
-    result, extra = await asyncio.to_thread(run)
-    if isinstance(extra, str):
-        return f"{compact_json(result)}\n{extra}"
-    return result if extra is None else [compact_json(result), extra]
+    return await asyncio.to_thread(run)
 
 
 # ---------------------------------------------------------------------------

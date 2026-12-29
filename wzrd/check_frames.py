@@ -295,10 +295,19 @@ def check_frames(
         stills = [img]
     if surface is not None:
         checks["shift"] = check_shift(stills, Image.open(surface), tolerance=shift_tolerance)
-    order = {"pass": 0, "warn": 1, "fail": 2}
-    statuses = [c["status"] for c in checks.values() if "status" in c]
-    verdict = max(statuses, key=order.__getitem__) if statuses else "pass"
-    return {"verdict": verdict, **info, "checks": checks}
+    return {"verdict": worst_status(checks), **info, "checks": checks}
+
+
+def worst_status(checks: Dict[str, Dict]) -> str:
+    order = ("pass", "warn", "fail")
+    return max((c["status"] for c in checks.values() if "status" in c), key=order.index, default="pass")
+
+
+def check_render(frames: np.ndarray, fps: float, *, max_flashes_per_s: float = MAX_FLASHES_PER_S) -> Dict:
+    """`check_frames` for a stretch of a shader: no loop seam, because a shader doesn't restart."""
+    haze, lit = check_levels(frames)
+    checks = {"flash": check_flash(frames, fps, max_per_s=max_flashes_per_s), "haze": haze, "lit": lit}
+    return {"verdict": worst_status(checks), "frames": len(frames), "fps": round(fps, 2), "checks": checks}
 
 
 def _cli() -> None:
