@@ -94,7 +94,7 @@
       "name": "Generators"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
         "matrixRain",
         "ledGrid",
