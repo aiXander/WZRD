@@ -23,17 +23,18 @@ fn layer_params_layout_matches_wgsl() {
 }
 
 /// `FrameState` in the prelude: ten scalars + depth_bound + pad (48), then
-/// resolution, surface_flags, wall as vec4s.
+/// resolution, surface_flags, wall as vec4s, then beats.
 #[test]
 fn frame_state_layout_matches_wgsl() {
     assert_eq!(std::mem::offset_of!(FrameStateGpu, depth_bound), 40);
     assert_eq!(std::mem::offset_of!(FrameStateGpu, resolution), 48);
     assert_eq!(std::mem::offset_of!(FrameStateGpu, surface_flags), 64);
     assert_eq!(std::mem::offset_of!(FrameStateGpu, wall), 80);
-    assert_eq!(std::mem::size_of::<FrameStateGpu>(), 96);
+    assert_eq!(std::mem::offset_of!(FrameStateGpu, beats), 96);
+    assert_eq!(std::mem::size_of::<FrameStateGpu>(), 112);
     let p = PRELUDE_WGSL;
     assert_eq!(std::mem::offset_of!(FrameStateGpu, dt), 44);
-    let order = ["depth_bound: f32", "dt: f32", "resolution: vec4<f32>", "surface_flags: vec4<u32>", "wall: vec4<f32>"];
+    let order = ["depth_bound: f32", "dt: f32", "resolution: vec4<f32>", "surface_flags: vec4<u32>", "wall: vec4<f32>", "beats: f32"];
     let at: Vec<usize> = order.iter().map(|f| p.find(f).unwrap_or_else(|| panic!("{f} in the prelude"))).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "FrameState field order");
     assert!(p.find("fade: vec4<f32>").unwrap() < p.find("sdf: vec4<f32>").unwrap());

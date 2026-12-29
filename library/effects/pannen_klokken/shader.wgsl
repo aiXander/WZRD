@@ -21,7 +21,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let p = uv * CANVAS;
     let bps = state.bpm / 60.0 * f_param(0u);
     // 36 blows' time: four pairs of rows, each eight blows and one breath.
-    let beats = state.time * bps;
+    let beats = state.beats * f_param(0u);
     let now = beats - 36.0 * floor(beats / 36.0);
     let ring = mix(0.35, 2.6, f_param(1u));
     let reach = mix(70.0, 330.0, f_param(2u)) * (0.9 + 0.35 * state.audio_low);

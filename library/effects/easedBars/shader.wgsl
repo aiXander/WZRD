@@ -253,7 +253,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // The phase: integrated speed (∫ speed dt, wrap 1) or locked to musical time.
     var base = i_param(6u);
     if (beat_sync) {
-        base = fract(state.time * state.bpm / 240.0 / beat_div);
+        base = fract(state.beats / 4.0 / beat_div);
     }
     var phase_off = stripe_n * stagger;
     if (!canvas) {

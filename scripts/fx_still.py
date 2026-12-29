@@ -90,7 +90,7 @@ LIB = REPO / "library" / "effects"
 SHADERS = REPO / "render-core" / "src" / "shaders"
 CATALOG = REPO / "library" / "conditioning_maps.json"
 CANVAS = (1376, 768)
-STATE_BYTES = 96   # FrameState: mirror of render-core/src/gpu.rs FrameStateGpu (source of truth)
+STATE_BYTES = 112  # FrameState: mirror of render-core/src/gpu.rs FrameStateGpu (source of truth)
 LAYER_BYTES = 512  # LayerParams: mirror of render-core/src/gpu.rs LayerParamsGpu (source of truth)
 MEMORY_DT = 1 / 60          # K11: offscreen tools step memory at a fixed 60 fps
 MEMORY_DT_MAX = 1 / 15      # K8: the engine clamps state.dt here
@@ -296,11 +296,11 @@ def contain_box(iw: int, ih: int, w: int, h: int, flip: bool = False) -> tuple:
 
 def pack_state(t: float, bpm: float, audio: tuple, depth_bound: float, w: int, h: int,
                flags: tuple = (0, 0, 0, 0), wall: tuple = WALL_DEFAULT, dt: float = 0.0) -> bytes:
-    """`FrameState` (96 bytes): time, phases, bpm, audio, depth_bound, dt, resolution,
-    surface_flags (conditioning bits, dark bound, bundle loaded, 0), wall."""
+    """`FrameState` (112 bytes): time, phases, bpm, audio, depth_bound, dt, resolution,
+    surface_flags (conditioning bits, dark bound, bundle loaded, 0), wall, beats."""
     beat = (t * bpm / 60) % 1
     bar = (t * bpm / 240) % 1
-    b = struct.pack("<12f4f4I4f", t, bar, beat, bpm, *audio, depth_bound, dt, w, h, 0.0, 0.0, *flags, *wall)
+    b = struct.pack("<12f4f4I4f4f", t, bar, beat, bpm, *audio, depth_bound, dt, w, h, 0.0, 0.0, *flags, *wall, t * bpm / 60, 0.0, 0.0, 0.0)
     assert len(b) == STATE_BYTES
     return b
 

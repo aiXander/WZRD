@@ -22,7 +22,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let rate = max(f_param(5u), 0.0);
     let kick = f_param(6u) * state.onset_low;
     let gain = f_param(7u);
-    let step_i = floor((state.time * state.bpm / 60.0 * rate) % 4096.0);
+    let step_i = floor((state.beats * rate) % 4096.0);
 
     let column = floor(uv.x * state.resolution.x / colw);
     let hc = hash22(vec2<f32>(column, 5.0));

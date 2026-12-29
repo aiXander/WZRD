@@ -77,7 +77,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     for (var k = 0; k < 6; k++) {
         if (rate * bps > MAX_STEPS_PER_S) { rate *= 0.5; }
     }
-    let beat_n = u32(max(floor(state.time * bps * rate), 0.0));
+    let beat_n = u32(max(floor(state.beats * rate), 0.0));
     let sr = h3(beat_n, salt, 3u);
     let snap_ang = (sr.x - 0.5) * snap * 0.5;
     let snap_phi = sr.y * snap;

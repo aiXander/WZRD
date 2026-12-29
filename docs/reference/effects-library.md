@@ -985,8 +985,10 @@ Light model, cost table, compile traps and how to design one: skill `shader-craf
 - **Marks that carry brightness need a biased edge** so value 0 gives no mark at
   all: a plain `smoothstep(s - aa, s + aa, v)` lights half a pixel at every dot
   centre on black (`dots` in `halftone`, `line_at` in `engrave`).
-- **Musical time** is `bars = state.time * state.bpm / 240` (speeds are
-  "per bar"); `state.time` follows the leg transport and speed master.
+- **Musical time** is `bars = state.beats / 4` (speeds are "per bar"), on the tapped grid.
+  Never `state.time * state.bpm`: `bpm` moves while a tap eases in, so hours into a set
+  that count races and every beat re-roll fires each frame. `state.time` follows the leg
+  transport and speed master.
 - **A `speed` dial the operator rides is integrated**, never multiplied into time:
   descriptor `"integrate": true` (a phase in seconds) or `{"clock": "bars"}` (a phase
   in bars, `surfaceWarp`), and the shader builds the phase on `i_param(i)`

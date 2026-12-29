@@ -68,7 +68,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (vertical) { a = pp.y; c = pp.x; la = bs.y; lc = bs.x; }
 
     let bps = max(state.bpm, 1.0) / 60.0;
-    let beats = state.time * bps;
+    let beats = state.beats;
     var rate = max(f_param(6u), 0.0625);
     for (var k = 0; k < 6; k++) {
         if (rate * bps > MAX_STEPS_PER_S) { rate *= 0.5; }

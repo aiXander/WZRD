@@ -17,7 +17,7 @@ fn syll(t: f32) -> f32 { return pow(abs(sin(t * 9.1) * 0.6 + sin(t * 5.7 + 1.3) 
 fn tick(i: u32) -> vec4<f32> {
     if (i > 2u) { return vec4<f32>(0.0); }
     let who = u32(f_param(0u) + 0.5);
-    let bar = u32(floor(fract(state.time * state.bpm / 240.0 / 4096.0) * 2048.0));       // a turn is two bars
+    let bar = u32(floor(fract(state.beats / 4.0 / 4096.0) * 2048.0));       // a turn is two bars
     var say = 1.0;
     if (who == 1u) { let r = h1(bar, 11u, 2u); say = select(0.10, 1.0, u32(r * 3.0) == i || r > 0.88); }
     if (who > 1u) { say = select(0.0, 1.0, who - 2u == i); }

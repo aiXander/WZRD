@@ -28,7 +28,7 @@ fn fold(x: f32, ax: f32) -> f32 {
 // `delay` the sway's phase (sway cycles): both 0 without a surface map.
 fn mirrored(uv: vec2<f32>, push: vec2<f32>, delay: f32) -> vec4<f32> {
     let mode = round(f_param(0u));
-    let bars = state.time * state.bpm / 240.0;
+    let bars = state.beats / 4.0;
     let ax = f_param(1u) + f_param(2u) * sin(bars * 0.5 * TAU + delay * TAU);
 
     // A flipped clip's box has its min edge past its max edge: work in the clip's

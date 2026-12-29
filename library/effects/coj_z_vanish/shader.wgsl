@@ -2,7 +2,7 @@
 
 const CAN: vec2<f32> = vec2<f32>(1376.0, 768.0);
 fn cov(d: f32) -> f32 { return clamp(0.5 - d, 0.0, 1.0); }      // d in canvas px
-fn beats() -> f32 { return fract(state.time * state.bpm / 60.0 / 192.0) * 192.0; }
+fn beats() -> f32 { return fract(state.beats / 192.0) * 192.0; }
 fn eio(x: f32) -> f32 { let t = clamp(x, 0.0, 1.0); return select(1.0 - pow(2.0 - 2.0 * t, 3.0) * 0.5, 4.0 * t * t * t, t < 0.5); }
 fn done(col: vec3<f32>, uv: vec2<f32>, mask: f32, gain: f32, slot0: u32) -> vec4<f32> {
     let c = max(surface_trio(col * gain, uv, slot0) * mask, vec3<f32>(0.0));

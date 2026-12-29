@@ -38,6 +38,9 @@ struct FrameState {
     // (wall_luma, albedo_max, reflectance_contrast, spare): `surface_albedo`'s inputs,
     // the wall model's own numbers (`wall_model.json`), so an edit reaches shaders live.
     wall: vec4<f32>,
+    // Beats played (4 per bar), on the operator's tapped grid. Never `time * bpm / 60`:
+    // `bpm` moves while a tap eases in, and hours of `time` make that race.
+    beats: f32,
 };
 
 struct LayerParams {

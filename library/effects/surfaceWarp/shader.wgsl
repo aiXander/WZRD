@@ -178,7 +178,7 @@ fn pick3(i: i32, a: f32, b: f32, c: f32) -> f32 {
 // free-running mode is built on, so riding `speed` bends the motion instead of
 // jumping it. Beat stays on `bars × speed` to land its hits on the grid.
 fn play_signal(mode: i32, speed: f32, ride: f32, band: i32, decay: f32) -> Play {
-    let bars = state.time * state.bpm / 240.0;
+    let bars = state.beats / 4.0;
     let level = pick3(band, state.audio_low, state.audio_mid, state.audio_high);
     let onset = pick3(band, state.onset_low, state.onset_mid, state.onset_high);
     var out = Play(0.0, 1.0, 1.0, 0.0, false);

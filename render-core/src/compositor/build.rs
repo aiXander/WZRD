@@ -636,7 +636,7 @@ impl PassPlan {
             images,
             warnings,
             clock,
-            time_origin_sec: 0.0,
+            time_origin: ClipClock::ZERO,
             held_until: None,
             clips_ready: true,
             draws_clips: false,

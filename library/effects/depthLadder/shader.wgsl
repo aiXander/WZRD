@@ -45,7 +45,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let sm_amt = clamp(f_param(16u), 0.0, 1.0);
 
     let bps = max(state.bpm, 1.0) / 60.0;
-    let beats = state.time * bps;
+    let beats = state.beats;
     let bp = fract(beats / 4.0);
     // Calm end: halve the step rate twice (stays on the beat grid).
     var r = rate * exp2(-round(2.0 * (1.0 - g)));

@@ -68,7 +68,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     for (var k = 0; k < 6; k++) {
         if (rate * bps > MAX_STEPS_PER_S) { rate *= 0.5; }
     }
-    let beat_n = u32(max(floor(state.time * bps * rate), 0.0));
+    let beat_n = u32(max(floor(state.beats * rate), 0.0));
     let slow = beat_n / 4u;
 
     // Tear: horizontal bands slip sideways (re-rolled 12× a second); a kick tears harder.

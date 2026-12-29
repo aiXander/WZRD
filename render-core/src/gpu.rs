@@ -134,6 +134,10 @@ pub struct FrameStateGpu {
     pub surface_flags: [u32; 4],
     /// (wall_luma, albedo_max, reflectance_contrast, spare) for `surface_albedo`.
     pub wall: [f32; 4],
+    /// Beats played, where `time` reads seconds. Not `time · bpm / 60`: `bpm` moves while a
+    /// tap is eased in, and hours of `time` turn that into beats rushing by.
+    pub beats: f32,
+    pub _pad: [f32; 3],
 }
 
 impl FrameStateGpu {
@@ -159,6 +163,8 @@ impl FrameStateGpu {
                 crate::wall_model::DEFAULT_REFLECTANCE_CONTRAST,
                 0.0,
             ],
+            beats: 0.0,
+            _pad: [0.0; 3],
         }
     }
 

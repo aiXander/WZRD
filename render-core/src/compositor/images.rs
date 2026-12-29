@@ -312,7 +312,7 @@ impl PassPlan {
     /// What the `time` uniform reads now, and whether the piece is still held at its start.
     #[cfg(test)]
     pub(crate) fn piece_time(&self) -> (f64, bool) {
-        (self.clock.sec - self.time_origin_sec, self.held_until.is_some())
+        (self.clock.sec - self.time_origin.sec, self.held_until.is_some())
     }
 
     /// Some layer of this plan reads a feed, whether it draws or not.

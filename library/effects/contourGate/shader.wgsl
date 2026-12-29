@@ -43,7 +43,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let lev = floor(zl);
     let hl = h3(u32(lev + 64.0), epoch, 13u);
     var lit = select(0.0, env, hl.x < pattern);
-    let bp = fract(state.time * max(state.bpm, 1.0) / 240.0);
+    let bp = fract(state.beats / 4.0);
     if (sweep > 0.0 && bp < 0.55) {
         lit = max(lit, (1.0 - smoothstep(0.0, 1.5 / levels, abs(z - (1.0 - bp * 2.0)))) * sweep);
     }

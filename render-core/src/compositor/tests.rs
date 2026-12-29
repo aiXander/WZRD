@@ -2322,6 +2322,43 @@ fn bars_integral_survives_a_bpm_change() {
 }
 
 
+/// Hours into a night, a tap eases `bpm` by a few percent: `time * bpm / 60` then runs
+/// through hundreds of beats, and every shader that counted that way re-rolled each frame,
+/// a full strobe for seconds. The uniform's own `beats` runs on, and the shaders read it.
+#[test]
+fn a_tap_late_in_the_night_never_races_the_shaders_beats() {
+    let Some(mut gpu) = test_gpu() else {
+        eprintln!("no BC-capable adapter — skipping");
+        return;
+    };
+    let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+    let registry = EffectRegistry::new(None);
+    let mut plan = PassPlan::build(&mut gpu, &test_pack(), &clip_scene("hap_long.mov", 1.0), &registry, Path::new("/"), Carry::Fresh).unwrap();
+    let mut tr = crate::drivers::Transport::new(124.0);
+    tr.seek(4.0 * 3600.0);
+    tr.tap(126.0, 0.2, 0.5);
+    let mut last: Option<FrameStateGpu> = None;
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        tr.step(4.0);
+        plan.tick(&gpu, &tr.frame_context(&audio, &sliders, 1.0), &overrides, true);
+        let now: FrameStateGpu = bytemuck::pod_read_unaligned(&plan.uniforms.bytes[..FRAME_STATE_SIZE]);
+        if let Some(last) = last {
+            let true_beats = (now.time - last.time) * 126.0 / 60.0;
+            let ran = now.beats - last.beats;
+            assert!(ran > 0.0 && (ran - true_beats).abs() < 0.2 * true_beats + 0.01, "{ran} beats in the time of {true_beats}");
+        }
+        last = Some(now);
+    }
+    let effects = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/effects");
+    for dir in std::fs::read_dir(effects).unwrap().flatten() {
+        let Ok(wgsl) = std::fs::read_to_string(dir.path().join("shader.wgsl")) else { continue };
+        for bad in ["state.time * state.bpm", "state.time * max(state.bpm", "state.time * bpm", "state.time * bps"] {
+            assert!(!wgsl.contains(bad), "{:?} counts beats as `{bad}`: read `state.beats`", dir.file_name());
+        }
+    }
+}
+
 // ---------- shader-memory Phase 3 (M1) ----------
 
 /// An inline memory effect: `update` and `effect` bodies, a stable `name` (K9's

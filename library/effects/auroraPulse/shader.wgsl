@@ -54,7 +54,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
     let low = 1.0 - exp(-2.2 * state.audio_low * react);
     let kick = 1.0 - exp(-2.2 * state.onset_low * react);
-    let beat = floor(state.time * state.bpm / 60.0 + 1e-3) % 4096.0;
+    let beat = floor(state.beats + 1e-3) % 4096.0;
     let cell = 1.15;                             // patch spacing, in frame half-sides
     let g = q / cell;
     let gi = floor(g);

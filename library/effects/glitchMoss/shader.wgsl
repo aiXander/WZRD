@@ -35,7 +35,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let kick = f_param(7u) * state.onset_low;
     let gain = f_param(8u);
     let ph = i_param(5u) % 64.0;
-    let step_i = floor((state.time * state.bpm / 60.0 * rate) % 4096.0);
+    let step_i = floor((state.beats * rate) % 4096.0);
     let a = state.resolution.x / max(state.resolution.y, 1.0);
 
     let g = glitch_uv(uv, glitch, step_i, kick);

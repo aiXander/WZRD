@@ -19,7 +19,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let donor = u32(f_param(1u) + 0.5);
     let size = f_param(3u);
     // life: every four bars it happens to one head after another
-    let bar = fract(state.time * state.bpm / 240.0 / 4096.0) * 4096.0;
+    let bar = fract(state.beats / 4.0 / 4096.0) * 4096.0;
     let t = fract(bar / 4.0 - f32(h) * 0.09);
     let auto_k = smoothstep(0.40, 0.45, t) * (1.0 - smoothstep(0.90, 0.95, t)) * f_param(2u);
     let k = max(f_param(0u), auto_k);

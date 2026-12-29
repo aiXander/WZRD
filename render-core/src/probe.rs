@@ -1228,6 +1228,8 @@ fn pessimistic_frame_state(frame_idx: u32, w: u32, h: u32) -> FrameStateGpu {
         resolution: [w as f32, h as f32, 0.0, 0.0],
         surface_flags: [u32::MAX, 1, 1, 1],
         wall: [0.18, 2.5, 1.0, 0.0],
+        beats: t * 2.0,
+        _pad: [0.0; 3],
     }
 }
 

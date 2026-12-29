@@ -120,7 +120,7 @@ fn frame_setup() -> vec3<f32> {
     scr_c = region_centroid() * res;
 
     // Musical clock: a new path every `cycle` beats, drawn in over the cycle.
-    let beats = state.time * max(state.bpm, 1.0) / 60.0;
+    let beats = state.beats;
     let cyc = beats / cycle;
     let g = mix(1.0, fract(cyc), grow);
     let path_id = u32(max(floor(cyc), 0.0) % 65536.0);

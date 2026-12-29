@@ -33,7 +33,7 @@ fn gated(uv: vec2<f32>, k: f32, mask: f32, g: f32) -> vec4<f32> {
         }
         rate *= 0.5;
     }
-    let phase = fract(state.time * bps * rate);
+    let phase = fract(state.beats * rate);
     let s = max(soft * min(duty, 1.0 - duty), 1e-3);
     let open = smoothstep(0.0, s, phase) * (1.0 - smoothstep(duty - s, duty, phase));
     let level = mix(1.0 - depth, 1.0, open);

@@ -10,7 +10,8 @@ metadata:
 The realtime engine (render-core) plays a pack: **regions**, masks with semantic
 ids (made by the operator in the app's Show setup), and a scene of **layers** — selector →
 effect → params. You edit the **design leg**; the operator previews it and
-promotes design → live by hand. The wall is theirs alone: fires, TAKE, the
+promotes design → live by hand. The wall is theirs alone (unless they hand you
+a night with the AGENT switch: skill `vj-night`): fires, TAKE, the
 mixer, masters, knob overrides, tempo and saving to disk (the ADOPT button).
 You work in cue mode only; offer, never assume. The read shows the wall's
 mixer (`[MUTED; opacity=0.4]`) and masters so you can explain what the
@@ -186,7 +187,7 @@ the generator's frame time on top of the effect's.
 
 `upsert_effect(name, wgsl, descriptor, update=False)` (`update=True` for every write after the first) — the body implements
 `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>` returning premultiplied,
-additive RGBA (black = no light). Available: `state.time`, `bar_phase`, `beat_phase`,
+additive RGBA (black = no light). Available: `state.time`, `beats` (played so far), `bar_phase`, `beat_phase`,
 `bpm`, `resolution` (a `vec4`: width and height in `.xy`), `audio_low|mid|high`, `onset_low|mid|high` (audio already scaled
 by the operator's audio master),
 `f_param(N)` (32 floats) / `c_param(N)` (4 colors) in descriptor input order,

@@ -17,7 +17,7 @@
 // `rate` steps per beat, ratcheting ×2 then ×4 over the bar's last quarter / eighth (roll).
 fn seq_clock(rate: f32, roll: f32) -> vec3<f32> {
     let bps = max(state.bpm, 1.0) / 60.0;
-    let beats = state.time * bps;
+    let beats = state.beats;
     let bp = fract(beats / 4.0);
     var r = max(rate, 0.0625);
     if (roll > 0.0) {

@@ -172,8 +172,8 @@ sRGB-encodes. Habits from Shadertoy change meaning:
   operator plays it between tracks too) and with each band alone. A band above 0 gets
   hits, about eight a second, not tied to your frames, which merge travelling waves into
   one band: judge their spacing in silence.
-- **A bar count** is `state.time * state.bpm / 240`, or an integrated dial on the bars
-  clock (next point); `bar_phase` and `beat_phase` are only the 0..1 position inside one.
+- **A bar count** is `state.beats / 4` (never `time * bpm`: `bpm` moves while a tap eases
+  in, and hours of `time` turn that into a strobe), or an integrated dial on the bars clock; `bar_phase` and `beat_phase` are only the 0..1 position inside one.
 - **`time × a live value` jumps.** `state.time * rate` leaps by the change × all elapsed
   time when `rate` moves (an hour in, +0.01 is 36 radians). For a rate the operator
   rides, declare `"integrate": true` and build the phase on `i_param(i)` (∫ dial · dt). A phase in bars takes `"integrate":

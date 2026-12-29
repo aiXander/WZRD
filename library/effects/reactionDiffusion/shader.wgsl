@@ -139,7 +139,7 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
     let d = clamp(f_param(2u), 0.0, 1.0);
     nb *= select(pow(d, state.dt), 0.0, d <= 0.0);
     // A kick drops fresh spots, a new set for each beat.
-    let beat = floor(state.time * state.bpm / 60.0);
+    let beat = floor(state.beats);
     let kick = clamp(state.onset_low * f_param(4u), 0.0, 1.0);
     nb = max(nb, kick * spots(uv, 0.08, beat + 1.0) * wet);
     return vec4<f32>(clamp(u, 0.0, 1.0), clamp(nb, 0.0, 1.0), length(grad), 0.0);

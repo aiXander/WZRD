@@ -89,7 +89,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     var px = uv * res;
 
     let bps = max(state.bpm, 1.0) / 60.0;
-    let beats = state.time * bps;
+    let beats = state.beats;
 
     // Tear: horizontal bands slip sideways, re-rolled 12× a second.
     let kick_t = min(state.onset_low * kick, 1.5);

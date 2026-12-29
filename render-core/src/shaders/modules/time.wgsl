@@ -6,7 +6,7 @@
 // last quarter / eighth.
 fn seq_clock(rate: f32, roll: f32) -> vec3<f32> {
     let bps = max(state.bpm, 1.0) / 60.0;
-    let beats = state.time * bps;
+    let beats = state.beats;
     let bp = fract(beats / 4.0);
     var r = max(rate, 0.0625);
     if (roll > 0.0) {
@@ -20,7 +20,7 @@ fn seq_clock(rate: f32, roll: f32) -> vec3<f32> {
 // A whole number that changes `rate` times a beat, offset per `seed`: a hash key
 // for "re-roll on the beat".
 fn beat_step(rate: f32, seed: f32) -> f32 {
-    return floor((state.time * state.bpm / 60.0 * rate) % 4096.0) + floor(seed * 97.0);
+    return floor((state.beats * rate) % 4096.0) + floor(seed * 97.0);
 }
 
 // A memory's per-frame keep factor from a 0..1 decay dial, the same at any frame

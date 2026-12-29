@@ -463,10 +463,10 @@ pub struct PassPlan {
     /// This plan's leg transport at the last tick — the C5 playhead
     /// clock (× each layer's rate, or its beats).
     clock: ClipClock,
-    /// The clock at which this plan's `time` uniform reads 0: 0 on a leg (the
-    /// transport's own time), the moment a feed's piece starts to show
+    /// The clock at which this plan's `time` and `beats` uniforms read 0: 0 on a leg (the
+    /// transport's own), the moment a feed's piece starts to show
     /// ([`Self::take_over`]).
-    time_origin_sec: f64,
+    time_origin: ClipClock,
     /// A piece that took over is held at its start (clips paused at their in
     /// point, `time` at 0) until its entering fade reaches this mix.
     held_until: Option<f32>,
@@ -934,7 +934,7 @@ impl PassPlan {
             if self.fades.is_empty() {
                 self.release_start();
             } else {
-                self.time_origin_sec = self.clock.sec;
+                self.time_origin = self.clock;
             }
         }
         for r in &mut self.retiring {
@@ -994,7 +994,8 @@ impl PassPlan {
         // Audio reads go through `ctx` so the §5.4 audio-listen master scales
         // the FrameState uniform (what user WGSL sees) and the drivers alike.
         let frame = FrameStateGpu {
-            time: (self.clock.sec - self.time_origin_sec) as f32,
+            time: (self.clock.sec - self.time_origin.sec) as f32,
+            beats: (self.clock.beats - self.time_origin.beats) as f32,
             bar_phase: phase01(ctx.bar_time()),
             beat_phase: phase01(ctx.beat_time()),
             bpm: ctx.bpm,

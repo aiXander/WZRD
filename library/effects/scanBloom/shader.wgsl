@@ -58,7 +58,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let bps = max(state.bpm, 1.0) / 60.0;
     var r = 2.0;
     for (var k = 0; k < 4; k++) { if (r * bps > MAX_JOLTS_PER_S) { r *= 0.5; } }
-    let epoch = u32(max(floor(state.time * bps * r), 0.0)) % 65536u;
+    let epoch = u32(max(floor(state.beats * r), 0.0)) % 65536u;
 
     // Scanline rows: a thin line per `pitch` px, each row its own jitter and dash pattern.
     let row = floor(px.y / pitch);

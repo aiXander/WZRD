@@ -903,7 +903,7 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 ### 2.4 Effect WGSL contract
 
 User code implements `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>`
-(premultiplied RGBA, additive) with access to `state.*` (time, bar/beat
+(premultiplied RGBA, additive) with access to `state.*` (time, beats, bar/beat
 phase, bpm, audio bands/onsets, resolution), `f_param(N)` / `c_param(N)`
 (32 scalar + 4 colour slots), and `sample_mask(uv)`. `fs_main` returns
 `_layer_fade(effect(uv, mask)) × layer.opacity` (the operator's fader, §2.5): user

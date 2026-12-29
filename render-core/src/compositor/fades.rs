@@ -319,7 +319,7 @@ impl PassPlan {
     }
 
     /// A piece held by [`Self::take_over`] starts now: its clips run from their in
-    /// point and `time` counts from 0.
+    /// point and `time` and `beats` count from 0.
     pub(super) fn release_start(&mut self) {
         let clock = self.clock;
         for img in &mut self.images {
@@ -328,7 +328,7 @@ impl PassPlan {
                 img.paused = None;
             }
         }
-        self.time_origin_sec = clock.sec;
+        self.time_origin = clock;
         self.held_until = None;
     }
 

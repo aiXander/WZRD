@@ -43,7 +43,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
     let res = state.resolution.xy;
     let bps = max(state.bpm, 1.0) / 60.0;
-    let beats = state.time * bps;
+    let beats = state.beats;
     let bar = floor(beats / 4.0);
 
     // The sequencer: `rate` steps per beat, ratcheting ×2 then ×4 near the bar's end.

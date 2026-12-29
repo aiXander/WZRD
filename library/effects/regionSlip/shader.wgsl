@@ -34,7 +34,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let clk = seq_clock(rate, roll);
     let epoch = u32(max(clk.x, 0.0)) % 65536u;
     let env = exp(-clk.y / decay);
-    let bar = floor(state.time * max(state.bpm, 1.0) / 240.0);
+    let bar = floor(state.beats / 4.0);
     let bb = region_bbox();
     let size = max(bb.zw - bb.xy, vec2<f32>(1e-4));
     let local = (uv - bb.xy) / size;

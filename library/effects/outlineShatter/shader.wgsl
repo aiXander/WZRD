@@ -39,7 +39,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let res = state.resolution.xy;
     let aspect = res.x / max(res.y, 1.0);
     let bps = max(state.bpm, 1.0) / 60.0;
-    let beats = state.time * bps;
+    let beats = state.beats;
 
     // Shards: Voronoi cells in square units; F1, F2 and the nearest cell's id.
     let p = vec2<f32>(uv.x * aspect, uv.y) / shard;

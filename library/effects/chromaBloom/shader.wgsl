@@ -35,7 +35,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let p = (uv - ctr) * vec2<f32>(aspect, 1.0) / (m * size) + vec2<f32>(region_seed() * 11.0, 0.0);
     let kick = 1.0 - exp(-2.2 * state.onset_low * react);
     let low = 1.0 - exp(-2.2 * state.audio_low * react);
-    let beat = floor(state.time * state.bpm / 60.0 + 1e-3) % 4096.0;
+    let beat = floor(state.beats + 1e-3) % 4096.0;
     let g = p / 0.62;
     let gi = floor(g);
     var e = 0.0; var hp = 0.0; var top_a = 0.0; var halo = 0.0;

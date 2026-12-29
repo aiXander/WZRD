@@ -17,7 +17,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let kick = f_param(6u) * state.onset_low;
     let gain = f_param(7u);
     let t = i_param(1u) % 628.318;
-    let step_i = floor((state.time * state.bpm / 60.0 * rate) % 4096.0);
+    let step_i = floor((state.beats * rate) % 4096.0);
 
     let n = floor(x); let f = x - n;
     var m = vec2<f32>(0.0); var f1 = 8.0; var mc = vec2<f32>(0.0);

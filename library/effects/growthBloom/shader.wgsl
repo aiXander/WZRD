@@ -60,7 +60,7 @@ fn gr_cycle(p: f32, clear: u32, hold: f32, soft: f32) -> GrEdges {
 fn gr_edges(play: u32, speed: f32, ride: f32, band: u32, decay: f32, phase: f32,
             hold: f32, clear: u32, soft: f32) -> GrEdges {
     let bpm = max(state.bpm, 1.0);
-    let bars = state.time * bpm / 240.0;
+    let bars = state.beats / 4.0;
     let fill = (1.0 - 2.0 * clamp(hold, 0.0, 0.4)) * 0.5;
     var min_cycle = 1.0;                                   // seconds
     if (clear == 2u) { min_cycle = max(min_cycle, 0.33 / max(fill, 1e-3)); }
@@ -140,7 +140,7 @@ fn gr_light(uv: vec2<f32>, t_in: f32) -> vec2<f32> {
         body = lit * exp(-behind / trail_len);
     } else if (inner == 2u) {                              // Ripples: geodesic rings
         let waves = max(f_param(14u), 1.0);
-        let bars = state.time * max(state.bpm, 1.0) / 240.0;
+        let bars = state.beats / 4.0;
         let r = fract(t * waves - bars);
         body = lit * (0.12 + 0.88 * pow(1.0 - r, 4.0));
     }
