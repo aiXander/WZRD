@@ -21,7 +21,10 @@
 //!
 //! A watcher thread re-lists displays every 2 s: a vanished target display
 //! turns the output off (it never jumps onto the operator's screen) and the
-//! webview gets `output:state` with `lost` set.
+//! webview gets `output:state` with `lost` set. When that display comes back
+//! the output returns to it by itself, unless the operator picked a target
+//! (off included) meanwhile: a projector that blinks mid-show must not leave
+//! the wall dark until someone reaches the laptop.
 
 use std::sync::Mutex;
 use std::thread;
@@ -76,7 +79,7 @@ pub struct OutputState {
     pub hide_cursor: bool,
     pub keep_awake: bool,
     /// Set when a display vanished under a live output; cleared on the
-    /// next explicit target change.
+    /// next target change (the operator's, or the display coming back).
     pub lost: Option<String>,
 }
 
@@ -227,7 +230,9 @@ pub fn set_options(app: &AppHandle, hide_cursor: Option<bool>, keep_awake: Optio
 fn apply_side_effects(app: &AppHandle) {
     let out = app.state::<Output>();
     let s = out.snapshot();
-    let live = s.target != Target::Off;
+    // A lost display counts: the output is waiting for it, and a Mac that dozes
+    // off meanwhile would never see it come back.
+    let live = s.target != Target::Off || s.lost.is_some();
     let window = app.state::<AppState>().windows.output_window().clone();
     // Only a display target hides the cursor: in window mode you click it.
     let _ = window.set_cursor_visible(!(s.target == Target::Display && s.hide_cursor));
@@ -425,10 +430,31 @@ fn displays_from_any_thread(app: &AppHandle) -> Result<Vec<DisplayInfo>, String>
     rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
 }
 
-/// Re-list displays every 2 s: tell the webview when the set changes, and
-/// turn a live output off when its display vanishes. On macOS the 2 s check
-/// is a few thread-safe CoreGraphics reads on this thread (`mac::display_key`);
-/// the main thread (names, mode lists) is only asked when that key changed.
+/// What a changed display list asks of the output.
+#[derive(Debug, PartialEq)]
+enum OnDisplays {
+    Nothing,
+    /// The live output's display vanished.
+    Lost(String),
+    /// The display a live output lost is back.
+    Back(String),
+}
+
+fn on_displays(s: &OutputState, attached: &[String]) -> OnDisplays {
+    let has = |n: &String| attached.contains(n);
+    match (&s.target, &s.display, &s.lost) {
+        (Target::Display, Some(n), _) if !has(n) => OnDisplays::Lost(n.clone()),
+        (Target::Off, _, Some(n)) if has(n) => OnDisplays::Back(n.clone()),
+        _ => OnDisplays::Nothing,
+    }
+}
+
+/// Re-list displays every 2 s: tell the webview when the set changes, turn a
+/// live output off when its display vanishes and back on when it returns. On
+/// macOS the 2 s check is a few thread-safe CoreGraphics reads on this thread
+/// (`mac::display_key`); the main thread (names, mode lists) is only asked when
+/// that key changed, or while a lost display is awaited (AppKit can name a
+/// display a moment after CoreGraphics lists it).
 pub fn spawn_watcher(app: AppHandle) {
     // A/B switch for a measurement only (backlog "dropped output frames on a 2 s beat"):
     // with it off, a display that appears or vanishes goes unnoticed.
@@ -452,7 +478,8 @@ pub fn spawn_watcher(app: AppHandle) {
                 #[cfg(target_os = "macos")]
                 {
                     let cheap = mac::display_key();
-                    if last_cheap.as_ref() == Some(&cheap) {
+                    let waiting = app.state::<Output>().snapshot().lost.is_some();
+                    if last_cheap.as_ref() == Some(&cheap) && !waiting {
                         continue;
                     }
                     last_cheap = Some(cheap);
@@ -466,22 +493,45 @@ pub fn spawn_watcher(app: AppHandle) {
                     continue;
                 };
                 let k = key(&list);
-                if k == last {
+                let before = app.state::<Output>().snapshot();
+                // The live output's display kept its name but not its place or
+                // mode (a projector renegotiating): cover it again.
+                let moved = !last.is_empty()
+                    && before.display.as_ref().is_some_and(|n| {
+                        k.iter().any(|e| e.starts_with(&format!("{n}@")) && !last.contains(e))
+                    });
+                if k != last {
+                    last = k;
+                    let _ = app.emit("output:displays", &list);
+                }
+                let names: Vec<String> = list.into_iter().map(|d| d.name).collect();
+                if on_displays(&before, &names) == OnDisplays::Nothing && !moved {
                     continue;
                 }
-                last = k;
-                let _ = app.emit("output:displays", &list);
-                let s = app.state::<Output>().snapshot();
-                let gone = s.display.filter(|n| !list.iter().any(|d| &d.name == n));
-                if let Some(name) = gone {
-                    log::warn!("output display {name:?} disconnected — output off");
-                    let a = app.clone();
-                    let _ = app.run_on_main_thread(move || {
-                        let _ = set_target(&a, "off", None);
-                        a.state::<Output>().state.lock().expect("output lock").lost = Some(name);
-                        emit(&a);
-                    });
-                }
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    // Decided again here: the operator may have picked a target meanwhile.
+                    let now = a.state::<Output>().snapshot();
+                    match on_displays(&now, &names) {
+                        OnDisplays::Lost(name) => {
+                            log::warn!("output display {name:?} disconnected — output off until it is back");
+                            let _ = set_target(&a, "off", None);
+                            a.state::<Output>().state.lock().expect("output lock").lost = Some(name);
+                            apply_side_effects(&a);
+                            emit(&a);
+                        }
+                        OnDisplays::Back(name) => match set_target(&a, "display", Some(&name)) {
+                            Ok(_) => log::warn!("output display {name:?} is back — output on again"),
+                            Err(e) => log::warn!("output display {name:?} is back, but: {e}"),
+                        },
+                        OnDisplays::Nothing => {
+                            if let (true, Some(name)) = (moved, now.display) {
+                                log::info!("output display {name:?} moved or changed mode — placing the output again");
+                                let _ = set_target(&a, "display", Some(&name));
+                            }
+                        }
+                    }
+                });
             }
         })
         .expect("spawning output display watcher");
@@ -920,5 +970,36 @@ mod mac {
             unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
             log::info!("display sleep allowed again");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A projector that blinks gets its output back; one the operator switched
+    /// off (or a display that was never the output) doesn't.
+    #[test]
+    fn a_lost_display_gets_the_output_back_when_it_returns() {
+        let state = |target, display: Option<&str>, lost: Option<&str>| OutputState {
+            target,
+            display: display.map(String::from),
+            last_display: Some("EPSON PJ".into()),
+            hide_cursor: true,
+            keep_awake: true,
+            lost: lost.map(String::from),
+        };
+        let both = ["Built-in".to_string(), "EPSON PJ".to_string()];
+        let laptop = &both[..1];
+        let live = state(Target::Display, Some("EPSON PJ"), None);
+        assert_eq!(on_displays(&live, &both), OnDisplays::Nothing);
+        assert_eq!(on_displays(&live, laptop), OnDisplays::Lost("EPSON PJ".into()));
+        let lost = state(Target::Off, None, Some("EPSON PJ"));
+        assert_eq!(on_displays(&lost, laptop), OnDisplays::Nothing);
+        assert_eq!(on_displays(&lost, &both), OnDisplays::Back("EPSON PJ".into()));
+        let switched_off = state(Target::Off, None, None);
+        assert_eq!(on_displays(&switched_off, &both), OnDisplays::Nothing);
+        let in_window = state(Target::Window, None, None);
+        assert_eq!(on_displays(&in_window, &both), OnDisplays::Nothing);
     }
 }

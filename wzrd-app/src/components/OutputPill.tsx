@@ -120,7 +120,7 @@ export function OutputPill() {
           </div>
 
           {state?.lost && (
-            <Note tone="bad">“{state.lost}” disconnected, so output was switched off. Reconnect it and pick it again.</Note>
+            <Note tone="bad">“{state.lost}” disconnected, so output is off. It comes back on when the display does.</Note>
           )}
           {live && scaled(live) && live.native && (
             <Note tone="warn">

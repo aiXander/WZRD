@@ -371,7 +371,9 @@ engine restart.
   `mac::display_key`) and asks the main thread for the full list (names,
   native modes) only when that key moved. A vanished target display
   turns the output **off** (never onto the operator's screen) and the pill
-  goes red with `lost`. A display not in its native mode (CoreGraphics
+  goes red with `lost`; when it returns, the output goes back on by itself,
+  unless a target (off included) was picked meanwhile. The Mac stays awake
+  while it waits. A target that moves or changes mode is covered again. A display not in its native mode (CoreGraphics
   `kDisplayModeNativeFlag`) gets an amber dot and a "set it to native"
   note.
 - Closing the output window (window mode) = output off, not quit.
