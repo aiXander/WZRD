@@ -1,0 +1,92 @@
+{
+  "audio": "built in: a kick changes every expression (dial kick)",
+  "brief": "Faces in two flat colours that trade places; when they meet the face is gone",
+  "description": "Head and features each have one flat colour; the two slowly swap through a third. When they are equal the face disappears, and it returns with another expression. meet = by hand, 0 the first colours, 0.5 gone, 1 swapped; drift = swaps by itself (integrated, rounds a second); kick = 1 a kick changes the expression at once, at most two a second, 0 off. Minimal, colour field, Albers, camouflage. Made for the pannenhuis-masks show, on the Faces row.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "meet",
+      "type": "float"
+    },
+    {
+      "default": 0.05,
+      "integrate": {
+        "clock": "seconds",
+        "wrap": 1.0
+      },
+      "max": 0.5,
+      "min": 0,
+      "name": "drift",
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#1140ff",
+      "name": "one",
+      "type": "color"
+    },
+    {
+      "default": "#ff7a10",
+      "name": "two",
+      "type": "color"
+    },
+    {
+      "default": "#ff2f7d",
+      "name": "between",
+      "type": "color"
+    }
+  ]
+}

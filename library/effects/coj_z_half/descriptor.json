@@ -1,0 +1,82 @@
+{
+  "audio": "built in: a kick turns the cut a quarter further (dial kick)",
+  "brief": "Each head cut in a lit and a dark half; the cut turns, a kick throws it on",
+  "description": "One straight cut through each head, one side lit, the other black, eyes and mouth always the opposite of the side they are on. turn = by hand, one full turn over the dial; drift = turns by itself in quarter turns with a rest in between (integrated, turns a second); kick = how far a kick throws it, at most two a second; spread = how much later each head follows. Minimal, day and night, black and white. Made for the pannenhuis-masks show, on the Faces row.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "turn",
+      "type": "float"
+    },
+    {
+      "default": 0.05,
+      "integrate": true,
+      "max": 0.5,
+      "min": -0.5,
+      "name": "drift",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "type": "float"
+    },
+    {
+      "default": 0.08,
+      "max": 0.5,
+      "min": 0,
+      "name": "spread",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "light",
+      "type": "color"
+    }
+  ]
+}

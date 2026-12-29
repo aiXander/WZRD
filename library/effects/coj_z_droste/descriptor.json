@@ -1,0 +1,100 @@
+{
+  "audio": "built in: a kick swaps light and dark by pushing the bands half a step (dial kick)",
+  "brief": "Eye, nose and mouth send thick black and white bands out over the heads",
+  "description": "The real outline of the left eye, the bull's nose and the big mouth, repeated outwards as thick bands to the tips of horns, ears and crossbar; the source itself stays one flat colour. bands = by hand, pushes them out over the dial; drift = they crawl by themselves, negative runs back in (integrated, bands a second); kick = how far a kick pushes them, 1 is half a step so light and dark swap, at most two a second; width = of one light and one dark band, in pixels; thick = light against dark. Minimal, op art, Riley, ripples. Made for the pannenhuis-masks show, on the Faces row.",
+  "inputs": [
+    {
+      "default": 0,
+      "max": 4,
+      "min": 0,
+      "name": "bands",
+      "type": "float"
+    },
+    {
+      "default": 0.25,
+      "integrate": {
+        "clock": "seconds",
+        "wrap": 1.0
+      },
+      "max": 1.5,
+      "min": -1.5,
+      "name": "drift",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "type": "float"
+    },
+    {
+      "default": 26,
+      "max": 90,
+      "min": 16,
+      "name": "width",
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 0.85,
+      "min": 0.15,
+      "name": "thick",
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "band",
+      "type": "color"
+    },
+    {
+      "default": "#ff2a1c",
+      "name": "source",
+      "type": "color"
+    }
+  ]
+}
