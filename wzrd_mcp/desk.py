@@ -57,14 +57,15 @@ async def ask(verb: str, args: dict[str, Any], timeout: float = 45.0) -> str:
     try:
         ok, text = await asyncio.wait_for(fut, timeout)
     except asyncio.TimeoutError:
-        if act in _queue:  # never picked up: it must not run minutes later, when the desk is back
-            _queue.remove(act)
+        if act in _queue:
             raise ToolError("the WZRD desk isn't answering (the app is closed, or its page hangs), so nothing "
                             "happened. The wall keeps playing on its own; tell the operator.") from None
         raise ToolError(f"the desk took this up but hasn't answered in {timeout:.0f} s: it may still land. "
                         "Read vj_status before trying again.") from None
     finally:
         _waiting.pop(act["id"], None)
+        if act in _queue:  # never picked up (timed out, or the call was cancelled): it must not run later
+            _queue.remove(act)
     if not ok:
         raise ToolError(text)
     return text

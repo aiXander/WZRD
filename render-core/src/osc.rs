@@ -120,6 +120,9 @@ impl FeatureSlot {
     }
 }
 
+/// No packet for this long: the audio server is gone (it sends continuously, silence included).
+const GONE_MS: u64 = 2000;
+
 fn decay_envelope(stamp_ms: u64, now_ms: u64, decay_seconds: f32) -> f32 {
     if stamp_ms == 0 {
         return 0.0;
@@ -141,7 +144,12 @@ impl AudioFeatures {
         })
     }
 
+    /// A band's level; 0 once the server has gone quiet for `GONE_MS`, so a dead server
+    /// lets the wall rest instead of holding its last loud moment.
     pub fn band(&self, band: AudioBand) -> f32 {
+        if !self.is_fresh(GONE_MS) {
+            return 0.0;
+        }
         f32::from_bits(self.bands[band as usize].load(Ordering::Relaxed))
     }
 
@@ -172,6 +180,9 @@ impl AudioFeatures {
 
     /// The tempo the audio server hears (`/audio/bpm`), as sent; 0 while it hears none.
     pub fn bpm(&self) -> f32 {
+        if !self.is_fresh(GONE_MS) {
+            return 0.0;
+        }
         let map = self.features.read().expect("audio features lock");
         map.get("/audio/bpm").and_then(|f| f.slots.first()).map_or(0.0, |s| f32::from_bits(s.value.load(Ordering::Relaxed)))
     }
@@ -429,13 +440,15 @@ fn dispatch(state: &AudioFeatures, msg: &rosc::OscMessage) {
     }
 }
 
+/// A finite number, or None: one NaN would stay in an integrated dial for good.
 fn arg_f32(t: &rosc::OscType) -> Option<f32> {
-    match t {
+    let v = match t {
         rosc::OscType::Float(v) => Some(*v),
         rosc::OscType::Double(v) => Some(*v as f32),
         rosc::OscType::Int(v) => Some(*v as f32),
         _ => None,
-    }
+    };
+    v.filter(|v| v.is_finite())
 }
 
 fn arg_i32(t: &rosc::OscType) -> Option<i32> {

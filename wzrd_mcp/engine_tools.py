@@ -231,10 +231,15 @@ class EngineClient:
             self._reader = asyncio.create_task(self._read_loop(conn))
             # Declare actor identity once per session (never per call), then
             # attach the standing telemetry subscription.
-            hello = await self._request("hello", {"actor": "agent"})
-            self.epoch = hello.get("epoch")
-            self.rev = hello.get("rev")
-            await self._request("telemetry.subscribe", {"channels": _STANDING_CHANNELS})
+            try:
+                hello = await self._request("hello", {"actor": "agent"})
+                self.epoch = hello.get("epoch")
+                self.rev = hello.get("rev")
+                await self._request("telemetry.subscribe", {"channels": _STANDING_CHANNELS})
+            except BaseException:  # a cancelled call too: a half-open connection would never get telemetry
+                self._conn = None
+                await conn.close()
+                raise
 
     async def _read_loop(self, conn) -> None:
         try:
