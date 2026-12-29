@@ -111,7 +111,8 @@
         "coj_z_pass",
         "coj_z_ring",
         "coj_z_doors",
-        "coj_z_swap"
+        "coj_z_swap",
+        "coj_k_wire"
       ]
     },
     {

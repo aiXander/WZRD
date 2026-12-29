@@ -1,0 +1,93 @@
+{
+  "audio": "built in: bass opens the Loudmouth's mouth, a kick runs down the wire, highs make the Believer grin, loud makes the Grump slip",
+  "bounds": "canvas",
+  "brief": "One thick wire tied into three faces; it pulls tight and talks with the music",
+  "description": "One line in one colour runs along the beam and ties itself into the three heads: telephone wire, string, cord, line drawing. Bass opens the right head's mouth; each kick sends one wave down the wire (at most 2.5 a second); high sounds make the left head grin; the middle head presses its brow lower as it gets louder, and slips into a smile when it stays loud. In quiet parts the wire goes slack and the faces loosen; when the music returns it pulls tight. After four seconds without any sound it acts out a small scene by itself. thickness of the line; slack by hand, 1 = pulled out of the faces, a plain cord; sensitivity = how much sound it needs; speed of the waves and of the scene. For the full frame (Room row); the glass stays black. Positions on the pannenhuis-masks canvas (28 Dec alignment).",
+  "inputs": [
+    {
+      "default": 12,
+      "max": 22,
+      "min": 5,
+      "name": "thickness",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 1.6
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "slack",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "sensitivity",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffd21e",
+      "name": "wire",
+      "type": "color"
+    }
+  ]
+}
