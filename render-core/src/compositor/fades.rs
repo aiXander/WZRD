@@ -15,6 +15,11 @@ impl LayerFade {
     }
 }
 
+/// The longest leaving layers wait for the clips that replace them. Without a limit they
+/// never left a leg whose clips aren't all current: a draft nobody previews decodes
+/// nothing, so each layer taken off it stayed, with its decoder thread and open file.
+pub(super) const RETIRE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl PassPlan {
     /// The layers and stages a fade can cover, in plan order, and whether each is a
     /// stage. A stage fades only its own `image` changing (the clip a chain's first
@@ -246,6 +251,7 @@ impl PassPlan {
                         seconds: spec.seconds,
                         mode: spec.mode,
                         started: None,
+                        since: Instant::now(),
                         mix: 0.0,
                         head_start: 0.0,
                     });
@@ -313,6 +319,7 @@ impl PassPlan {
             seconds: spec.seconds,
             mode: spec.mode,
             started: None,
+            since: Instant::now(),
             mix: 1.0 - reached,
             head_start: 1.0 - reached,
         });
@@ -378,7 +385,7 @@ impl PassPlan {
         }
         let clips_ready = self.clips_ready;
         self.retiring.retain_mut(|r| {
-            if r.started.is_none() && clips_ready {
+            if r.started.is_none() && (clips_ready || now - r.since >= RETIRE_WAIT) {
                 r.started = Some(now);
             }
             r.mix = r.head_start + r.started.map_or(0.0, |s| (now - s).as_secs_f32() / r.seconds);

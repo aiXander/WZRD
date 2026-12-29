@@ -212,8 +212,9 @@ struct RetiringLayers {
     seconds: f32,
     mode: u32,
     /// Set once the plan that replaced them shows its clips, so what comes in
-    /// and what goes out share one clock.
+    /// and what goes out share one clock; at the latest [`RETIRE_WAIT`] after `since`.
     started: Option<Instant>,
+    since: Instant,
     mix: f32,
     /// Where `mix` starts: a piece leaving a feed mid fade-in was already part way.
     head_start: f32,

@@ -1906,6 +1906,38 @@ fn a_shader_clip_crossfades_with_a_clip_in_every_mode() {
     assert!(to.retiring.is_empty() && to.fades.is_empty());
 }
 
+/// A draft nobody previews ticks but never uploads, so a clip it keeps goes stale and
+/// `clips_ready` never holds. Layers taken off it must leave all the same: they used to
+/// stay for good, each with its decoder thread and open file, one more per fire.
+#[test]
+fn layers_leave_a_draft_nobody_previews() {
+    let Some(mut gpu) = test_gpu() else {
+        eprintln!("no BC-capable adapter — skipping");
+        return;
+    };
+    let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+    let ctx = |t: f32| FrameContext { elapsed_sec: t, bpm: 120.0, beat_offset: 0.0, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+    let (pack, registry) = (test_pack(), EffectRegistry::new(None));
+    let kept = clip_scene("hap_long.mov", 1.0);
+    let mut both = kept.clone();
+    let mut leaving = kept.layers[0].clone();
+    leaving.id = "leaving".into();
+    both.layers.push(leaving);
+    let mut from = PassPlan::build(&mut gpu, &pack, &both, &registry, Path::new("/"), Carry::Fresh).unwrap();
+    from.tick(&gpu, &ctx(0.0), &overrides, false);
+    from.tick(&gpu, &ctx(0.98), &overrides, false);
+    let mut to = PassPlan::build(&mut gpu, &pack, &kept, &registry, Path::new("/"), Carry::Replace(&from)).unwrap();
+    let spec = ClipFadeSpec { seconds: 0.01, mode: 0 };
+    to.begin_clip_fades(&mut gpu, &pack, &registry, Path::new("/"), &mut from, spec, None, &overrides);
+    to.tick(&gpu, &ctx(1.0), &overrides, false);
+    assert!(!to.clips_ready() && to.retiring.len() == 1, "it waits for the clips first");
+    to.retiring[0].since -= fades::RETIRE_WAIT;
+    to.tick(&gpu, &ctx(1.0), &overrides, false);
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    to.tick(&gpu, &ctx(1.0), &overrides, false);
+    assert!(to.retiring.is_empty(), "but not for ever");
+}
+
 /// Changing which regions a layer lights fades like a clip change: a region that
 /// joins fades in, one that leaves fades out, and one that stays holds steady.
 #[test]
