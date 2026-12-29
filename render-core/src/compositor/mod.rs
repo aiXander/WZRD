@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use crate::drivers::{ClipFadeSpec, FrameContext, ParamOverrides, PickRate, ScalarValue};
+use crate::drivers::{ClipFadeSpec, FrameContext, Glide, ParamOverrides, PickRate, ScalarValue};
 use crate::telemetry::DriverRow;
 use crate::effects::{
     Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImageDefault, ImageFit, ImageParam, ImagePlace, ImagePlacement, ImageRotate, MAX_MIRROR_BLEND,
@@ -238,6 +238,8 @@ pub struct LayerImage {
     /// point instead); a rebuild that changes the rate moves it so the
     /// position holds (a rate slider bends playback, never jumps it).
     offset_sec: f64,
+    /// On top of that while a beat-synced clip eases onto the beat.
+    glide: Glide,
     /// Trim + bounce: maps the raw playhead into the clip.
     window: ClipWindow,
     /// Clip length, for `window` (0 for a still, which has no playhead).
@@ -795,8 +797,7 @@ impl PassPlan {
         self.tick_bakes(gpu);
         let prev_clock = std::mem::replace(&mut self.clock, ClipClock::of(ctx));
         let dt = self.clock.sec - prev_clock.sec;
-        // A tap or a downbeat resync moved the beat grid.
-        let grid_moved = (self.clock.beats - prev_clock.beats - dt * self.clock.beats_per_sec).abs() > 0.02;
+        let grid_jumped = (self.clock.beats - prev_clock.beats - dt * self.clock.beats_per_sec).abs() > 0.02;
         // K8: what the transport advanced (speed master applied, 0 when paused),
         // capped so a hitch can't blow up a simulation.
         self.dt = dt.clamp(0.0, MAX_MEMORY_DT) as f32;
@@ -895,9 +896,10 @@ impl PassPlan {
         let mut draws_clips = false;
         let mut draws_feeds = false;
         for (img, &drawn) in self.images.iter_mut().zip(&self.drawn) {
+            if grid_jumped {
+                img.ride_over(prev_clock, dt.max(0.0), self.clock);
+            }
             img.step_sec = if img.paused.is_some() { 0.0 } else { dt * img.speed(self.clock) };
-            // The jump holds the frame on screen, like a seek, instead of blinking dark.
-            img.seeking |= grid_moved && img.beats.is_some() && img.current;
             let source = img.source.lock().unwrap_or_else(|e| e.into_inner());
             let (on_playhead, seam) = img.shows(&source, self.clock);
             // A clip binds once mid-fade only with both of its pictures up (no
@@ -915,6 +917,9 @@ impl PassPlan {
             ready &= !drawn || img.current;
         }
         for out in self.fades.iter_mut().flatten().filter_map(|f| f.outgoing.as_mut()) {
+            if grid_jumped {
+                out.ride_over(prev_clock, dt.max(0.0), self.clock);
+            }
             let seam = out.shows(&out.source(), self.clock).1;
             out.seam_mix = seam.unwrap_or(0.0);
         }

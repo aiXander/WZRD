@@ -21,7 +21,7 @@ impl ClipClock {
         Self { sec: ctx.elapsed_sec as f64, beats: ctx.beats(), beats_per_sec: ctx.bpm as f64 / 60.0 }
     }
 
-    fn later(self, sec: f64) -> Self {
+    pub(super) fn later(self, sec: f64) -> Self {
         Self { sec: self.sec + sec, beats: self.beats + sec * self.beats_per_sec, ..self }
     }
 }
@@ -37,6 +37,7 @@ impl LayerImage {
             rate: 1.0,
             beats: None,
             offset_sec: 0.0,
+            glide: Glide::default(),
             window: ClipWindow::FULL,
             duration_sec: 0.0,
             step_sec: 0.0,
@@ -63,34 +64,43 @@ impl LayerImage {
         }
     }
 
-    /// Fired just before the beat: a beat-synced clip waits on its first frame for it.
-    fn waits(&self, clock: ClipClock) -> bool {
-        self.sec_per_beat().is_some_and(|k| k > 0.0) && self.travelled(clock) + self.offset_sec < 0.0
+    /// Clip seconds per transport second once it is on the beat.
+    fn cruise(&self, clock: ClipClock) -> f64 {
+        self.sec_per_beat().map_or(self.rate as f64, |k| k * clock.beats_per_sec)
     }
 
     /// Clip seconds per transport second right now.
     pub(super) fn speed(&self, clock: ClipClock) -> f64 {
-        if self.waits(clock) {
-            return 0.0;
-        }
-        self.sec_per_beat().map_or(self.rate as f64, |k| k * clock.beats_per_sec)
+        self.cruise(clock) + self.glide.speed(clock.sec)
     }
 
-    /// Play on from raw playhead `raw`. A beat-synced clip takes the nearest place
-    /// that puts its own beats on the grid's, so whatever starts, seeks or resumes
-    /// it, it is on the beat (at most half a beat off what was asked).
-    pub(super) fn play_from(&mut self, raw: f64, clock: ClipClock) {
+    /// Play on from raw playhead `raw`, exactly there. A beat-synced clip then eases
+    /// its own beats onto the nearest of the grid's, from `speed` (what it ran at
+    /// until now; `None` = it starts): nothing it plays is ever skipped or held.
+    pub(super) fn play_from(&mut self, raw: f64, speed: Option<f64>, clock: ClipClock) {
         self.offset_sec = raw - self.travelled(clock);
+        self.glide = Glide::default();
         if let Some(k) = self.sec_per_beat().filter(|k| *k != 0.0) {
-            self.offset_sec = (self.offset_sec / k).round() * k;
-            // Up to half a beat from where its stream is: the frame it has stays up meanwhile.
-            self.seeking = true;
+            let span = Glide::BEATS / clock.beats_per_sec;
+            // Turned around, it takes the new direction at once.
+            let lead = speed.filter(|v| v * k > 0.0).map_or(0.0, |v| v - self.cruise(clock));
+            let on_course = self.offset_sec + lead * span / 2.0;
+            self.offset_sec = (on_course / k).round() * k;
+            self.glide = Glide::new(clock.sec, span, lead, self.offset_sec - on_course);
+        }
+    }
+
+    /// The beats jumped under a beat-synced clip (a new bar count, a draft snapped to
+    /// the wall's clock), `dt` seconds after `last`: it plays on as if they hadn't.
+    pub(super) fn ride_over(&mut self, last: ClipClock, dt: f64, clock: ClipClock) {
+        if self.beats.is_some() && self.paused.is_none() {
+            let speed = self.speed(last);
+            self.play_from(self.raw_playhead(last) + speed * dt, Some(speed), clock);
         }
     }
 
     pub(super) fn raw_playhead(&self, clock: ClipClock) -> f64 {
-        let raw = self.travelled(clock) + self.offset_sec;
-        self.paused.unwrap_or(if self.waits(clock) { 0.0 } else { raw })
+        self.paused.unwrap_or(self.travelled(clock) + self.offset_sec + self.glide.at(clock.sec))
     }
 
     pub(super) fn playhead(&self, clock: ClipClock) -> f64 {
@@ -223,7 +233,7 @@ impl PassPlan {
                 Some(true) if img.paused.is_none() => img.paused = Some(img.raw_playhead(clock)),
                 Some(false) => {
                     if let Some(raw) = img.paused.take() {
-                        img.play_from(raw, clock);
+                        img.play_from(raw, None, clock);
                     }
                 }
                 _ => {}
@@ -232,7 +242,7 @@ impl PassPlan {
                 let raw = img.window.raw_at(t, duration);
                 match img.paused.as_mut() {
                     Some(p) => *p = raw,
-                    None => img.play_from(raw, clock),
+                    None => img.play_from(raw, Some(img.speed(clock)), clock),
                 }
                 img.seeking = true;
             }
@@ -264,8 +274,6 @@ impl PassPlan {
                 pass_sec: img.window.pass_sec(img.duration_sec),
                 position: img.playhead(self.clock).rem_euclid(img.duration_sec),
                 rate: if img.paused.is_some() { 0.0 } else { img.speed(self.clock) },
-                // A tap moves a beat-synced clip by up to half a beat.
-                refire_sec: img.sec_per_beat().map_or(0.0, |k| k.abs() / 2.0) + 0.25,
                 gain: if drawn { fader() } else { 0.0 },
             });
         }

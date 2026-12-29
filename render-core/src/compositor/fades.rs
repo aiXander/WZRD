@@ -324,7 +324,7 @@ impl PassPlan {
         let clock = self.clock;
         for img in &mut self.images {
             if img.source().is_clip() {
-                img.play_from(0.0, clock);
+                img.play_from(0.0, None, clock);
                 img.paused = None;
             }
         }

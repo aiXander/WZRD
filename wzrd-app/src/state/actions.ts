@@ -1980,7 +1980,7 @@ export function bakeDesignPins(): string | null {
 const taps: number[] = [];
 /** A tap sets the tempo and where the beat falls: a line through the taps' times
  *  evens out the hand, its slope is the beat and its end the beat just tapped.
- *  Beat-synced clips (`ClipSettings.beats`) follow both. */
+ *  The engine eases to both, and beat-synced clips (`ClipSettings.beats`) with it. */
 export function tapTempo() {
   const now = performance.now();
   if (taps.length && now - taps[taps.length - 1] > 2000) taps.length = 0;

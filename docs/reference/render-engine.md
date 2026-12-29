@@ -526,15 +526,20 @@ effect input of type `image` takes an object, never a driver:
   seam reads as stale, which unbinds the clip and blinks it transparent
   (`a_window_seam_does_not_read_as_stale`). A trim or fit edit keeps the stream.
 - **Beat sync** (`"beats": N`): the playhead runs on the leg's beats instead of
-  its seconds (`images.rs::ClipClock`), so a tap, a typed BPM or a downbeat resync
-  moves the clip with the grid and the speed master isn't needed for tempo. Its
-  offset is always a whole number of beats (`LayerImage::play_from`), so a fire,
-  seek, resume or trim lands on the nearest beat, up to half a beat from what was
-  asked (fired early, it waits on its first frame). A grid that jumps holds the
-  frame like a seek. The speed master still scales the beats themselves, so off 1×
-  a tapped 120 doesn't run at 120. **Not blended:** frames
-  still hold whole refreshes, so a 24 fps clip at an odd tempo is uneven; make beat
-  clips at 60 fps where it shows. Pinned by `a_beat_synced_clip_follows_the_tapped_tempo_and_beat`.
+  its seconds (`images.rs::ClipClock`), so the clip follows a tap or a typed BPM and
+  the speed master isn't needed for tempo. **Viewers must never see the matching**
+  (Xander): nothing jumps, waits or holds a frame. Two eases do that, both a
+  `drivers.rs::Glide` (starts at the speed of now, at least 8 beats long, catching up
+  costs at most 10 % speed): the `Transport` eases the beats themselves to a new tempo
+  or tapped beat, over the clip-fade time if that is longer, so `clock.beats` drivers
+  and shaders glide along; and a clip that is off the grid by itself (fired, sought,
+  resumed, sync switched on) starts exactly where asked and eases onto the nearest beat
+  (`LayerImage::play_from`). Only whole beats may jump (`resync` renumbering the bar);
+  a synced clip rides over those (`ride_over`). The speed master still scales the
+  beats, so off 1× a tapped 120 doesn't run at 120. **Not blended:** frames still hold
+  whole refreshes, so a 24 fps clip at an odd tempo is uneven; make beat clips at 60 fps
+  where it shows. Pinned by `a_beat_synced_clip_eases_onto_the_beat_and_never_jumps`
+  and `a_tap_a_tempo_and_a_downbeat_ease_the_beats_and_never_jump`.
 - **Seamless loop** (`"loop": "seamless"`, `ClipWindow::seam`): a clip made
   without a loop in mind loops with no jump, live, at no disk cost. The playhead
   plays `[in + seam, out)`; over its last `seam` seconds a **second stream on the
@@ -860,7 +865,7 @@ Rules an edit must keep:
 | `param.list {leg?}` | inline | `{ sliders, overrides, leg }` — the target leg's knob values + override table (design default). |
 | `layer.clearMemory {layer, leg?}` | queued | §2.4 "Memory": the layer's memory (and its stages') on one leg (`leg` omitted = live) goes to 0 the next frame it draws, `feedback_age()` restarts. Runtime only: no scene write, no rev. Errors when the layer keeps no memory there. The app's Clear button (operator-ui.md). No MCP verb. |
 | `clip.transport {layer, leg?, pause?, seek?}` | queued | Pause / resume / seek the clip one layer plays on one leg (`leg` omitted = live), then report `{position_s, duration_s, fps, frames, rate, paused, in, out, bounce}`; no `pause`/`seek` = just read (the panel polls it at ~12 Hz while showing a clip). `pause` applies before `seek` (clip seconds, clamped into the trim). Runtime only, never in scene.json: `LayerImage::paused` freezes the raw playhead, and a rebuild or TAKE carries it with the position; binding another file drops it. A seek sets `LayerImage::seeking`, which keeps the old frame bound until the decoder lands, so a scrub never blinks the clip transparent. Errors when the layer plays no clip there (a still, a feed, missing). |
-| `transport.set {bpm?, beat_ago_ms?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `beat_ago_ms` (what TAP sends) puts the nearest beat that long ago; `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
+| `transport.set {bpm?, beat_ago_ms?, resync?, sync?, leg?}` | queued | Live tempo (20–400); `beat_ago_ms` (what TAP sends) puts the nearest beat that long ago; `resync` puts a bar line at "now" (nearest bar). All eased (Beat sync, §2.1): the reply's `bpm` is the one set, `beats` may still be on its way there; `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
 | `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `clipFade` / `clipFadeMode` (engine-wide clip-fade master, also the default TAKE fade; `crossfade` is an alias of `clipFade`, seconds 0–30 / mode index 0 alpha, 1 add, 2 luma, 3 black = dip: out over the first 40 %, black 20 %, in over the last 40 %; §2.4) and `wallCorrection` (engine-wide, 0–1: [wall-model.md](wall-model.md) "The inverse") and `clipSound` (engine-wide, 0–1, 0 = off: §2.16) — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
 | `master.list` | inline | Both legs' masters: `{ live: {...}, design: {...} }`. |
 | `session.save` | queued | §5.3 — write the session sidecar now (also happens debounced after master/knob changes and on SIGTERM/SIGINT/window close). |
@@ -926,7 +931,7 @@ plays it from the top of its cycle, not mid-cycle; at the closed form value × c
 in a cold build (`Carry::Fresh`: boot, `--still`, `--bench`, `fx_still`), so
 offscreen renders keep their moments. Pinned by
 `integrated_dial_starts_over_on_a_new_layer_or_effect`. `bars` = transport beats ÷ 4,
-so `set_bpm` keeps it continuous and a downbeat resync moves it like
+so a tap or new tempo eases it and a downbeat resync moves it like
 `bar_phase`. `i_param(<literal>)` on a dial without `integrate` is a load error
 naming the dial (`effects.rs::check_i_params`). Pinned by
 `integrated_dial_rides_smoothly_and_carries` and

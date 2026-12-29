@@ -937,7 +937,7 @@ impl Core {
                 // (§5.6 full-control-switch: live tempo is untouched until
                 // promote).
                 self.design_transport
-                    .set_bpm(design.scene.transport.bpm);
+                    .set_bpm(design.scene.transport.bpm, self.clip_fade.seconds());
                 self.scene_state.set(raw.clone());
                 self.gc_pipelines();
 

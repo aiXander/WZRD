@@ -944,8 +944,9 @@ fn hash_unit(cycle: i64, seed: u32) -> f32 {
 /// to every driver `eval()` and the FrameState uniform builder.
 pub struct FrameContext<'a> {
     pub elapsed_sec: f32,
+    /// The tempo of this moment, while [`Transport`] eases to a new one.
     pub bpm: f32,
-    /// See [`Transport`]'s `beat_offset`.
+    /// Beats on top of `elapsed_sec·bpm/60`.
     pub beat_offset: f32,
     pub audio: &'a AudioFeatures,
     pub sliders: &'a SliderBank,
@@ -980,6 +981,48 @@ impl<'a> FrameContext<'a> {
     }
 }
 
+/// A course correction nobody sees: a position that must end up elsewhere, at another
+/// speed, gets there by running a little fast or slow for `span` seconds, never by a
+/// jump. [`Glide::at`] is what to add to the course it joins: the lag at the start, 0
+/// from the end on.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Glide {
+    from: f64,
+    span: f64,
+    /// Speed at the start on top of the new course's; fades out over the span.
+    lead: f64,
+    /// Ground made up on the way, by a hump of extra speed (at most `1.5 · shift / span`).
+    shift: f64,
+}
+
+impl Glide {
+    /// The least a glide takes. The nearest beat is at most half a beat off, so
+    /// catching up never changes the speed by more than 10% (`1.5 · 0.5 / 8`).
+    pub const BEATS: f64 = 8.0;
+
+    pub fn new(from: f64, span: f64, lead: f64, shift: f64) -> Self {
+        Self { from, span, lead, shift }
+    }
+
+    fn progress(&self, sec: f64) -> f64 {
+        if self.span > 0.0 { ((sec - self.from) / self.span).clamp(0.0, 1.0) } else { 1.0 }
+    }
+
+    pub fn at(&self, sec: f64) -> f64 {
+        let s = self.progress(sec);
+        -(self.lead * self.span * (0.5 - s + s.powi(3) - 0.5 * s.powi(4)) + self.shift * (1.0 - s * s * (3.0 - 2.0 * s)))
+    }
+
+    /// The extra speed at `sec`: the slope of [`Self::at`].
+    pub fn speed(&self, sec: f64) -> f64 {
+        let s = self.progress(sec);
+        if s >= 1.0 {
+            return 0.0;
+        }
+        self.lead * (1.0 - s * s * (3.0 - 2.0 * s)) + self.shift * 6.0 * s * (1.0 - s) / self.span
+    }
+}
+
 /// Musical clock owned by the render thread. Since §5.4 it *integrates* time
 /// per frame instead of reading a wall clock: `time += dt · speed`, where
 /// `speed` is the operator's speed master. A speed change therefore bends
@@ -993,6 +1036,9 @@ pub struct Transport {
     /// downbeat resync move the musical grid without jumping `time_sec`
     /// (which also drives `clock.time`/`clock.phase`).
     beat_offset: f64,
+    /// Eases the beats onto a new tempo or a tapped beat: whatever plays to them
+    /// drifts there instead of jumping.
+    glide: Glide,
     last_step: Instant,
 }
 
@@ -1002,37 +1048,64 @@ impl Transport {
             bpm: bpm.max(1.0),
             time_sec: 0.0,
             beat_offset: 0.0,
+            glide: Glide::default(),
             last_step: Instant::now(),
         }
     }
 
-    /// Change tempo with the beat position held continuous — a tap-tempo
-    /// nudge or a scene edit must not throw every bar-locked effect to a
-    /// random phase.
-    pub fn set_bpm(&mut self, bpm: f32) {
-        let bpm = bpm.max(1.0);
-        let beats = self.beats();
-        self.bpm = bpm;
-        self.beat_offset = beats - self.time_sec * bpm as f64 / 60.0;
+    /// Change tempo: the beats ease from the speed they run at now to `bpm`, over
+    /// `ease_sec` or [`Glide::BEATS`], whichever is longer, and end on the grid that has
+    /// the new tempo from this moment on: a tapped beat still being eased to is kept.
+    pub fn set_bpm(&mut self, bpm: f32, ease_sec: f32) {
+        if bpm.max(1.0) != self.bpm {
+            let grid = self.beats() - self.glide.at(self.time_sec);
+            self.head_for(bpm, ease_sec, |beats, _| (grid - beats) - (grid - beats).round());
+        }
+    }
+
+    /// Glide onto the grid at `bpm`, moved by `shift(beats now, beats per second)` of
+    /// where the tempo change alone would leave it (at most half a beat, or it shows).
+    fn head_for(&mut self, bpm: f32, ease_sec: f32, shift: impl FnOnce(f64, f64) -> f64) {
+        let (beats, speed) = (self.beats(), self.beats_per_sec());
+        self.bpm = bpm.max(1.0);
+        let per_sec = self.bpm as f64 / 60.0;
+        let span = (ease_sec as f64).max(Glide::BEATS / per_sec);
+        let lead = speed - per_sec;
+        let on_course = beats + lead * span / 2.0;
+        let shift = shift(on_course, per_sec);
+        self.beat_offset = on_course + shift - self.time_sec * per_sec;
+        self.glide = Glide::new(self.time_sec, span, lead, shift);
     }
 
     /// Musical position in beats (4 per bar).
     pub fn beats(&self) -> f64 {
-        self.time_sec * self.bpm as f64 / 60.0 + self.beat_offset
+        self.time_sec * self.bpm as f64 / 60.0 + self.beat_offset + self.glide.at(self.time_sec)
     }
 
-    /// "This is the one": shift the grid so a bar starts right now, by the
-    /// smallest move (snaps to the nearer bar line).
-    pub fn resync(&mut self) {
-        let beats = self.beats();
-        self.beat_offset += (beats / 4.0).round() * 4.0 - beats;
+    /// How fast the beats run now: the tempo, or on its way there.
+    fn beats_per_sec(&self) -> f64 {
+        self.bpm as f64 / 60.0 + self.glide.speed(self.time_sec)
     }
 
-    /// A tap: `ago_sec` ago was a beat. Shifts the grid onto it by the smallest
-    /// move (at most half a beat), so tapping sets where the beat falls too.
-    pub fn beat_was(&mut self, ago_sec: f64) {
-        let then = self.beats() - ago_sec * self.bpm as f64 / 60.0;
-        self.beat_offset += then.round() - then;
+    /// "This is the one": a bar starts right now, the nearer bar line. The count
+    /// changes at once, by whole beats; the part of a beat left over is eased.
+    pub fn resync(&mut self, ease_sec: f32) {
+        let mut count = 0.0;
+        self.head_for(self.bpm, ease_sec, |beats, _| {
+            let move_by = (beats / 4.0).round() * 4.0 - beats;
+            count = move_by.round();
+            move_by - count
+        });
+        self.beat_offset += count;
+    }
+
+    /// A tap: the tempo is `bpm` and `ago_sec` ago was a beat. The grid eases onto
+    /// it by the smallest move (at most half a beat).
+    pub fn tap(&mut self, bpm: f32, ago_sec: f64, ease_sec: f32) {
+        self.head_for(bpm, ease_sec, |beats, per_sec| {
+            let then = beats - ago_sec * per_sec;
+            then.round() - then
+        });
     }
 
     /// Advance the clock by the wall time since the previous step, scaled by
@@ -1054,6 +1127,7 @@ impl Transport {
     pub fn seek(&mut self, sec: f64) {
         self.time_sec = sec;
         self.beat_offset = 0.0;
+        self.glide = Glide::default();
         self.last_step = Instant::now();
     }
 
@@ -1061,6 +1135,7 @@ impl Transport {
         self.time_sec as f32
     }
 
+    /// The tempo set (a glide may still be on its way there).
     pub fn bpm(&self) -> f32 {
         self.bpm
     }
@@ -1074,6 +1149,7 @@ impl Transport {
         self.bpm = other.bpm;
         self.time_sec = other.time_sec;
         self.beat_offset = other.beat_offset;
+        self.glide = other.glide;
         self.last_step = Instant::now();
     }
 
@@ -1083,10 +1159,13 @@ impl Transport {
         sliders: &'a SliderBank,
         audio_listen: f32,
     ) -> FrameContext<'a> {
+        // The speed of this moment, and the offset that puts the frame on this
+        // moment's beat with it.
+        let (elapsed_sec, bpm) = (self.elapsed_sec(), (self.beats_per_sec() * 60.0) as f32);
         FrameContext {
-            elapsed_sec: self.elapsed_sec(),
-            bpm: self.bpm,
-            beat_offset: self.beat_offset as f32,
+            elapsed_sec,
+            bpm,
+            beat_offset: (self.beats() - elapsed_sec as f64 * bpm as f64 / 60.0) as f32,
             audio,
             sliders,
             audio_listen,
@@ -1203,22 +1282,62 @@ mod tests {
         assert!((t.elapsed_sec() - 1.5).abs() < 1e-6);
     }
 
+    /// Nobody may see a tap: whatever is tapped, and however often, the beats never
+    /// jump, stall or run back; they bend within 10% of the two tempos and then sit
+    /// on the tapped beat exactly.
     #[test]
-    fn tempo_change_and_resync_keep_time_continuous() {
+    fn a_tap_a_tempo_and_a_downbeat_ease_the_beats_and_never_jump() {
+        const DT: f64 = 1.0 / 60.0;
+        // Runs `sec` and returns the slowest and fastest tempo a frame saw.
+        let run = |t: &mut Transport, sec: f64| {
+            (0..(sec / DT).round() as usize).fold((f64::MAX, 0.0f64), |(lo, hi), _| {
+                let before = t.beats();
+                t.step_by(DT, 1.0);
+                let bpm = (t.beats() - before) / DT * 60.0;
+                (lo.min(bpm), hi.max(bpm))
+            })
+        };
+        let off_beat = |b: f64| (b - b.round()).abs();
+        for (bpm, ago, fade) in [(128.0, 0.21, 0.5), (96.0, 0.0, 0.5), (120.0, 0.25, 0.0), (174.0, 0.1, 6.0)] {
+            let mut t = Transport::new(120.0);
+            t.step_by(10.3, 1.0);
+            let before = t.beats();
+            t.tap(bpm, ago, fade);
+            assert!((t.beats() - before).abs() < 1e-9, "a tap itself moves nothing");
+            assert_eq!(t.bpm(), bpm, "the tempo shown is the one tapped");
+            let tapped_at = t.time_sec - ago;
+            let (lo, hi) = run(&mut t, (fade as f64).max(Glide::BEATS * 60.0 / bpm as f64) + 0.1);
+            assert!(lo > bpm.min(120.0) as f64 * 0.9 && hi < bpm.max(120.0) as f64 * 1.1, "{bpm}: {lo}..{hi}");
+            assert!(off_beat(t.beats() - (t.time_sec - tapped_at) * bpm as f64 / 60.0) < 1e-6, "on the tapped beat");
+            // The frame's view reads the same beats.
+            let (audio, sliders) = (AudioFeatures::new(), SliderBank::default());
+            assert!((t.frame_context(&audio, &sliders, 1.0).beats() - t.beats()).abs() < 1e-4);
+        }
+
+        // Tapped again and again mid-glide, a scene edit with the same tempo between.
         let mut t = Transport::new(120.0);
-        t.step_by(10.0, 1.0); // 20 beats
-        assert!((t.beats() - 20.0).abs() < 1e-9);
-        t.set_bpm(90.0);
-        assert!((t.beats() - 20.0).abs() < 1e-9, "tempo change must not jump the grid");
-        assert_eq!(t.elapsed_sec(), 10.0);
-        t.step_by(1.0, 1.0); // +1.5 beats at 90
-        assert!((t.beats() - 21.5).abs() < 1e-9);
-        t.resync(); // 21.5 beats = bar 5.375 → snaps back to bar 5
-        assert!((t.beats() - 20.0).abs() < 1e-9);
-        assert_eq!(t.elapsed_sec(), 11.0);
-        t.step_by(0.4, 1.0); // 20.6; a tap 0.1 s (0.15 beat) ago, at 20.45, was a beat
-        t.beat_was(0.1);
-        assert!((t.beats() - 20.15).abs() < 1e-9, "the nearest beat moves under the tap");
+        t.step_by(10.0, 1.0);
+        for (bpm, ago) in [(126.0, 0.1), (127.0, 0.3), (128.0, 0.05)] {
+            t.tap(bpm, ago, 0.5);
+            t.set_bpm(bpm, 0.0);
+            let (lo, hi) = run(&mut t, 0.5);
+            assert!(lo > 108.0 && hi < 141.0, "{lo}..{hi}");
+        }
+        let tapped_at = t.time_sec - 0.55;
+        // A stale scene push, then the right one: the beat still owed isn't forgotten.
+        t.set_bpm(127.0, 0.5);
+        t.set_bpm(128.0, 0.5);
+        run(&mut t, 4.0);
+        assert!(off_beat(t.beats() - (t.time_sec - tapped_at) * 128.0 / 60.0) < 1e-6);
+
+        // The one: the bar counter moves by whole beats at once, the rest is eased.
+        let before = t.beats();
+        t.resync(0.5);
+        let one_at = t.time_sec;
+        assert!(off_beat(t.beats() - before) < 1e-6);
+        run(&mut t, 4.0);
+        let bars = (t.beats() - (t.time_sec - one_at) * 128.0 / 60.0) / 4.0;
+        assert!(off_beat(bars) < 1e-6, "{bars}");
     }
 
     #[test]

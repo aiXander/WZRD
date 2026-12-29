@@ -410,10 +410,8 @@ impl Core {
         let old = std::mem::replace(&mut self.scene, scene);
         if let Err(e) = self.rebuild_plan_opened(opened) {
             self.scene = old;
-            self.transport.set_bpm(bpm);
             return Err(format!("{e:#}"));
         }
-        self.transport.set_bpm(bpm);
         self.scene.transport.bpm = bpm;
         self.live_scene_state.set(raw);
         if !pins.is_empty() {
@@ -547,9 +545,10 @@ impl Core {
         }))
     }
 
-    /// `transport.set {bpm?, beat_ago_ms?, resync?, leg?}` — live tempo + downbeat. Tempo
-    /// changes keep the beat grid continuous; `beat_ago_ms` (a tap) puts the nearest
-    /// beat that long ago; `resync` puts a bar line at "now". `leg: None` hits both legs (the default — one room, one tempo),
+    /// `transport.set {bpm?, beat_ago_ms?, resync?, leg?}` — live tempo + downbeat, all
+    /// eased over the clip-fade time or [`Glide::BEATS`](crate::drivers::Glide), so nothing on
+    /// the wall jumps. `beat_ago_ms` (a tap): the nearest beat was that long ago;
+    /// `resync` puts a bar line at "now". `leg: None` hits both legs (the default — one room, one tempo),
     /// so a later promote doesn't snap the crowd's grid to a stale design
     /// clock. Not persisted: scene.json's `transport.bpm` stays the truth a
     /// cold boot reads, so the UI also writes the tapped tempo there.
@@ -573,20 +572,19 @@ impl Core {
         if let Some(ms) = beat_ago_ms.filter(|ms| !(-1000.0..=10_000.0).contains(ms)) {
             return Err(format!("beat_ago_ms must be within -1000..10000, got {ms}"));
         }
+        let ease_sec = self.clip_fade.seconds();
         let live = leg != Some(Leg::Design);
         let design = leg != Some(Leg::Live) && self.two_leg;
         for (on, t) in [(live, &mut self.transport), (design, &mut self.design_transport)] {
             if !on {
                 continue;
             }
-            if let Some(b) = bpm {
-                t.set_bpm(b);
-            }
-            if let Some(ms) = beat_ago_ms {
-                t.beat_was(ms / 1000.0);
+            match beat_ago_ms {
+                Some(ms) => t.tap(bpm.unwrap_or(t.bpm()), ms / 1000.0, ease_sec),
+                None => t.set_bpm(bpm.unwrap_or(t.bpm()), ease_sec),
             }
             if resync {
-                t.resync();
+                t.resync(ease_sec);
             }
         }
         if sync && self.two_leg {

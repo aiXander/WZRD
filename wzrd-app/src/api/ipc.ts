@@ -351,7 +351,7 @@ export const sceneGetState = (leg?: 'live' | 'design') =>
     leg: leg ?? null,
   });
 /**
- * Live tempo + downbeat. Tempo changes keep the beat grid continuous;
+ * Live tempo + downbeat, eased by the engine so the wall never jumps;
  * `beatAgoMs` (a tap) puts the nearest beat that long ago;
  * `resync` puts a bar line at "now"; `sync` snaps design's clock onto live's.
  * Omit `leg` to move both legs together. One lane: tempo moves collapse into

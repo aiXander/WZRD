@@ -362,11 +362,12 @@ fn a_fires_draft_copy_runs_in_phase_with_the_wall() {
     assert!(Arc::ptr_eq(&design.images[0].source, &same.images[0].source));
 }
 
-/// Beat sync: a clip of `beats` follows the tempo and the tapped beat, not the
-/// seconds. Whatever moves it (a fire off the beat, a seek, switching sync on), its
-/// own beats sit on the grid's; a tap that moves the grid never blinks it dark.
+/// Beat sync: a clip of `beats` meets the grid's beats, and nobody sees it get there.
+/// Whatever moves it or the grid (a fire or a seek off the beat, sync switched on, a new
+/// bar line), its picture never jumps, holds or runs back: it bends its speed and ends
+/// up on the beat.
 #[test]
-fn a_beat_synced_clip_follows_the_tapped_tempo_and_beat() {
+fn a_beat_synced_clip_eases_onto_the_beat_and_never_jumps() {
     let Some(mut gpu) = test_gpu() else {
         eprintln!("no BC-capable adapter — skipping");
         return;
@@ -374,50 +375,64 @@ fn a_beat_synced_clip_follows_the_tapped_tempo_and_beat() {
     let pack = test_pack();
     let registry = EffectRegistry::new(None);
     let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
-    let ctx = |t: f32, bpm: f32, beat_offset: f32| FrameContext { elapsed_sec: t, bpm, beat_offset, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+    let ctx = |t: f32, beat_offset: f32| FrameContext { elapsed_sec: t, bpm: 120.0, beat_offset, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
     let dir = Path::new("/");
     let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-3, "{a} is not {b}");
     let raw = |p: &PassPlan| p.images[0].raw_playhead(p.clock);
-
-    let mut old = PassPlan::build(&mut gpu, &pack, &clip_scene("hap_q.mov", 1.0), &registry, dir, Carry::Fresh).unwrap();
-    old.tick(&gpu, &ctx(7.1, 120.0, 0.0), &overrides, true);
-    // Fired 0.2 beat late (beat 14.2). The 2 s clip lasts 8 beats: 0.25 s of clip a beat.
+    // The 2 s clip lasts 8 beats: 0.25 s of clip a beat, 0.5 s a second at 120. Plays the
+    // glide out frame by frame and returns the slowest and fastest it ran.
+    let ride = |p: &PassPlan, direction: f64| {
+        let img = &p.images[0];
+        let (mut last, mut lo, mut hi) = (raw(p), f64::MAX, f64::MIN);
+        for k in 1..=250 {
+            let clock = p.clock.later(k as f64 / 60.0);
+            let now = img.raw_playhead(clock);
+            let speed = (now - last) * 60.0;
+            assert!((speed - img.speed(clock)).abs() < 0.02, "it reports the speed it runs at");
+            (last, lo, hi) = (now, lo.min(speed), hi.max(speed));
+        }
+        let off = last / 0.25 - direction * p.clock.later(250.0 / 60.0).beats;
+        near(off, off.round());
+        (lo, hi)
+    };
+    let gentle = |(lo, hi): (f64, f64)| assert!(lo > 0.45 && hi < 0.55, "{lo}..{hi}");
     let synced = r#""beats":8,"restart":true"#;
-    let mut p = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap.mov", synced), &registry, dir, Carry::Replace(&old)).unwrap();
-    near(raw(&p), 0.2 * 0.25);
-    assert!(p.images[0].current, "on screen at once");
-    // Fired 0.2 beat early (beat 14.8): it waits on its first frame, then starts on the beat.
-    let mut early = PassPlan::build(&mut gpu, &pack, &clip_scene("hap_q.mov", 1.0), &registry, dir, Carry::Fresh).unwrap();
-    early.tick(&gpu, &ctx(7.4, 120.0, 0.0), &overrides, true);
-    let mut early = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap.mov", synced), &registry, dir, Carry::Replace(&early)).unwrap();
-    near(raw(&early), 0.0);
-    near(early.clip_transport("c", None, None).unwrap().rate as f64, 0.0);
-    early.tick(&gpu, &ctx(8.0, 120.0, 0.0), &overrides, true); // beat 16, one after its start
-    near(raw(&early), 0.25);
-    // Two beats on, whatever the seconds: at 60 BPM they take 2 s. `beat_offset` is
-    // what `Transport::set_bpm` leaves so the grid doesn't jump.
-    p.tick(&gpu, &ctx(9.1, 60.0, 14.2 - 7.1), &overrides, true);
-    near(raw(&p), 2.2 * 0.25);
-    near(p.clip_transport("c", None, None).unwrap().rate as f64, 0.25);
-    // A seek lands on the nearest place that is on the beat.
-    p.clip_transport("c", None, Some(1.3));
-    near(raw(&p), 1.3); // beat 16.2 of the grid, 5.2 of the clip
 
-    // A tap pulls the grid back 0.4 beat: the clip goes with it, its frame stays up.
-    p.images[0].current = true;
-    p.tick(&gpu, &ctx(9.1, 60.0, 14.2 - 7.1 - 0.4), &overrides, true);
-    near(raw(&p), 1.3 - 0.4 * 0.25);
-    assert!(p.images[0].current, "a moved grid never blinks the clip dark");
+    // Fired a little late and a little early (beats 14.2 and 14.8).
+    for t in [7.1, 7.4] {
+        let mut old = PassPlan::build(&mut gpu, &pack, &clip_scene("hap_q.mov", 1.0), &registry, dir, Carry::Fresh).unwrap();
+        old.tick(&gpu, &ctx(t, 0.0), &overrides, true);
+        let mut p = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap.mov", synced), &registry, dir, Carry::Replace(&old)).unwrap();
+        near(raw(&p), 0.0);
+        assert!(p.images[0].current, "on screen at once");
+        gentle(ride(&p, 1.0));
+        // A seek goes exactly where it was put.
+        p.clip_transport("c", None, Some(1.3));
+        near(raw(&p), 1.3);
+        gentle(ride(&p, 1.0));
+        // The grid jumps 1.6 beats under it (a new bar line, a draft on the wall's clock).
+        p.tick(&gpu, &ctx(t + 0.016, 1.6), &overrides, true);
+        near(raw(&p), 1.3 + 0.008);
+        gentle(ride(&p, 1.0));
+        // An edit of the scene in the middle of a glide.
+        let q = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap.mov", synced), &registry, dir, Carry::Replace(&p)).unwrap();
+        near(raw(&q), raw(&p));
+        near(q.images[0].speed(q.clock), p.images[0].speed(p.clock));
+    }
 
-    // Sync switched on while a clip plays (beat 14.2, clip at 7.1 s): on the beat, and
-    // no further than half a beat from where it was.
+    // Sync switched on while a clip plays at 1×: from there, down to the beat's 0.5×.
+    let mut old = PassPlan::build(&mut gpu, &pack, &clip_scene("hap_q.mov", 1.0), &registry, dir, Carry::Fresh).unwrap();
+    old.tick(&gpu, &ctx(7.1, 0.0), &overrides, true);
     let on = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", r#""beats":8"#), &registry, dir, Carry::Replace(&old)).unwrap();
-    let of_the_beat = (raw(&on) / 0.25).rem_euclid(1.0);
-    near(of_the_beat, 0.2);
-    assert!((raw(&on) - 7.1).abs() <= 0.125 + 1e-3, "{}", raw(&on));
-    // In reverse it still meets every beat.
+    near(raw(&on), 7.1);
+    near(on.images[0].speed(on.clock), 1.0);
+    let (lo, hi) = ride(&on, 1.0);
+    assert!(lo > 0.45 && hi < 1.05, "{lo}..{hi}");
+    // Turned around, it plays backwards at once, and still meets every beat.
     let back = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", r#""beats":8,"rate":-1"#), &registry, dir, Carry::Replace(&old)).unwrap();
-    near((raw(&back) / 0.25).rem_euclid(1.0), 0.8);
+    near(raw(&back), 7.1);
+    let (lo, hi) = ride(&back, -1.0);
+    assert!(lo > -0.55 && hi < -0.45, "{lo}..{hi}");
 }
 
 /// The clip-continuity rule (`Carry`): a same-leg rebuild hands the very
@@ -2300,7 +2315,7 @@ fn bars_integral_survives_a_bpm_change() {
     tr.seek(2.0); // 1 bar in at 120 bpm
     it.step(3.0, it.clock(&tr.frame_context(&audio, &sliders, 1.0)));
     assert!((it.acc - 3.0).abs() < 1e-5);
-    tr.set_bpm(60.0);
+    tr.set_bpm(60.0, 0.0);
     it.step(3.0, it.clock(&tr.frame_context(&audio, &sliders, 1.0)));
     assert!((it.acc - 3.0).abs() < 1e-5, "a bpm change alone moves nothing: {}", it.acc);
     assert!(it.shader_value().abs() < 1e-5, "wrap 1 folds 3 bars to 0");

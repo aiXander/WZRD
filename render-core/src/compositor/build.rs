@@ -275,6 +275,7 @@ impl PassPlan {
                             rate: param.rate,
                             beats: param.beats,
                             offset_sec: 0.0,
+                            glide: Glide::default(),
                             window: param.window,
                             duration_sec,
                             step_sec: prev.map_or(0.0, |i| i.step_sec),
@@ -289,10 +290,10 @@ impl PassPlan {
                         };
                         // `None` joins the free-running clock: no offset.
                         if let Some(raw) = raw {
-                            image.play_from(raw, clock);
+                            image.play_from(raw, prev.map(|i| i.speed(clock)), clock);
                         }
-                        // A beat-synced clip opened a little off where the beat puts it.
-                        let held = held || (param.beats.is_some() && has_frame);
+                        // A beat-synced clip that joins the clock opened at its start.
+                        let held = held || (raw.is_none() && param.beats.is_some() && has_frame);
                         let (on, seam) = image.shows(&image.source(), clock);
                         image.current = (on && seam.is_some()) || held;
                         image.seeking = held && !on;

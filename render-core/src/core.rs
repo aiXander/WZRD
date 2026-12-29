@@ -870,7 +870,9 @@ impl Core {
     /// single-leg (headless) reloads; two-leg mutations go through
     /// [`Core::apply_design_scene`] instead.
     fn rebuild_plan(&mut self) -> Result<()> {
-        self.rebuild_plan_opened(None)
+        self.rebuild_plan_opened(None)?;
+        self.transport.set_bpm(self.scene.transport.bpm, 0.0);
+        Ok(())
     }
 
     /// [`Self::rebuild_plan`] with the new images opened already (a fire,
@@ -906,7 +908,6 @@ impl Core {
                     None,
                     Actor::System,
                 );
-                self.transport.set_bpm(self.scene.transport.bpm);
                 // Calibration is now the alignment layer, in `alignment.json`.
                 // Both legacy matrix fields (scene.json's and session.json's)
                 // are boot-time migration sources only: read once and ignored
