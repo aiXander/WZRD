@@ -14,13 +14,13 @@
 
 use std::collections::HashSet;
 use std::io::ErrorKind;
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use crossbeam_channel::Sender;
 use serde_json::{json, Value};
 use tungstenite::{accept, Message};
@@ -88,22 +88,15 @@ fn accept_loop(
         match listener.accept() {
             Ok((stream, peer)) => {
                 log::info!("WS connection from {peer}");
-                if let Err(e) = stream.set_nonblocking(false) {
-                    log::warn!("WS: could not set blocking on accepted stream: {e}");
-                }
-                let ws = match accept(stream) {
-                    Ok(w) => w,
-                    Err(e) => {
-                        log::warn!("WS handshake failed: {e}");
-                        continue;
-                    }
-                };
                 let cmd_tx = cmd_tx.clone();
                 let ctx = ctx.clone();
                 let shutdown = Arc::clone(&shutdown);
                 thread::Builder::new()
                     .name(format!("ws-conn-{peer}"))
-                    .spawn(move || conn_loop(ws, cmd_tx, ctx, shutdown))
+                    .spawn(move || match handshake(stream) {
+                        Ok(ws) => conn_loop(ws, cmd_tx, ctx, shutdown),
+                        Err(e) => log::warn!("WS handshake failed: {e:#}"),
+                    })
                     .ok();
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -117,6 +110,17 @@ fn accept_loop(
     }
     log::info!("WS accept loop exiting");
 }
+
+/// The WebSocket handshake, on the connection's own thread and with a limit: a socket that
+/// connects and says nothing (a port probe, a browser's speculative connection) used to
+/// hold the accept loop, and every later client with it, for as long as it stayed open.
+fn handshake(stream: TcpStream) -> Result<tungstenite::WebSocket<TcpStream>> {
+    stream.set_nonblocking(false).context("setting the accepted stream blocking")?;
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    accept(stream).map_err(|e| anyhow!("{e}"))
+}
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Queue `msg` and push what the socket takes now. The socket is non-blocking, so a
 /// message bigger than the kernel's send buffer (the effect catalog is) comes back
