@@ -95,7 +95,8 @@
         "coj_l_mirrorball",
         "coj_l_twolamps",
         "coj_l_moon",
-        "coj_l_backlight"
+        "coj_l_backlight",
+        "coj_l_lit"
       ]
     },
     {
@@ -109,7 +110,8 @@
         "coj_z_swallow",
         "coj_z_pass",
         "coj_z_ring",
-        "coj_z_doors"
+        "coj_z_doors",
+        "coj_z_swap"
       ]
     },
     {
