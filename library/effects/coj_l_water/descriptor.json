@@ -1,0 +1,136 @@
+{
+  "audio": "built in: a kick drops a ring that runs through the net from one head after the other",
+  "bounds": "canvas",
+  "brief": "The bay under water: a net of light bends over every face",
+  "description": "Pool light: a bright net drifts over the bay and bends over every nose; a lamp on the bottom throws soft shadows of the heads up the curtain. size = the mesh; soft = width of the lines; bend = how far a face pulls the net. Caustics, underwater, aquarium, swimming pool. speed 0 holds the clock; soft = edge of light and shadows; shadow = how dark they are; relief 0 flat .. 2.5 carved; kick 0 = calm, on its own clock. Uses the show's real wall: heads, posts, beam, curtain and ceiling from its region map, relief from its depth map; glass stays black. Eyes and mouths sit on the pannenhuis-masks canvas (28 Dec alignment). For the Room row.",
+  "inputs": [
+    {
+      "default": 1,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1.15,
+      "max": 2.5,
+      "min": 0.4,
+      "name": "size",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.24,
+      "max": 1,
+      "min": 0,
+      "name": "soft",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "shadow",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2.5,
+      "min": 0,
+      "name": "relief",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "bend",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.8,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#0074b0",
+      "name": "deep",
+      "type": "color"
+    },
+    {
+      "default": "#28d4f0",
+      "name": "light",
+      "type": "color"
+    }
+  ],
+  "memory": {
+    "scale": 0.5,
+    "steps": 1
+  }
+}

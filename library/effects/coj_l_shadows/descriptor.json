@@ -1,0 +1,132 @@
+{
+  "audio": "built in: a kick throws the lamp toward the heads, so every shadow leaps and sinks back",
+  "bounds": "canvas",
+  "brief": "A low lamp walks the floor; the heads' shadows grow over the room",
+  "description": "A lamp walks along the floor and the heads' own outlines grow over curtain and ceiling in the heads' colour. distance = lamp to heads: near makes giants, far keeps the shadows small and close; size = the pool of light. Shadow theatre, Nosferatu, footlight. speed 0 holds the clock; soft = edge of light and shadows; shadow = how dark they are; relief 0 flat .. 2.5 carved; kick 0 = calm, on its own clock. Uses the show's real wall: heads, posts, beam, curtain and ceiling from its region map, relief from its depth map; glass stays black. Eyes and mouths sit on the pannenhuis-masks canvas (28 Dec alignment). For the Room row.",
+  "inputs": [
+    {
+      "default": 1,
+      "integrate": true,
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 2.5,
+      "min": 0.4,
+      "name": "size",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.12,
+      "max": 1,
+      "min": 0,
+      "name": "soft",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "shadow",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2.5,
+      "min": 0,
+      "name": "relief",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0.45,
+      "name": "distance",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.8,
+      "max": 1,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#b4ff10",
+      "name": "lamp",
+      "type": "color"
+    },
+    {
+      "default": "#8a3cff",
+      "name": "heads",
+      "type": "color"
+    }
+  ]
+}

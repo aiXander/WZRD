@@ -85,6 +85,32 @@
         "coj_horn_stripes",
         "coj_mirror_shades"
       ]
+    },
+    {
+      "name": "Oude Jaar light",
+      "effects": [
+        "coj_l_spot",
+        "coj_l_shadows",
+        "coj_l_water",
+        "coj_l_mirrorball",
+        "coj_l_twolamps",
+        "coj_l_moon",
+        "coj_l_backlight"
+      ]
+    },
+    {
+      "name": "Oude Jaar minimal",
+      "effects": [
+        "coj_z_half",
+        "coj_z_vanish",
+        "coj_z_droste",
+        "coj_z_horn_count",
+        "coj_z_bubble",
+        "coj_z_swallow",
+        "coj_z_pass",
+        "coj_z_ring",
+        "coj_z_doors"
+      ]
     }
   ]
 }
