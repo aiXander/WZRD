@@ -317,7 +317,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         }
     }
     // The dark is a fraction of the picture's own light, so its colours stay its own; nothing is lit beyond the picture.
-    let dark = pow(f_param(2u) * select(1.0, 0.6, mode == 2u), 2.2);
+    let dark = pow(f_param(2u), 2.2);
     let level = mix(dark, 1.0, pow(clamp(lit, 0.0, 1.0), select(1.7, 1.35, mode == 1u)));
     let col = surface_trio(base.rgb * level, uv, 8u) * f_param(7u);
     return vec4<f32>(max(col, vec3<f32>(0.0)), base.a) * mask;
