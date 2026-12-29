@@ -203,8 +203,9 @@ operator. Any media argument also takes "asset:<name>" (the show's pinned files)
 conditioning maps: edges, regions, depth… of the surface, white = the feature); show_info reads the \
 show (canvas, regions, decks) and lists both. \
 Generators write into the show's generated/ folder (no show open: the media library ~/WZRD/media) \
-unless dest= says otherwise. Look at what you made before presenting it and let the user judge: \
-view_media shows any image, video or shader as a contact sheet, and on the real wall with on_wall. \
+unless dest= says otherwise. Look at what you made before presenting it; the user judges. \
+view_media shows any image, video or shader, on the real wall with on_wall; \
+check_frames charts how a video moves (smooth, flashy). \
 At most 6 generations in parallel.
 
 When something goes wrong or misleads you (an error, a retry, a wrong doc or skill, a missing tool), \
@@ -228,7 +229,7 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("A story or creature animated on the surface: keyframes → a video model",
      ("projection-story", "video-prompting"),
      ("pika_h3_image_to_video", "kling_v25_image_to_video", "extract_frames", "concat_videos",
-      "check_frames", "subtract_background")),
+      "subtract_background")),
     ("Free, on Xander's GPU box: keyframes from the show's edges, beat-driven morph loops",
      ("h3-local",), ()),
     ("Abstract looping textures, VJ loops, region fills, style recipes, growth blooming across the "
@@ -240,8 +241,8 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("Drawings on the show's printed sheets: a phone photo → the drawing in its place on the wall", ("drawing-sheets",), ("rectify_drawing",)),
     ("Videos people send in → clips in the custom-requests deck",
      ("preprocess-custom-requests",), ()),
-    ("How light really looks on the wall; any video made engine-playable", (),
-     ("view_media", "simulate_projection", "make_playable")),
+    ("How light looks on the wall; any video made engine-playable", (),
+     ("simulate_projection", "make_playable")),
     ("Deliver clips, generators and running renders into a deck (NEW tiles), shaders into your "
      "effect-picker groups; mid-set this is the only route (the design is the operator's cue space)",
      (), ("add_to_deck", "file_effects")),

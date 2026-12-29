@@ -101,6 +101,7 @@ Nothing deploys from this repo.
 | `walker` | a sprite-sheet character walks a route over the canvas, occluded by nearer depth |
 | `sheets` | drawing sheets: printable pages of the wall's outline in the light box (`make`), and a phone photo of one squared back onto the canvas (`rectify`) |
 | `clips`, `concat`, `check_frames` | playable clips, joining videos, frame checks |
+| `timeline` | how a video moves over time (light, flash, flicker, motion, jump, drift): summary, chart or CSV; part of the `check_frames` tool |
 | `interpolate` | in-between frames (Smooth); macOS only, `available()` is false elsewhere |
 
 ## 6. Load-bearing rules

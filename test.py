@@ -1417,6 +1417,50 @@ def test_check_frames():
                 w.write(np.full((90, 160, 3), 230 if int(i * 2 * hz / 30) % 2 == 0 else 0, np.uint8))
         flash = check_frames(path)["checks"]["flash"]
         assert flash["status"] == want, (hz, flash)
+    _timeline_known_answers(out_dir)
+
+
+def _timeline_known_answers(out_dir):
+    """The timeline names what was done to a panning picture: a pan is smooth, a strobe strobes, a slow swell
+    only pulses, and a cut, one odd frame and held frames are each told apart, at the right moment."""
+    import asyncio
+    import cv2
+    import numpy as np
+    from fastmcp import Client
+    from wzrd.timeline import measure
+    from wzrd.utils import VideoWriter
+    from wzrd_mcp.server import mcp
+    import wzrd_mcp.tools  # noqa: F401
+    rng = np.random.default_rng(5)
+    a, b = (cv2.GaussianBlur((rng.random((90, 160, 3)) > .5).astype(np.float32) * 255, (0, 0), 4) for _ in range(2))
+    a, b = (cv2.normalize(x, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8) for x in (a, b))
+    pan = np.stack([np.roll(a, i, 1) for i in range(90)])
+    cut, odd = pan.copy(), pan.copy()
+    cut[45:], odd[45] = b, b
+    lit = lambda gain: np.stack([(a * gain(i / 30)).astype(np.uint8) for i in range(90)])  # noqa: E731
+
+    def look(frames):
+        s = measure(frames, 30).summary
+        return s["flash"]["character"], [(e["t"], e["kind"]) for e in s["jumps"]["events"]], s
+    word, events, s = look(pan)
+    assert (word, events) == ("steady", []) and 12 < s["motion"]["typical"] < 20, s  # 1 px of 160 a frame = 18.75 %/s
+    assert look(lit(lambda t: int(t * 10) % 2))[0] == "strobing"
+    word, events, s = look(lit(lambda t: .5 + .5 * np.sin(t * 6.283)))
+    assert (word, events, s["flash"]["repeats_every_s"]) == ("pulsing", [], 1.0), s
+    assert look(cut)[1] == [(1.5, "jump")] and look(odd)[1] == [(1.5, "glitch (1 odd frame)")], (look(cut), look(odd))
+    assert 6 < look(np.repeat(pan[::4], 4, axis=0))[2]["motion"]["new_pictures_per_s"] < 8
+
+    path = os.path.join(out_dir, "cut.mp4")
+    with VideoWriter(path, 160, 90, 30) as w:
+        for f in cut:
+            w.write(f)
+
+    async def call(**args):
+        async with Client(mcp) as c:
+            return (await c.call_tool("check_frames", {"media": path, **args})).content
+    text, image = asyncio.run(call(show="chart", span=[1, 2], features=["jump"]))
+    assert image.type == "image" and '"t":1.5,"kind":"jump"' in text.text and '"flicker"' not in text.text, text.text
+    assert "\nt,light,flash,flicker,motion,jump,drift\n" in asyncio.run(call(show="csv"))[0].text
 
 
 def test_clips():

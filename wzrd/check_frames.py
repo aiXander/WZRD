@@ -26,6 +26,9 @@ an agent spends attention on it:
   Fails above ``shift_tolerance`` of the long side (0.15 % ≈ 2 px at 1376: 3 px
   already shows on a wall; the worst drift measured was 0.78 %).
 
+`flash` is a safety rule about large areas, so a clip that looks flashy on a mostly
+black canvas passes it: how flashy, smooth or jumpy a clip is, and when, is `timeline.py`.
+
 Usage::
 
     python -m wzrd.check_frames clip.mp4
@@ -38,7 +41,7 @@ import argparse
 import json
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Sequence, Union
 
 import cv2
 import numpy as np
@@ -70,16 +73,20 @@ SHIFT_MIN_TILES = 16          # ...while at least this many remain
 # Frame access
 # ──────────────────────────────────────────────────────────────────────────────
 
-def video_frames(path: PathLike, width: int = ANALYSIS_WIDTH) -> tuple[np.ndarray, float]:
-    """All frames as uint8 RGB (T, H, W, 3) at *width*, plus fps."""
-    w0, h0, fps, _ = get_video_info(path)
+def video_frames(path: PathLike, width: int = ANALYSIS_WIDTH, *, fps: Optional[float] = None,
+                 span: Optional[Sequence[float]] = None) -> tuple[np.ndarray, float]:
+    """The frames as uint8 RGB (T, H, W, 3) at *width*, plus their rate: every frame, or thinned
+    to *fps* when that is lower; only [start, end] seconds with *span*."""
+    w0, h0, rate, _ = get_video_info(path)
     h = max(2, round(width * h0 / w0 / 2) * 2)
-    cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-vf", f"scale={width}:{h}:flags=area",
-           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    thin = fps is not None and fps < rate
+    cut = ["-ss", str(span[0]), "-t", str(span[1] - span[0])] if span else []
+    cmd = ["ffmpeg", "-v", "error", *cut, "-i", str(path),
+           "-vf", (f"fps={fps}," if thin else "") + f"scale={width}:{h}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     raw = subprocess.run(cmd, capture_output=True, check=True).stdout
     frames = np.frombuffer(raw, np.uint8)
     n = frames.size // (width * h * 3)
-    return frames[: n * width * h * 3].reshape(n, h, width, 3), fps
+    return frames[: n * width * h * 3].reshape(n, h, width, 3), (fps if thin else rate)
 
 
 def _full_frame(path: PathLike, index: int) -> Image.Image:
@@ -97,7 +104,7 @@ def _full_frame(path: PathLike, index: int) -> Image.Image:
         cap.release()
 
 
-def _linear_luminance(rgb: np.ndarray) -> np.ndarray:
+def linear_luminance(rgb: np.ndarray) -> np.ndarray:
     """sRGB uint8 → relative luminance 0-1 (WCAG)."""
     c = srgb_decode(rgb)
     return c[..., 0] * 0.2126 + c[..., 1] * 0.7152 + c[..., 2] * 0.0722
@@ -122,7 +129,7 @@ def check_flash(frames: np.ndarray, fps: float, *, delta: float = FLASH_DELTA,
     *delta* with the darker state below *dark_max*; a run of same-direction
     frames is one transition, two opposing transitions are one flash.
     """
-    lum = _linear_luminance(frames)
+    lum = linear_luminance(frames)
     win = max(1, int(round(fps / 10)))
     if len(lum) <= win:
         return {"status": "pass", "max_flashes_per_s": 0.0, "limit": max_per_s, "transitions": 0}
@@ -254,6 +261,7 @@ def check_frames(
     max_flashes_per_s: float = MAX_FLASHES_PER_S,
     flash_area: float = FLASH_AREA,
     shift_tolerance: float = SHIFT_TOLERANCE,
+    frames: Optional[tuple[np.ndarray, float]] = None,
 ) -> Dict:
     """Run every check that applies to *media* (a video or a still).
 
@@ -262,12 +270,13 @@ def check_frames(
     haze/lit don't apply and shift runs instead — on the still, or on the
     video's first and last frame.
     Returns ``{"verdict": "pass"|"warn"|"fail", "checks": {...}}``; the
-    verdict is the worst check status.
+    verdict is the worst check status. *frames* = the video's `video_frames`, when
+    the caller has them already.
     """
     media = Path(media)
     checks: Dict[str, Dict] = {}
     if is_video(media):
-        frames, fps = video_frames(media)
+        frames, fps = frames or video_frames(media)
         if len(frames) < 2:
             raise ValueError(f"{media} has fewer than two frames")
         checks["flash"] = check_flash(frames, fps, area=flash_area, max_per_s=max_flashes_per_s)

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import glob
 import io
+import json
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +29,7 @@ from fastmcp.utilities.types import Image
 
 from . import identity, jobs, library, project
 from .file_io import resolve_input_async
+from ._text_result import compact_json
 from .server import tool
 
 _MAX_ITEMS = 6
@@ -125,8 +127,6 @@ _OFFLINE = "the app is closed (no live engine): rendered from the open show's sc
 async def _design_scene() -> tuple[dict, str, bool]:
     """The design scene, its folder, and whether a live engine answered. With no engine
     (the app closed), the open show's `scene.json` from disk."""
-    import json
-
     from .compat import normalize_scene
     from .engine_tools import _client
 
@@ -169,8 +169,6 @@ async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = Non
     *region* puts an `effect:` ref on that target alone (else every region);
     *audio* = the band levels it hears ({low, mid, high}, a missing band 0), None = all at 1;
     *cost* reads the GPU cost window too."""
-    import json
-
     from . import stills
     from .deck_rows import select_for
     from .engine_tools import _MEMORY_GLOSS, _is_generator
@@ -479,32 +477,78 @@ async def check_frames(
     media: str,
     surface: Optional[str] = None,
     max_flashes_per_s: float = 3.0,
+    show: Literal["summary", "chart", "csv"] = "summary",
+    features: Optional[list[str]] = None,
+    span: Optional[list[float]] = None,
+    fps: Optional[float] = None,
+    width: int = 160,
     ctx: Optional[Context] = None,
-) -> dict:
-    """Numeric QC of a clip or still before it goes on the wall — compact JSON, no pixels.
+) -> Union[dict, list, str]:
+    """Measure a clip instead of looking at many frames: is it safe and clean for the wall, and how does it move (flashy or gradual, smooth or jumpy, and when). Run it on every new clip.
 
-    Video: `flash` (more than max_flashes_per_s large flashes in any second),
-    `loop_seam` (last → first jump vs the clip's big frame steps, its p90; ≤ ~1 = clean loop),
-    `haze` (a lifted black floor washes the whole surface), `lit` (share of the
-    frame lit). Still: haze + lit. With `surface`: the media is a render OF that
-    surface (keyframe, keyframe video) and `shift` measures its residual
-    misalignment in px (a video: its first and last frame; fails above 0.15 %
-    of the long side, ~2 px at 1376). `verdict` is the worst status (pass <
-    warn < fail). Run it on every new clip. A `flash` fail counts only for a
-    piece meant to be calm or ambient: glitch, strobe and breakcore content
-    flashes on purpose.
+    `checks` (`verdict` = the worst): `flash` (over max_flashes_per_s large-area
+    flashes in any second; only counts against a calm piece), `loop_seam` (last →
+    first jump vs the clip's big steps; ≤ ~1 = clean), `haze` (a lifted black floor
+    washes the surface), `lit`. A still: haze + lit. With `surface`, the media is a
+    render OF it: `shift` = misalignment in px (a video: first and last frame).
+
+    `timeline` (video) describes, never judges:
+    - light: total light, % of its bright moments. flash: `character` steady / gentle / pulsing / flickering / flashy / strobing, full light swings in the busiest second (a 5 Hz strobe = 10), when the big ones hit.
+    - flicker: % of the lit picture blinking 3+/s (small things the total light hides).
+    - motion: % of the width per second; `new_pictures_per_s` below the file's fps = stepped or doubled frames.
+    - jump: % of the picture that is new after following motion and brightness; events are a jump (cut, dropped frames) or a glitch (1-3 odd frames).
+    - drift: % different from the first frame.
 
     Args:
-        media: Path or URL of a video or image.
-        surface: Path or URL of the surface the media was made on (enables the shift check).
-        max_flashes_per_s: Flash limit per second (default 3, the photosensitive standard). Lower it for a quieter set.
+        media: Video or image.
+        surface: The surface the media was made on (enables shift).
+        max_flashes_per_s: Flash limit (3 = the photosensitive standard).
+        show: "chart" adds one image: a filmstrip over a curve per feature. "csv" adds the numbers, 100 rows at most (peaks kept).
+        features: Only these of light, flash, flicker, motion, jump, drift.
+        span: [start, end] seconds: zoom the timeline in.
+        fps: Timeline analysis rate, default every frame; under ~12 it misses strobes.
+        width: Timeline resolution in px; raise for thin lines.
     """
-    from wzrd.check_frames import check_frames as _check
+    from wzrd import timeline as tl
+    from wzrd.check_frames import check_frames as _check, video_frames
+    from wzrd.utils import is_video
 
     media_path = await resolve_input_async(media)
     surface_path = await resolve_input_async(surface) if surface else None
-    result = await asyncio.to_thread(_check, media_path, surface_path, max_flashes_per_s=max_flashes_per_s)
-    return {"media": media_path, **result}
+    if bad := [f for f in features or [] if f not in tl.FEATURES]:
+        raise ToolError(f"features {bad}: there are {', '.join(tl.FEATURES)}")
+    if span is not None and (len(span) != 2 or not 0 <= span[0] < span[1]):
+        raise ToolError("span takes [start, end] in seconds, e.g. [2, 4.5]")
+    if (fps is not None and fps <= 0) or not 32 <= width <= 640:
+        raise ToolError("fps must be above 0 and width 32-640")
+    if not is_video(media_path):
+        if show != "summary":
+            raise ToolError(f"show={show!r} needs a video")
+        return {"media": media_path, **await asyncio.to_thread(_check, media_path, surface_path)}
+
+    def run() -> tuple[dict, Optional[Union[str, Image]]]:
+        frames = video_frames(media_path)
+        result = _check(media_path, surface_path, max_flashes_per_s=max_flashes_per_s, frames=frames)
+        if span is None and fps is None and width == frames[0].shape[2]:
+            line = tl.measure(*frames, features)
+        else:
+            try:
+                line = tl.timeline(media_path, features, fps=fps, width=width, span=span)
+            except ValueError as exc:  # a span past the end
+                raise ToolError(f"{exc}; the clip is {len(frames[0]) / frames[1]:.1f} s long") from exc
+        extra = None
+        if show == "csv":
+            extra = tl.to_csv(line)
+        elif show == "chart":
+            buf = io.BytesIO()
+            tl.chart(line, Path(media_path).name).save(buf, "JPEG", quality=88)
+            extra = Image(data=buf.getvalue(), format="jpeg")
+        return {"media": media_path, **result, "timeline": line.summary}, extra
+
+    result, extra = await asyncio.to_thread(run)
+    if isinstance(extra, str):
+        return f"{compact_json(result)}\n{extra}"
+    return result if extra is None else [compact_json(result), extra]
 
 
 # ---------------------------------------------------------------------------

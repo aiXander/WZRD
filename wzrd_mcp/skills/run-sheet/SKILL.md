@@ -50,7 +50,9 @@ Load skill `textureflow` (settings, and the style recipe library).
    pass. Modal renders 3 at a
    time (more queue); ≤ 6 jobs in flight; poll `jobs()`.
 3. `check_frames(<clip mp4>)` on every result, and `view_media`. A `flash`
-   fail drops a clip only from a calm, ambient set. `haze` warns: re-render
+   fail drops a clip only from a calm, ambient set; for such a set also read
+   `timeline.flash.character` (steady or gentle fits), since a small bright
+   piece can look flashy and still pass. `haze` warns: re-render
    darker, or plan a `lumaKey` effect on that region.
 4. Show the operator a contact sheet per region; finals for what they pick
    = **finishes, not re-renders**: `texture_flow(finish_from=<the draft's
