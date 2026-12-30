@@ -32,7 +32,7 @@ def run(j):
     for k,v in j.get('set',{}).items():
         n,i=k.split('.',1);p[n]['inputs'][i]=v
     for n in p.values():
-        if n['class_type'] in('SaveVideo','SaveImage') : n['inputs']['filename_prefix']='h3_lab/'+j['id']
+        if n['class_type'] in('SaveVideo','SaveImage') : n['inputs']['filename_prefix']='h3_lab/'+(j['folder']+'/' if j.get('folder') else '')+j['id']
     r=dict(id=j['id'],status='?',meta=j.get('meta'))
     try: pid=http('/prompt',{'prompt':p,'client_id':'h3lab'})['prompt_id']
     except urllib.error.HTTPError as e: r.update(status='rejected',error=e.read().decode()[:1500]);return r
@@ -49,7 +49,7 @@ def run(j):
         if h and h['status'].get('status_str') in('success','error'):
             r['status']=h['status']['status_str'];m=h['status']['messages']
             r['error']=next((f"{v.get('node_type')}: {v.get('exception_message','')}"[:600] for k,v in m if k=='execution_error'),None)
-            r['files']=[x['filename'] for o in h['outputs'].values() for v in o.values() if isinstance(v,list) for x in v if isinstance(x,dict) and x.get('type')=='output']
+            r['files']=[os.path.relpath(os.path.join(x.get('subfolder',''),x['filename']),'h3_lab') for o in h['outputs'].values() for v in o.values() if isinstance(v,list) for x in v if isinstance(x,dict) and x.get('type')=='output']
             break
     r.update(sec=round(time.time()-t0),vram=pk[0],ram=pk[1],swap=pk[2]);return r
 def main(q,until=None):

@@ -14,7 +14,8 @@
   h3.py cancel ID...             take waiting jobs off the queue (a running one finishes)
   h3.py start                    start the runner again after it stopped (status says so)
 
-JOBS.json is a list. Every job has `id` (unique for good, so start it with the show and batch: pan1_lava) and `type`:
+JOBS.json is a list. Every job has `id` (unique for good, so start it with the show and batch: pan1_lava), an optional `folder`
+(the batch's own folder in the box's ComfyUI/output/h3_lab/) and `type`:
   keyframe  prompt, map, [strength 1.0, end 1.0, size 1344x768, seed]        H3 still, shaped by the map (~1 min)
   krea      prompt, [size 1376x768, seed, lora, lora_strength .7]            Krea 2 still, ignores the surface (~15 s)
             [image, denoise .8]                                               painted over that picture instead of from nothing
@@ -88,6 +89,9 @@ def build(j, up):
     t, add = j["type"], {}
     if not re.fullmatch(r"[A-Za-z0-9_-]+", j["id"]): sys.exit(f"id {j['id']!r}: letters, digits, _ and - only")
     out = dict(id=j["id"], timeout=j.get("timeout", 7200), add=add, set={}, drop=[], dropin=[], meta=dict(job=j)); s = out["set"]
+    if j.get("folder"):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", j["folder"]): sys.exit(f"{j['id']}: folder {j['folder']!r}: letters, digits, _ and - only")
+        out["folder"] = j["folder"]
     if t == "krea":
         w, h = map(int, j.get("size", "1376x768").split("x"))
         s |= {"4.text": j["prompt"], "6.width": w, "6.height": h, "7.seed": j.get("seed", 1)}; out["base"] = "krea"
@@ -230,8 +234,8 @@ def pull(dest, show, prefix):
                 with tempfile.TemporaryDirectory() as t:
                     if subprocess.run(["rsync", "-a", "-e", "ssh -o ConnectTimeout=15 -o ServerAliveInterval=15", f"{HOST}:{COMFY}/output/h3_lab/{f}", t + "/"]).returncode: print(f"COPY FAILED: {i}"); continue
                     part = out.with_name("part_" + out.name)
-                    if f.endswith(".png"): Image.open(Path(t) / f).convert("RGB").save(part, quality=92)
-                    else: part.write_bytes((Path(t) / f).read_bytes())
+                    if f.endswith(".png"): Image.open(Path(t) / Path(f).name).convert("RGB").save(part, quality=92)
+                    else: part.write_bytes((Path(t) / Path(f).name).read_bytes())
                     part.replace(out)
                 got += 1; print(out)
             if not (wall := dest / "wall" / out.name).exists(): views.append((out, wall))
