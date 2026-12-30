@@ -196,4 +196,5 @@ changes, no soft gradients at the mask edge."
 
 `resolution="1K"` for exploration, `"2K"` for finals or small detail.
 Leave `aspect_ratio` at its default: with the surface as image_1 it keeps the canvas (a region's `shape`: its box).
-`thinking_level="minimal"` is fine for masks and simple edits.
+`thinking_level="minimal"` is fine for masks, simple edits and flat graphic light on black: with two references
+$0.042 an image, against $0.055-0.08 at the default level (thinking is billed on top of the listed price).

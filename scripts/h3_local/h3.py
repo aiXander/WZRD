@@ -17,6 +17,7 @@
 JOBS.json is a list. Every job has `id` (unique for good, so start it with the show and batch: pan1_lava) and `type`:
   keyframe  prompt, map, [strength 1.0, end 1.0, size 1344x768, seed]        H3 still, shaped by the map (~1 min)
   krea      prompt, [size 1376x768, seed, lora, lora_strength .7]            Krea 2 still, ignores the surface (~15 s)
+            [image, denoise .8]                                               painted over that picture instead of from nothing
   clip      images [a,b], prompts [a->b], [song, map, strength .7, end .7]   one 5 s morph (~3 min at 800x448)
   loop      images [2..n], prompts [n, the last returns to image 1], [song], … seamless loop (n=4: 18 s, ~11 min)
   story     images [2..n], prompts [n-1; n with "loop": true], seconds [one per prompt], sound "what is heard", [style, map, strength .4,
@@ -90,6 +91,9 @@ def build(j, up):
     if t == "krea":
         w, h = map(int, j.get("size", "1376x768").split("x"))
         s |= {"4.text": j["prompt"], "6.width": w, "6.height": h, "7.seed": j.get("seed", 1)}; out["base"] = "krea"
+        if j.get("image"):   # paint over a picture: its shapes and places hold, the prompt gives the material
+            add |= {"i": node("LoadImage", image=up.image(j["image"], w, h)), "ie": node("VAEEncode", pixels=["i", 0], vae=["3", 0])}
+            s |= {"7.latent_image": ["ie", 0], "7.denoise": j.get("denoise", .8)}; out["drop"] = ["6"]; del s["6.width"], s["6.height"]
         if j.get("lora"):
             add["lora"] = node("LoraLoaderModelOnly", model=["1", 0], lora_name=j["lora"], strength_model=j.get("lora_strength", .7)); s["7.model"] = ["lora", 0]
     elif t == "keyframe":

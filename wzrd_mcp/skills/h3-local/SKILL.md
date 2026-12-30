@@ -41,7 +41,10 @@ still. It never sees the photo, so all material and colour come from the prompt.
   borders, pure black background" beat "a villa made of lava". Naming a house gives an illustrated house.
 - Strength 1.0 for stills. Say where the light goes ("on the walls, windows dark").
 - Restyling the photo with Krea (image-to-image) lost the roof and windows at every strength: Krea is for free ideas,
-  textures and style references that need not fit the building. For edits that must keep the photo, `nano_banana` (paid).
+  textures and style references. For edits that must keep the photo, `nano_banana` (paid).
+- **Krea over an exact flat sketch does stay on the building** (job fields `image`, `denoise`): draw the shapes on black in
+  code from the region masks, then 0.4 for thin lines and dots, 0.5 for flat shapes. From 0.6 parts drift off their place, and
+  above 0.7 it makes its own picture. The design has to be in the sketch: the prompt changes the material only a little.
 
 ## Morphs and loops (types `clip`, `loop`)
 
